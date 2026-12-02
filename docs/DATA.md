@@ -1,6 +1,6 @@
 # Data first: what Prefixwise records, how metrics are defined, how they get out
 
-Design note, 2026-11-07.
+Design note, 2026-11-07, with the schema kept current (10).
 
 ## Principles
 
@@ -34,7 +34,7 @@ Design note, 2026-11-07.
 7. **Never prompt text.** Rows hold counts, causes, hashes and the caller's own labels.
    Exports never include block hashes.
 
-## Facts per request (schema 3)
+## Facts per request (schema 10; a field says the schema it came with when later than 3)
 
 Already recorded: session, agent, task, provider, model, cause, legit, prompt/cached/
 completion tokens, avoidable tokens and cost, cost and price date, native reason, fixes
@@ -83,21 +83,14 @@ task, day/hour:
 
 - **Python:** `prefixwise.metrics.query(ledger, metrics, by=..., where=..., bucket=...)`.
 - **HTTP (`/api/v1`, same token auth as the proxy):** `summary`, `breakdown?by=`,
-  `timeseries?bucket=`, `requests` (filter + paginate), `requests/{id}`, `fixes`, `prices`,
-  `metrics` (the catalog), `POST explain`, `POST tasks`. Existing paths keep working.
+  `timeseries?bucket=`, `requests` (filter + paginate), `requests/{id}`, `sessions/{id}/turns`,
+  `findings`, `fixes`, `prices`, `metrics` (the catalog), `POST explain`, `POST tasks`, `POST ingest`
+  ([API.md](API.md)). Existing paths keep working.
 - **CLI:** `report`, `fixes`, `prices`, `request` become renderers of the same calls;
   `prefixwise export --format jsonl|csv` for raw rows.
-- **Prometheus / OpenTelemetry:** second step. Findings (checked 2026-11-07 against the
-  spec repositories): every GenAI convention is still *Development* (experimental), and they
-  moved to `open-telemetry/semantic-conventions-genai`, which has no release yet. The last
-  released set (core semconv v1.41.1) defines spans named `{gen_ai.operation.name}
-  {gen_ai.request.model}` with `gen_ai.provider.name` (not the deprecated `gen_ai.system`),
-  `gen_ai.conversation.id`, and usage `gen_ai.usage.input_tokens` (which **includes** cached
-  tokens), `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`
-  (renamed `cache_write` on the unreleased main), and the histogram `gen_ai.client.token.usage`.
-  There is no convention for cost or for a cache-miss cause: those are Prefixwise's own
-  (`prefixwise.*`). Plan: emit the released v1.41.1 names; map to Prometheus by the OTel
-  compatibility rules (dots to underscores, unit suffixes, `_total` on counters).
+- **Prometheus / OpenTelemetry:** built; what each emits is in [prometheus.md](prometheus.md) and
+  [opentelemetry.md](opentelemetry.md). There is no convention for cost or for a cache-miss cause:
+  those are Prefixwise's own (`prefixwise.*`).
 
 ## What this is not
 
