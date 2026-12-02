@@ -1197,17 +1197,22 @@ class PrefixwiseProxy:
     # -- shared request path ---------------------------------------------------------
 
     def prepare(self, provider: str, body: dict, headers: dict[str, str] | None = None,
-                api: str = "chat", as_received: bool = False) -> dict:
+                api: str = "chat", as_received: bool = False, at: float | None = None) -> dict:
         """Read identity, strip Prefixwise fields, chain diagnostics.
 
         Returns a context dict for forward/finalize. body itself is not
         mutated; ctx["forward_body"] is what the upstream receives.
         as_received: nothing is added to the request and no fix applies (Google Cloud's rawPredict,
         whose API is Google's: only Prefixwise's own fields are removed).
+
+        at: when the request was sent, for a request that happened earlier than now (an
+        observed gateway event, POST /api/v1/observe). The TTL and in-flight checks then use it,
+        and the caller sets ctx["span_end"] before finalize; the row is recorded at that time.
+        Default: now (the live proxy).
         """
         issued: list = []  # engine-join tokens taken while preparing: released if preparing fails
         try:
-            return self._prepare(provider, body, headers, api, issued, as_received)
+            return self._prepare(provider, body, headers, api, issued, as_received, at)
         except Exception:
             if self.engine_events is not None:
                 for token in issued:
@@ -1215,7 +1220,7 @@ class PrefixwiseProxy:
             raise
 
     def _prepare(self, provider: str, body: dict, headers: dict[str, str] | None, api: str, issued: list,
-                 as_received: bool = False) -> dict:
+                 as_received: bool = False, at: float | None = None) -> dict:
         t0 = time.perf_counter()  # Prefixwise's own time starts here: reading the request is its work too
         headers = {k.lower(): v for k, v in (headers or {}).items()}
         for h in ("x-prefixwise-session-id", "x-prefixwise-agent-id", "x-prefixwise-task-id"):
@@ -1383,7 +1388,7 @@ class PrefixwiseProxy:
                            hmac_key=hmac_key, rendered=thread_lane)
         facts.session_unprotected = unprotected
         facts.no_prefix_cache = self.no_prefix_cache and self.engine_for(provider) == "sglang"
-        sent = time.time()
+        sent = time.time() if at is None else at
         unmarked = None
         # Anthropic's own cache only: a self-hosted engine caches prefixes by itself and may refuse the
         # field (and the in-process middleware has no resend to fall back on).
@@ -1427,7 +1432,7 @@ class PrefixwiseProxy:
                                                   "id" if seen[4] == facts.prefix_key_masked_id else "mixed")
         return {
             "provider": provider, "api": api, "body": body, "headers": headers,
-            "facts": facts, "sent_at": sent,
+            "facts": facts, "sent_at": sent, "event_at": at,
             "forward_body": forward_body, "session_id": session_id,
             # a thread's request as judged (prefixwise.threads), and where it stands in its thread
             "judge_body": judge_body, "thread": thread_ctx, "thread_lane": thread_lane,
@@ -1586,7 +1591,8 @@ class PrefixwiseProxy:
         rec = self._record(ctx, status, fps, usage=usage, payload=payload, engine_verdict=verdict)
         if rec.azure_model and getattr(self.collector, "remote", False):
             self._warn_azure_pricing(rec)  # (a local collector warns as it prices)
-        result, entry = self.collector.ingest(rec)
+        at = self._event_at(ctx)  # only for an observed event: live calls stay ingest(rec)
+        result, entry = self.collector.ingest(rec, at=at) if at is not None else self.collector.ingest(rec)
         with self._lock:
             self._release_prefix(ctx, done_session=ctx["session_id"])
         self._keep_thread_turn(ctx, status, payload)  # (the store has its own lock)
@@ -1697,6 +1703,14 @@ class PrefixwiseProxy:
                     "recorded": False, "response": payload}, None
 
     @staticmethod
+    def _event_at(ctx: dict) -> float | None:
+        """The row's time for a request prepared with an explicit `at` (an observed event): when
+        it ended. None (now) for live traffic."""
+        if ctx.get("event_at") is None:
+            return None
+        return ctx.get("span_end") or ctx["event_at"]
+
+    @staticmethod
     def _overhead_ms(ctx: dict) -> float | None:
         """Prefixwise's own time: everything since the request arrived, minus upstream."""
         if "t0" not in ctx or ctx.get("upstream_ms") is None:
@@ -1761,7 +1775,9 @@ class PrefixwiseProxy:
             self._release_prefix(ctx)
         entry = None
         try:
-            entry = self.collector.ingest_failure(rec)
+            at = self._event_at(ctx)
+            entry = (self.collector.ingest_failure(rec, at=at) if at is not None
+                     else self.collector.ingest_failure(rec))
         except Exception as exc:
             print(f"prefixwise: failure for {ctx['request_id']} not recorded: {type(exc).__name__}",
                   file=sys.stderr, flush=True)
