@@ -8,64 +8,90 @@ that the events arrive live, from many threads, and not quite in order:
 
 - every step of every event waits in one heap, ordered by the event's own time, as the import
   sorts a log. A step runs only once its event has been here HOLD seconds, so an event posted a
-  little after one that came later in the conversation (the plugin's threads raced, a retry) is
-  still ahead of it when they run. Turns are recorded in turn order; requests that overlapped
-  overlap, as in the import;
+  little after one that came earlier in the log (the plugin's threads raced, a retry) is still
+  ahead of it when they run. Turns of one conversation are therefore recorded in turn order, and
+  requests that overlapped overlap, as in the import;
+- what the hold cannot cover is a request that runs longer than HOLD: it is posted when it ends,
+  so a long request is recorded after a shorter one that started later. Between requests of one
+  conversation that does not happen (a turn starts after the previous one ended). Between
+  conversations it can, and then a verdict can differ from the import's, which sees the whole log.
+  An event later than the hold is still recorded, in the order it arrived, and counted as `late`;
 - one worker thread runs the steps, so the pipeline sees one event at a time, off the request
-  thread. It runs on the events' own clock (prepare(at=), span_end), never by swapping the
-  module clock as the import does, so live traffic through the same proxy is unaffected;
-- an event that arrives after its turn was overtaken (later than HOLD) is still recorded, in the
-  order it arrived, and counted as late.
+  thread. It runs in observed mode (prepare(observed=True)): nothing is added to the request, no
+  fix applies, no engine is involved, exactly as the import replays a log. It runs on the events'
+  own clock (prepare(at=), span_end), never by swapping the module clock as the import does, so
+  live traffic through the same proxy is unaffected.
+
+A 202 means queued, not recorded: the queue is in memory, so an event still waiting when the
+process stops is lost, and close() reports how many. A repeat (the same response id, start time
+and body as an event already queued or recently recorded: a plugin that retried a post whose 202
+it missed) is counted and not queued again.
 
 Prompt text is read to fingerprint it and is never stored. Standard library only.
 """
 
 from __future__ import annotations
 
+import collections
 import heapq
 import itertools
+import json
 import os
+import sys
 import threading
 import time
 
-from .gateway_import import EntryError, apply_step, parse_entry, steps
+from .gateway_import import EntryError, apply_step, parse_entry, request_key, steps
 
 # How long an event waits for an earlier turn of its conversation (the LiteLLM callback's wait).
 HOLD_SECONDS = float(os.environ.get("PREFIXWISE_OBSERVE_HOLD_SECONDS", "2.0"))
 # Events accepted but not yet recorded; beyond this a post is refused (503), never blocking.
 MAX_PENDING = int(os.environ.get("PREFIXWISE_OBSERVE_MAX_PENDING", "10000"))
+# The same bound in bytes of posted JSON: the queue holds the request bodies.
+MAX_PENDING_BYTES = int(os.environ.get("PREFIXWISE_OBSERVE_MAX_PENDING_BYTES", str(256 * 1024 * 1024)))
 # Events in one post.
 MAX_BATCH = 1000
+# An event dated further ahead of this clock than this is refused: one wrong clock would otherwise
+# make every later event look late.
+MAX_FUTURE_SECONDS = 300.0
+# Keys of recently seen requests, for repeats (oldest forgotten first).
+RECENT_KEYS = 10000
 
 
 class Observer:
     """Takes parsed gateway events from any thread and records them through `proxy` in time order,
     on one worker thread (started on the first event)."""
 
-    def __init__(self, proxy, hold: float | None = None, max_pending: int | None = None):
+    def __init__(self, proxy, hold: float | None = None, max_pending: int | None = None,
+                 max_pending_bytes: int | None = None):
         from .proxy import is_responses_body
 
         self.proxy = proxy
         self.hold = HOLD_SECONDS if hold is None else float(hold)
         self.max_pending = MAX_PENDING if max_pending is None else int(max_pending)
+        self.max_pending_bytes = MAX_PENDING_BYTES if max_pending_bytes is None else int(max_pending_bytes)
         self._is_responses_body = is_responses_body
         self._cond = threading.Condition()
         self._heap: list[tuple] = []  # (time, order, seq, step): steps() of every pending event
-        self._events: dict[int, tuple[dict, float]] = {}  # seq -> (entry, when it arrived)
+        self._events: dict[int, tuple[dict, float, int]] = {}  # seq -> (entry, arrived, bytes)
+        self._bytes = 0  # the bytes of the events in _events
+        self._recent: collections.OrderedDict = collections.OrderedDict()  # request_key -> True
         self._ctxs: dict[int, dict] = {}  # seq -> the request in flight between steps (worker only)
         self._seq = itertools.count()
         self._last = None  # the time of the last step run: an event earlier than it is late
         self._busy = False  # the worker is running a step (outside the lock)
         self._worker: threading.Thread | None = None
         self._closing = False
-        self.stats = {"accepted": 0, "recorded": 0, "failed": 0, "rejected": 0, "late": 0, "refused": 0}
+        self.stats = {"accepted": 0, "repeated": 0, "recorded": 0, "failed": 0, "rejected": 0,
+                      "late": 0, "refused": 0}
 
     # -- the request thread ----------------------------------------------------------------
 
     def post(self, payload) -> tuple[int, dict]:
-        """One event, or {"events": [...]}. Returns (status, reply): 202 when every event was
-        queued; 400 with each bad event's index and reason (the good ones are still queued);
-        503 when the queue is full (nothing queued)."""
+        """One event, or {"events": [...]}. Returns (status, reply). 202 when at least one event
+        was queued or was a repeat; `rejected` lists each bad event by index and reason, and the
+        good ones are still queued. 400 when no event could be used. 503 when the queue is full
+        (nothing queued)."""
         if isinstance(payload, dict) and "events" in payload:
             raw = payload["events"]
             if not isinstance(raw, list):
@@ -76,47 +102,79 @@ class Observer:
             return 400, _err('"events" is empty')
         if len(raw) > MAX_BATCH:
             return 400, _err(f"at most {MAX_BATCH} events per post, not {len(raw)}")
-        entries, rejected = [], []
+        now = time.time()
+        entries, rejected, sizes = [], [], []
         for i, item in enumerate(raw):
             try:
-                entries.append(parse_entry(item, f"event {i}"))
+                entry = parse_entry(item, f"event {i}")
+                if entry["end"] > now + MAX_FUTURE_SECONDS:
+                    raise EntryError(f"the event ends {entry['end'] - now:.0f} s after this server's clock "
+                                     f"(more than {MAX_FUTURE_SECONDS:.0f} s ahead: check the plugin's clock)")
             except EntryError as exc:
                 rejected.append({"index": i, "reason": str(exc)})
-        if not self.submit(entries):
-            self.stats["refused"] += len(entries)
-            return 503, _err(f"too many events waiting to be recorded ({self.max_pending}); retry shortly")
+                continue
+            entries.append(entry)
+            sizes.append(len(json.dumps(item, default=str)))
+        queued, repeated = self.submit(entries, sizes)
+        if queued is None:
+            return 503, _err(f"too many events waiting to be recorded ({self.max_pending} events, "
+                             f"{self.max_pending_bytes} bytes); retry shortly")
         with self._cond:
             self.stats["rejected"] += len(rejected)
-        reply = {"accepted": len(entries)}
+        reply: dict = {"accepted": queued}
+        if repeated:
+            reply["repeated"] = repeated
         if rejected:
             reply["rejected"] = rejected
             reply["error"] = {"message": f"{len(rejected)} of {len(raw)} events could not be used: "
                                          + rejected[0]["reason"] + (" (and others)" if len(rejected) > 1 else "")}
+        if rejected and not queued and not repeated:
             return 400, reply
         return 202, reply
 
-    def submit(self, entries: list[dict]) -> bool:
-        """Queue parsed entries (gateway_import.parse_entry). False, with nothing queued, when
-        they would take the queue past max_pending or the observer is closing."""
-        if not entries:
-            return True
+    def submit(self, entries: list[dict], sizes: list[int] | None = None) -> tuple[int | None, int]:
+        """Queue parsed entries (gateway_import.parse_entry), skipping repeats. Returns (queued,
+        repeated), or (None, 0) with nothing queued when they would take the queue past its
+        event or byte bound, or the observer is closing."""
+        sizes = sizes or [0] * len(entries)
         now = time.monotonic()
         with self._cond:
-            if self._closing or len(self._events) + len(entries) > self.max_pending:
-                return False
-            for e in entries:
+            if self._closing:
+                return None, 0
+            fresh, seen_here = [], set()
+            repeated = 0
+            for e, size in zip(entries, sizes):
+                key = request_key(e)
+                if key is not None and (key in self._recent or key in seen_here):
+                    repeated += 1
+                    continue
+                if key is not None:
+                    seen_here.add(key)
+                fresh.append((e, size, key))
+            total = sum(size for _, size, _ in fresh)
+            if (len(self._events) + len(fresh) > self.max_pending
+                    or self._bytes + total > self.max_pending_bytes):
+                self.stats["refused"] += len(entries)
+                return None, 0
+            for e, size, key in fresh:
                 seq = next(self._seq)
-                self._events[seq] = (e, now)
+                self._events[seq] = (e, now, size)
+                self._bytes += size
+                if key is not None:
+                    self._recent[key] = True
+                    while len(self._recent) > RECENT_KEYS:
+                        self._recent.popitem(last=False)
                 if self._last is not None and e["start"] < self._last:
                     self.stats["late"] += 1
                 for step in steps(e, seq):
                     heapq.heappush(self._heap, step)
-            self.stats["accepted"] += len(entries)
-            if self._worker is None:
+            self.stats["accepted"] += len(fresh)
+            self.stats["repeated"] += repeated
+            if self._worker is None and fresh:
                 self._worker = threading.Thread(target=self._loop, name="prefixwise-observe", daemon=True)
                 self._worker.start()
             self._cond.notify_all()
-        return True
+        return len(fresh), repeated
 
     def pending(self) -> int:
         with self._cond:
@@ -124,7 +182,7 @@ class Observer:
 
     def snapshot(self) -> dict:
         with self._cond:
-            return {**self.stats, "pending": len(self._events)}
+            return {**self.stats, "pending": len(self._events), "pending_bytes": self._bytes}
 
     # -- the worker ------------------------------------------------------------------------
 
@@ -168,11 +226,15 @@ class Observer:
                 # Done with this event: recorded, refused at prepare, or broken mid-way. Its other
                 # steps, if any are left, have nothing to do.
                 if step == 2 or crashed or (step == 0 and outcome == "failed"):
-                    self._events.pop(seq, None)
+                    self._drop(seq)
                     if step != 2:
                         self._heap = [s for s in self._heap if s[2] != seq]
                         heapq.heapify(self._heap)
                 self._cond.notify_all()
+
+    def _drop(self, seq: int) -> None:  # caller holds _cond
+        _, _, size = self._events.pop(seq)
+        self._bytes -= size
 
     def flush(self, timeout: float = 5.0) -> bool:
         """Wait until everything queued so far is recorded (holds still apply). True if it was."""
@@ -185,14 +247,20 @@ class Observer:
                 self._cond.wait(left)
         return True
 
-    def close(self, timeout: float = 5.0) -> None:
-        """Record what is still waiting at once (no more holds), then stop. Later posts are refused."""
+    def close(self, timeout: float = 5.0) -> int:
+        """Record what is still waiting at once (no more holds), then stop. Later posts are refused.
+        Returns how many events were not recorded within `timeout`; each is reported on stderr."""
         with self._cond:
             self._closing = True
             self._cond.notify_all()
             worker = self._worker
         if worker is not None:
             worker.join(timeout)
+        left = self.pending()
+        if left:
+            print(f"prefixwise: {left} observed event(s) were not recorded before shutdown "
+                  f"(the queue is in memory: a 202 is queued, not durable)", file=sys.stderr, flush=True)
+        return left
 
 
 def _err(message: str) -> dict:

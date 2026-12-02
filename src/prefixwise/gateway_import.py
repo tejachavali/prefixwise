@@ -205,6 +205,17 @@ def read_log(path: str | os.PathLike) -> tuple[list[dict], int]:
     return entries, bad
 
 
+def request_key(entry: dict):
+    """What makes two logged events the same request: the response id, the start time and the
+    request body, all equal. None when the response has no id (it cannot be told from another).
+    Shared by the import (read_log_counts) and POST /api/v1/observe, which skips a repeat."""
+    rid = entry["response"].get("id")
+    if not isinstance(rid, str) or not rid:
+        return None
+    return (rid, entry["start"], hashlib.sha256(
+        json.dumps(entry["body"], sort_keys=True, default=str).encode("utf-8", "surrogatepass")).digest())
+
+
 def read_log_counts(path: str | os.PathLike) -> tuple[list[dict], int, list[int]]:
     """(entries, lines that could not be used, and for each line that repeats a request already read,
     the index in entries of the request it repeats). Each entry: start, end, provider, body, response, headers, status, line. A directory
@@ -229,11 +240,9 @@ def read_log_counts(path: str | os.PathLike) -> tuple[list[dict], int, list[int]
                 except ValueError:  # not JSON (json's own ValueError), or EntryError
                     bad += 1
                     continue
-                rid = entry["response"].get("id")
+                same = request_key(entry)
                 again = None
-                if isinstance(rid, str) and rid:
-                    same = (rid, entry["start"], hashlib.sha256(
-                        json.dumps(entry["body"], sort_keys=True, default=str).encode("utf-8", "surrogatepass")).digest())
+                if same is not None:
                     again = seen.get(same)
                     if again is not None:
                         repeated.append(again)
@@ -321,7 +330,7 @@ def apply_step(proxy, e: dict, key, step: int, t: float, ctxs: dict, is_response
         body = {k: v for k, v in e["body"].items() if k not in ("stream", "stream_options")}
         api = "responses" if e["provider"] == "openai" and is_responses_body(body) else "chat"
         try:
-            ctx = proxy.prepare(e["provider"], body, e["headers"], api=api, at=t)
+            ctx = proxy.prepare(e["provider"], body, e["headers"], api=api, at=t, observed=True)
         except Exception:  # noqa: BLE001 - a malformed body: skip it, like the proxy's 400
             return "failed"
         ctx["span_start"] = t

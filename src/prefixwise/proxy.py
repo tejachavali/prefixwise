@@ -1213,7 +1213,8 @@ class PrefixwiseProxy:
     # -- shared request path ---------------------------------------------------------
 
     def prepare(self, provider: str, body: dict, headers: dict[str, str] | None = None,
-                api: str = "chat", as_received: bool = False, at: float | None = None) -> dict:
+                api: str = "chat", as_received: bool = False, at: float | None = None,
+                observed: bool = False) -> dict:
         """Read identity, strip Prefixwise fields, chain diagnostics.
 
         Returns a context dict for forward/finalize. body itself is not
@@ -1225,10 +1226,14 @@ class PrefixwiseProxy:
         observed gateway event, POST /api/v1/observe). The TTL and in-flight checks then use it,
         and the caller sets ctx["span_end"] before finalize; the row is recorded at that time.
         Default: now (the live proxy).
+        observed: the request is a record of one Prefixwise did not send (a gateway event, or a log
+        line replayed by `prefixwise import gateway`). Nothing is added to it and no fix applies, no
+        engine token is taken and no engine verdict is waited for, and the row names no engine: the
+        same row the import gives for the same log, whatever the serving proxy is configured with.
         """
         issued: list = []  # engine-join tokens taken while preparing: released if preparing fails
         try:
-            return self._prepare(provider, body, headers, api, issued, as_received, at)
+            return self._prepare(provider, body, headers, api, issued, as_received, at, observed)
         except Exception:
             if self.engine_events is not None:
                 for token in issued:
@@ -1236,7 +1241,7 @@ class PrefixwiseProxy:
             raise
 
     def _prepare(self, provider: str, body: dict, headers: dict[str, str] | None, api: str, issued: list,
-                 as_received: bool = False, at: float | None = None) -> dict:
+                 as_received: bool = False, at: float | None = None, observed: bool = False) -> dict:
         t0 = time.perf_counter()  # Prefixwise's own time starts here: reading the request is its work too
         headers = {k.lower(): v for k, v in (headers or {}).items()}
         for h in ("x-prefixwise-session-id", "x-prefixwise-agent-id", "x-prefixwise-task-id"):
@@ -1286,12 +1291,12 @@ class PrefixwiseProxy:
         thread = thread_of(provider, body)
 
         def inject(field: str, value) -> bool:
-            if thread is not None or as_received or (provider, field) in self.rejected_fields:
+            if observed or thread is not None or as_received or (provider, field) in self.rejected_fields:
                 return False
             injected.setdefault(field, forward_body.get(field, _MISSING))
             forward_body[field] = value
             return True
-        engine = self.engine_for(provider)
+        engine = None if observed else self.engine_for(provider)  # an engine's KV events are not a gateway's
         if engine is None and "session_id" in body and self._takes_session_id(provider):
             # OpenRouter routes a conversation to the provider that holds its cache by the body
             # session_id: removing it would cost the hits Prefixwise then reports as routing misses.
@@ -1336,8 +1341,9 @@ class PrefixwiseProxy:
         # Responses API only (it does not exist on /v1/chat/completions). A
         # client that sets its own comparison id keeps it.
         # (No fix on a thread request, for the reasons above.)
+        fixes = () if observed else self.fixes
         forward_body, fixes_applied = ((forward_body, []) if thread is not None or as_received
-                                       else apply_fixes(forward_body, self.fixes))
+                                       else apply_fixes(forward_body, fixes))
         compaction = bool(body.get("prefixwise_compaction_event", False)) \
             or headers.get("x-prefixwise-compaction-event") in ("1", "true")
         lane = (session_id, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
@@ -1385,7 +1391,7 @@ class PrefixwiseProxy:
         # Responses API without the key mostly read nothing even for one conversation alone, and read the
         # prefix with it (fixes.py, FIX_STATUS). OpenAI's own models only (another server may refuse the
         # field); never over a key the client set; never without a conversation id.
-        if ("cache_key" in self.fixes and provider == "openai" and engine is None
+        if ("cache_key" in fixes and provider == "openai" and engine is None
                 and openai_model(str(body.get("model", ""))) and "prompt_cache_key" not in body
                 and session_id != self.default_session and not session_is_user):
             # Not on an end-user id alone: one person's parallel sessions and subagents would share one
@@ -1403,13 +1409,13 @@ class PrefixwiseProxy:
         facts = body_facts(provider, judged, model=str(body.get("model", "")), credential=credential,
                            hmac_key=hmac_key, rendered=thread_lane)
         facts.session_unprotected = unprotected
-        facts.no_prefix_cache = self.no_prefix_cache and self.engine_for(provider) == "sglang"
+        facts.no_prefix_cache = self.no_prefix_cache and engine == "sglang"
         sent = time.time() if at is None else at
         unmarked = None
         # Anthropic's own cache only: a self-hosted engine caches prefixes by itself and may refuse the
         # field (and the in-process middleware has no resend to fall back on).
-        if ("auto_breakpoints" in self.fixes and provider == "anthropic" and facts.prefix_key_masked
-                and thread is None and not as_received and self.engine_for(provider) is None
+        if ("auto_breakpoints" in fixes and provider == "anthropic" and facts.prefix_key_masked
+                and thread is None and not as_received and engine is None
                 and (provider, "auto_breakpoints") not in self.rejected_fields):
             # A write pays only when read: place markers only when this edge saw the same tools and
             # system prompt (this session's previous turn, or another session's) within the cache TTL.
@@ -1448,7 +1454,7 @@ class PrefixwiseProxy:
                                                   "id" if seen[4] == facts.prefix_key_masked_id else "mixed")
         return {
             "provider": provider, "api": api, "body": body, "headers": headers,
-            "facts": facts, "sent_at": sent, "event_at": at,
+            "facts": facts, "sent_at": sent, "event_at": at, "observed": observed,
             "forward_body": forward_body, "session_id": session_id,
             # a thread's request as judged (prefixwise.threads), and where it stands in its thread
             "judge_body": judge_body, "thread": thread_ctx, "thread_lane": thread_lane,
@@ -1643,6 +1649,8 @@ class PrefixwiseProxy:
                 payload: dict | None = None, engine_verdict=None, error: str | None = None) -> TurnRecord:
         """The turn record for this request: everything the collector needs, no prompt text."""
         body, provider = ctx["body"], ctx["provider"]
+        observed = bool(ctx.get("observed"))
+        engine = None if observed else self.engine_for(provider)  # (a gateway's event: no engine, as the import)
         usage = usage or {}
         parts = breakdown(provider, usage)
         facts = ctx.get("facts") or Facts(provider=provider)
@@ -1688,8 +1696,8 @@ class PrefixwiseProxy:
             fixes_applied=list(ctx.get("fixes_applied") or []),
             cache_markers_from=ctx.get("cache_markers_from"),
             sent_at=ctx.get("span_start") or ctx.get("sent_at") or facts.done_at,
-            engine=self.engine_for(provider), engine_caches=self.engine_caches, engine_verdict=verdict,
-            engine_block=getattr(self.engine_events, "block_size", None) if self.engine_for(provider) else None,
+            engine=engine, engine_caches=1 if observed else self.engine_caches, engine_verdict=verdict,
+            engine_block=getattr(self.engine_events, "block_size", None) if engine else None,
             status=status, error=error, usage=usage,
             response_model=response_model,
             vertex_location=ctx.get("vertex_location"),
