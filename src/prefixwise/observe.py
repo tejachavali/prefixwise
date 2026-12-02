@@ -12,20 +12,23 @@ that the events arrive live, from many threads, and not quite in order:
   ahead of it when they run. Turns of one conversation are therefore recorded in turn order, and
   requests that overlapped overlap, as in the import;
 - what the hold cannot cover is a request that runs longer than HOLD: it is posted when it ends,
-  so a long request is recorded after a shorter one that started later. Between requests of one
-  conversation that does not happen (a turn starts after the previous one ended). Between
-  conversations it can, and then a verdict can differ from the import's, which sees the whole log.
+  so a long request is recorded after a shorter one that started later and ended first. Turns sent
+  one after another are never affected (a turn starts after the previous one ended). Requests that
+  overlapped can be, and then a verdict can differ from the import's, which sees the whole log: the
+  import says `sent_before_cache_written` where the observer cannot.
   An event later than the hold is still recorded, in the order it arrived, and counted as `late`;
 - one worker thread runs the steps, so the pipeline sees one event at a time, off the request
   thread. It runs in observed mode (prepare(observed=True)): nothing is added to the request, no
-  fix applies, no engine is involved, exactly as the import replays a log. It runs on the events'
+  fix applies, no engine token is taken, no live stream is waited for, as the import replays a log. It runs on the events'
   own clock (prepare(at=), span_end), never by swapping the module clock as the import does, so
   live traffic through the same proxy is unaffected.
 
 A 202 means queued, not recorded: the queue is in memory, so an event still waiting when the
 process stops is lost, and close() reports how many. A repeat (the same response id, start time
 and body as an event already queued or recently recorded: a plugin that retried a post whose 202
-it missed) is counted and not queued again.
+it missed) is counted and not queued again. If only the later copy reports usage, it replaces the
+earlier one while that one still waits, as in the import; once recorded, a row is not changed. A
+response with no id (a usage object alone) cannot be told from another, so it is never a repeat.
 
 Prompt text is read to fingerprint it and is never stored. Standard library only.
 """
@@ -36,6 +39,7 @@ import collections
 import heapq
 import itertools
 import json
+import math
 import os
 import sys
 import threading
@@ -75,7 +79,8 @@ class Observer:
         self._heap: list[tuple] = []  # (time, order, seq, step): steps() of every pending event
         self._events: dict[int, tuple[dict, float, int]] = {}  # seq -> (entry, arrived, bytes)
         self._bytes = 0  # the bytes of the events in _events
-        self._recent: collections.OrderedDict = collections.OrderedDict()  # request_key -> True
+        self._recent: collections.OrderedDict = collections.OrderedDict()  # request_key -> seq
+        self._started: set[int] = set()  # pending events whose first step has run (or is running)
         self._ctxs: dict[int, dict] = {}  # seq -> the request in flight between steps (worker only)
         self._seq = itertools.count()
         self._last = None  # the time of the last step run: an event earlier than it is late
@@ -107,6 +112,8 @@ class Observer:
         for i, item in enumerate(raw):
             try:
                 entry = parse_entry(item, f"event {i}")
+                if not (math.isfinite(entry["start"]) and math.isfinite(entry["end"])):
+                    raise EntryError("the event's times are not finite numbers")
                 if entry["end"] > now + MAX_FUTURE_SECONDS:
                     raise EntryError(f"the event ends {entry['end'] - now:.0f} s after this server's clock "
                                      f"(more than {MAX_FUTURE_SECONDS:.0f} s ahead: check the plugin's clock)")
@@ -137,31 +144,45 @@ class Observer:
         repeated), or (None, 0) with nothing queued when they would take the queue past its
         event or byte bound, or the observer is closing."""
         sizes = sizes or [0] * len(entries)
+        keys = [request_key(e) for e in entries]  # hashes the bodies: before the lock
         now = time.monotonic()
         with self._cond:
-            if self._closing:
-                return None, 0
-            fresh, seen_here = [], set()
+            fresh: list[tuple] = []
+            here: dict = {}  # key -> its index in fresh: a repeat inside this post
+            better: list[tuple] = []  # (seq, entry, size): replaces a waiting copy without usage
             repeated = 0
-            for e, size in zip(entries, sizes):
-                key = request_key(e)
-                if key is not None and (key in self._recent or key in seen_here):
+            for e, size, key in zip(entries, sizes, keys):
+                if key is not None and key in here:
                     repeated += 1
-                    continue
-                if key is not None:
-                    seen_here.add(key)
-                fresh.append((e, size, key))
-            total = sum(size for _, size, _ in fresh)
-            if (len(self._events) + len(fresh) > self.max_pending
+                    if _adds_usage(e, fresh[here[key]][0]):
+                        fresh[here[key]] = (e, size, key)
+                elif key is not None and key in self._recent:
+                    repeated += 1
+                    seq = self._recent[key]
+                    if seq in self._events and seq not in self._started and _adds_usage(e, self._events[seq][0]):
+                        better.append((seq, e, size))
+                else:
+                    if key is not None:
+                        here[key] = len(fresh)
+                    fresh.append((e, size, key))
+            total = sum(size for _, size, _ in fresh) + sum(
+                size - self._events[seq][2] for seq, _, size in better)
+            if (self._closing or len(self._events) + len(fresh) > self.max_pending
                     or self._bytes + total > self.max_pending_bytes):
                 self.stats["refused"] += len(entries)
                 return None, 0
+            for seq, e, size in better:
+                _, arrived, old = self._events[seq]
+                self._events[seq] = (e, arrived, size)
+                self._bytes += size - old
+                self._heap = [s for s in self._heap if s[2] != seq] + steps(e, seq)
+            heapq.heapify(self._heap)
             for e, size, key in fresh:
                 seq = next(self._seq)
                 self._events[seq] = (e, now, size)
                 self._bytes += size
                 if key is not None:
-                    self._recent[key] = True
+                    self._recent[key] = seq
                     while len(self._recent) > RECENT_KEYS:
                         self._recent.popitem(last=False)
                 if self._last is not None and e["start"] < self._last:
@@ -213,6 +234,7 @@ class Observer:
                 entry = self._events[seq][0]
                 self._last = t if self._last is None else max(self._last, t)
                 self._busy = True
+                self._started.add(seq)
             crashed = False
             try:
                 outcome = apply_step(self.proxy, entry, seq, step, t, self._ctxs, self._is_responses_body)
@@ -235,6 +257,7 @@ class Observer:
     def _drop(self, seq: int) -> None:  # caller holds _cond
         _, _, size = self._events.pop(seq)
         self._bytes -= size
+        self._started.discard(seq)
 
     def flush(self, timeout: float = 5.0) -> bool:
         """Wait until everything queued so far is recorded (holds still apply). True if it was."""
@@ -249,7 +272,7 @@ class Observer:
 
     def close(self, timeout: float = 5.0) -> int:
         """Record what is still waiting at once (no more holds), then stop. Later posts are refused.
-        Returns how many events were not recorded within `timeout`; each is reported on stderr."""
+        Returns how many events were not recorded within `timeout`; the count is printed on stderr."""
         with self._cond:
             self._closing = True
             self._cond.notify_all()
@@ -261,6 +284,10 @@ class Observer:
             print(f"prefixwise: {left} observed event(s) were not recorded before shutdown "
                   f"(the queue is in memory: a 202 is queued, not durable)", file=sys.stderr, flush=True)
         return left
+
+
+def _adds_usage(new: dict, old: dict) -> bool:
+    return bool(new["response"].get("usage")) and not old["response"].get("usage")
 
 
 def _err(message: str) -> dict:

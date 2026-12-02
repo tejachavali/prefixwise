@@ -1228,8 +1228,8 @@ class PrefixwiseProxy:
         Default: now (the live proxy).
         observed: the request is a record of one Prefixwise did not send (a gateway event, or a log
         line replayed by `prefixwise import gateway`). Nothing is added to it and no fix applies, no
-        engine token is taken and no engine verdict is waited for, and the row names no engine: the
-        same row the import gives for the same log, whatever the serving proxy is configured with.
+        engine token is taken, and no stream being recorded is waited for. The engine the proxy is
+        configured with still says how the prompt is laid out, as `import gateway --engine` does.
         """
         issued: list = []  # engine-join tokens taken while preparing: released if preparing fails
         try:
@@ -1296,8 +1296,8 @@ class PrefixwiseProxy:
             injected.setdefault(field, forward_body.get(field, _MISSING))
             forward_body[field] = value
             return True
-        engine = None if observed else self.engine_for(provider)  # an engine's KV events are not a gateway's
-        if engine is None and "session_id" in body and self._takes_session_id(provider):
+        engine = self.engine_for(provider)
+        if engine is None and "session_id" in body and not observed and self._takes_session_id(provider):
             # OpenRouter routes a conversation to the provider that holds its cache by the body
             # session_id: removing it would cost the hits Prefixwise then reports as routing misses.
             forward_body["session_id"] = body["session_id"]
@@ -1326,7 +1326,7 @@ class PrefixwiseProxy:
         # session only in an x-session-id header, and SGLang reads the session from the body alone (per
         # sglang#47763 sgl-router does not forward the header either; #45620 would read it). A client that sent
         # a body session_id the server then refused is not told to send one.
-        unprotected = (engine == "sglang" and self.sglang_session_radix and client_key is not None
+        unprotected = (engine == "sglang" and not observed and self.sglang_session_radix and client_key is not None
                        and not body.get("session_id") and "session_id" not in forward_body)
         warn = False
         if unprotected:
@@ -1349,7 +1349,8 @@ class PrefixwiseProxy:
         lane = (session_id, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
         # What is judged: the request as sent, except a thread's continue request, which is judged as
         # the whole conversation it stands for (blocks, facts, parameters, its conversation and lane).
-        judge_body, thread_ctx = (None, None) if thread is None else self._thread_view(thread, forward_body, lane)
+        judge_body, thread_ctx = (None, None) if thread is None else self._thread_view(
+            thread, forward_body, lane, wait=not observed)
         judged = judge_body if judge_body is not None else forward_body
         # Only the system blocks and the opening message are fingerprinted here (cheap; a block's
         # hash does not depend on its position), to find this request's conversation.
@@ -1365,7 +1366,8 @@ class PrefixwiseProxy:
         # input: its conversation is its parent response's), and wait for that conversation's
         # previous turn if its stream ended but is still being recorded.
         thread_key = (lane, self._stitched_opening(body["previous_response_id"]) if stitched else identity[0])
-        self._await_recording(lane, thread_key, stitched)
+        if not observed:  # an observed event's previous turn was recorded, in order, by this same thread
+            self._await_recording(lane, thread_key, stitched)
         if stitched:
             thread_key = (lane, self._stitched_opening(body["previous_response_id"]))
         # Chain the provider's diagnostics to the previous turn of this request's own
@@ -1493,7 +1495,8 @@ class PrefixwiseProxy:
             seen = self._thread_conversations.get(key)
         return seen is not None and now - seen <= self.threads.ttl
 
-    def _thread_view(self, thread: dict, forward_body: dict, lane: tuple) -> tuple[dict, dict]:
+    def _thread_view(self, thread: dict, forward_body: dict, lane: tuple,
+                     wait: bool = True) -> tuple[dict, dict]:
         """A thread request as it is judged, and where it stands in its thread. A create request is
         the full request it is. A continue request is the conversation stored for its previous response
         plus its own messages, under the thread's system prompt, tools and fixed fields; when that
@@ -1505,7 +1508,7 @@ class PrefixwiseProxy:
         prev = thread.get("previous_message_id")
         prev = str(prev) if prev else ""
         found = self.threads.expand(prev, forward_body) if prev else None
-        if found is None and prev:
+        if found is None and prev and wait:
             # The previous response's stream may have ended for the client and not be recorded yet:
             # wait for that recording (and no other), then look again.
             with self._lock:
@@ -1649,8 +1652,6 @@ class PrefixwiseProxy:
                 payload: dict | None = None, engine_verdict=None, error: str | None = None) -> TurnRecord:
         """The turn record for this request: everything the collector needs, no prompt text."""
         body, provider = ctx["body"], ctx["provider"]
-        observed = bool(ctx.get("observed"))
-        engine = None if observed else self.engine_for(provider)  # (a gateway's event: no engine, as the import)
         usage = usage or {}
         parts = breakdown(provider, usage)
         facts = ctx.get("facts") or Facts(provider=provider)
@@ -1695,8 +1696,8 @@ class PrefixwiseProxy:
             ttl_seconds=ctx.get("ttl_seconds"), facts=facts,
             fixes_applied=list(ctx.get("fixes_applied") or []),
             sent_at=ctx.get("span_start") or ctx.get("sent_at") or facts.done_at,
-            engine=engine, engine_caches=1 if observed else self.engine_caches, engine_verdict=verdict,
-            engine_block=getattr(self.engine_events, "block_size", None) if engine else None,
+            engine=self.engine_for(provider), engine_caches=self.engine_caches, engine_verdict=verdict,
+            engine_block=getattr(self.engine_events, "block_size", None) if self.engine_for(provider) else None,
             status=status, error=error, usage=usage,
             response_model=response_model,
             vertex_location=ctx.get("vertex_location"),
