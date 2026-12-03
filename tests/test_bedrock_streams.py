@@ -332,3 +332,68 @@ def test_a_call_that_raises_is_not_recorded():
         with pytest.raises(c.exceptions.AccessDeniedException):
             open_stream(c, kind)
     assert rows(rec) == []
+
+
+def whole_answer():
+    """Every event up to the one with the stop_reason and the usage; message_stop has not come."""
+    return invoke_events()[:3]
+
+
+def test_an_invoke_stream_closed_after_its_whole_answer_is_recorded():
+    """The answer was billed, its cache write too (review of #250)."""
+    rec, c, _ = wrapped(invoke_events())
+    stream = open_stream(c, "invoke")
+    for _, _event in zip(range(3), stream):
+        assert rows(rec) == []
+    stream.close()
+    stream.close()
+    assert [(r[4], r[7], r[9]) for r in rows(rec)] == [("first_write", 3000, None)] and rows(rec)[0][8] > 0
+
+
+@pytest.mark.parametrize("exc", [ConnectionResetError("reset"), KeyboardInterrupt()])
+def test_an_invoke_stream_cut_after_its_whole_answer_is_recorded(exc):
+    rec, c, _ = wrapped([*whole_answer(), exc])
+    with pytest.raises(type(exc)):  # still the caller's error
+        list(open_stream(c, "invoke"))
+    assert [(r[4], r[7], r[9]) for r in rows(rec)] == [("first_write", 3000, None)] and rows(rec)[0][8] > 0
+
+
+def test_an_answer_without_its_stop_reason_is_still_a_failure():
+    rec, c, _ = wrapped(invoke_events(), [*invoke_events()[:2], ConnectionResetError("reset")])
+    stream = open_stream(c, "invoke")
+    for _, _event in zip(range(2), stream):
+        pass
+    stream.close()
+    with pytest.raises(ConnectionResetError):
+        list(open_stream(c, "invoke"))
+    assert [r[9] for r in rows(rec)] == ["client_disconnected", "upstream_dropped"]
+
+
+def test_a_whole_answer_of_another_model_is_not_recorded_when_closed():
+    rec, c, _ = wrapped(invoke_events(model="nova"))
+    stream = open_stream(c, "invoke", PROFILE)
+    for _, _event in zip(range(3), stream):
+        pass
+    stream.close()
+    assert rows(rec) == []
+
+
+def test_a_converse_stream_left_at_message_stop_has_no_usage_to_record():
+    """Usage comes only in `metadata`, after messageStop."""
+    rec, c, _ = wrapped(*[converse_events(usage(write=3000))] * 2)
+    for close in (False, True):
+        stream = open_stream(c, "converse")
+        for event in stream:
+            if "messageStop" in event:
+                break
+        if close:
+            stream.close()
+    assert [r[9] for r in rows(rec)] == ["client_disconnected"]
+
+
+@KINDS
+def test_a_recorder_that_raises_leaves_a_row(kind, monkeypatch):
+    rec, c, _ = wrapped(events_of(kind))
+    monkeypatch.setattr(rec, "record", lambda *a, **kw: 1 / 0)
+    assert len(list(open_stream(c, kind))) == len(events_of(kind))
+    assert [r[9] for r in rows(rec)] == ["not_recorded"]

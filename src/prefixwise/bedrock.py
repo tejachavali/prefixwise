@@ -31,10 +31,15 @@ never raises into the call: a failure is reported once and leaves a `not_recorde
   passed as a file object is not read and the call is not recorded.
 - `converse_stream`, `invoke_model_with_response_stream`: every event reaches the caller as the SDK
   gave it, in order. The call is recorded once, when the event that carries its usage and ends the
-  answer passes (`metadata`; `message_stop`), under the session and with the request as they were when
-  the call was made. A stream closed before that is a failure row (`client_disconnected`); one the
-  service or the network ends is `upstream_dropped`. A stream the caller stops reading before that
-  event and never closes is not recorded: botocore's stream can still be read on later.
+  answer passes (`metadata`; `message_stop`), just before the caller gets it, with the request and under
+  the session as they were when the call was made (a call made in no session is recorded under the
+  session its last event is read in, if any). A stream closed before that is a failure row
+  (`client_disconnected`); one the service or the network ends is `upstream_dropped`; but an
+  `invoke_model` stream whose `message_delta` has brought the stop reason and usage is whole, and is
+  recorded as such however it ends. A `converse_stream` left at `messageStop` has no usage to record:
+  that comes only in `metadata`, after it, so read the stream to its end. A stream
+  the caller stops reading before its last event and never closes is not recorded: botocore's stream
+  can still be read on later.
 
 Which model ran: a Claude model id, with or without a region prefix (`us.`, `eu.`, `global.`), or a
 system inference profile's ARN, which names it. A prompt router or an application inference
@@ -376,19 +381,27 @@ class _EventTap:
             self.finished = True
         except Exception as exc:  # noqa: BLE001 - recording never breaks the caller's stream
             _warn(self.recorder, exc)
+            self.finished = False  # (set before the recorder was called: no row was written)
             self._fail(200, "not_recorded")
 
+    def _whole(self) -> None:
+        """Record the call if its answer is whole although the event that ends it never passed: it was
+        billed, whatever became of the stream (as in the proxy)."""
+
     def stopped(self, exc: BaseException) -> None:
+        self._whole()
         if isinstance(exc, Exception):
             self._fail(502, "upstream_dropped")
         else:
             self._fail(499, "client_disconnected")
 
     def closed(self) -> None:
+        self._whole()
         self._fail(499, "client_disconnected")
 
     def ended(self) -> None:
         """The stream ended, without the event that ends the call."""
+        self._whole()
         self._fail(502, "upstream_dropped")
 
     def _fail(self, status: int, error: str) -> None:
@@ -449,11 +462,9 @@ class _InvokeTap(_EventTap):
             return None
         return self._answer()
 
-    def ended(self):
-        # The answer is whole (a stop_reason, and its usage) though message_stop never came, as in the proxy.
-        if self.acc.finished and not self.finished:
+    def _whole(self):
+        if self.acc.finished and not self.finished:  # a stop_reason came, with the usage: only message_stop did not
             self._record(self._answer)
-        super().ended()
 
     def _answer(self):
         response, model = self.acc.payload, self.model
