@@ -25,7 +25,7 @@ from collections import OrderedDict
 from .classifier import (FORGOTTEN_PARENT, PROVIDER_SWITCHED, UNSEEN_PARENT, UNSEEN_THREAD, same_block, Classification, MissCause, RequestSnapshot, classify, first_divergence,
                          instructions_after_input, openai_model, served_all, unknown_minimum)
 from .details import (Facts, detail_for, instructions_tokens, last_block_marked, last_marker_shared, marked_tokens,
-                      shared_breakpoint)
+                      shared_breakpoint, volatile_only)
 from .compaction import rebuild_for_turn
 from .diagnostics import AgreementScorer
 from .ledger import Ledger, LedgerEntry, avoidable_for_turn, held_for_turn, missed_for_turn, unread_write
@@ -669,6 +669,7 @@ class Collector:
         curr.shared_session = rec.session_shared or rec.session_is_user
         facts = rec.facts
         curr.last_block_marked = last_block_marked(facts)
+        curr.volatile_only = volatile_only(parent_facts, facts)
         curr.marked_tokens = marked_tokens(facts, rec.blocks, prompt_tokens)
         if rec.api == "responses" and facts.instructions:  # their block is the first system block (fps: stitched)
             curr.instructions_at = next((i for i, b in enumerate(fps) if b.role == "system"), None)
@@ -792,7 +793,8 @@ class Collector:
                                             prompt_tokens=prompt_tokens, cached_tokens=cached,
                                             evicted_blocks=curr.evicted_blocks if rec.engine_caches == 1 and restored else None,
                                             engine=rec.engine is not None,
-                                            prompt_served=prev is not None and served_all(prev, curr))
+                                            prompt_served=prev is not None and served_all(prev, curr),
+                                            system_blocks=[b for b in fps if b.role in ("system", "system_dynamic")])
         if detail is None:
             # The classifier's own, from the blocks alone (whitespace_only), when the facts name none:
             # one the facts name explains the miss better (markers ignored: nothing was cached at all).

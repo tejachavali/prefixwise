@@ -136,7 +136,7 @@ def test_the_unspaced_hash_is_memoised_by_canonical_hash(monkeypatch):
     assert again.unspaced == first.unspaced and calls == []  # a repeat costs a cache lookup only
     fp.fingerprint_block("system", 0, "Be brief!\n")
     assert len(calls) == 1
-    assert len(fp._masked_cache[first.canonical]) == 3  # (masked, kinds, unspaced): one entry
+    assert len(fp._masked_cache[first.canonical, True]) == 4  # (masked, kinds, unspaced, first_at): one entry
 
 
 def test_soft_tokens_still_hash_only_their_count():

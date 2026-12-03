@@ -212,6 +212,9 @@ class RequestSnapshot:
     # learned where its minimum is not known.
     observed_read_step: object | None = None
     breakpoint_after_volatile: bool = False
+    # What alone changed in the tools and system prompt since the compared turn, when the facts of both
+    # prove it: "date" (dates and times) or "id". None when not known.
+    volatile_only: str | None = None
     min_prefix_tokens: int | None = None
     # Gemini: the model the response says answered (`modelVersion`), when it names one. A deprecated id
     # is served by another model (gemini-2.5-pro by gemini-3.8-flash from 2026-12-01), whose minimum and
@@ -614,7 +617,32 @@ def _stable_uncached_tail(prev: RequestSnapshot, curr: RequestSnapshot, secondar
 _VOLATILE_NAMES = {"date": "a date or timestamp", "time": "a time", "id": "an id"}
 
 
-def _volatile_kinds(prev_blocks: list, curr_blocks: list) -> str:
+# The first volatile value is "near the end" from here on: the last tenth of the system prompt. Telling
+# someone to move it to the end would be telling them to leave it where it is.
+NEAR_END = 0.9
+
+
+def volatile_at(blocks: list, only: str | None = None, first: int = 0) -> float | None:
+    """At least how far into the system prompt (0 to 1) a change between two turns that are equal once
+    masked can be: where the first volatile value of system block `first`, the first that changed, sits.
+    `only`: "date" or "id" when nothing else changed, so the first of that kind decides. None when not
+    known (an older edge)."""
+    sizes = [b.byte_length for b in blocks]
+    if not 0 <= first < len(blocks) or not sum(sizes):
+        return None
+    try:
+        at = [int(x) for x in (getattr(blocks[first], "first_at", "") or "").split(",")]
+    except ValueError:
+        return None
+    if len(at) != 3:
+        return None
+    mille = at[{"date": 1, "id": 2}.get(only, 0)]
+    if mille < 0:
+        return None
+    return (sum(sizes[:first]) + sizes[first] * min(mille, 1000) / 1000) / sum(sizes)
+
+
+def _volatile_kinds(prev_blocks: list, curr_blocks: list, only: str | None = None) -> str:
     """What the changed system blocks carry (dates, times, ids), from the fingerprints' kinds: the
     candidates for what changed, since the values themselves are never kept. Numbers are left out
     (nearly every prompt has one) and a time is implied by a date. A path is named apart: it is not
@@ -633,8 +661,20 @@ def _volatile_kinds(prev_blocks: list, curr_blocks: list) -> str:
                 kinds.append(k)
     if "date" in kinds and "time" in kinds:
         kinds.remove("time")
-    if not kinds:
+    first = next((i for i, (a, b) in enumerate(zip(prev_blocks, curr_blocks)) if a.raw != b.raw), 0)
+    at = volatile_at(curr_blocks, only, first)
+    near = at is not None and at >= NEAR_END
+    if near and only in kinds:
+        kinds = [only]
+    if not kinds and not near:
         return ""
+    if near:
+        names = [_VOLATILE_NAMES[k] for k in kinds] or ["numbers"]
+        return (f" (the system prompt carries {' and '.join(names)}, and nothing before {int(at * 100)}% of it can have "
+                "changed, so moving it to the end would not help: "
+                + ("set the date once per day, " if "date" in kinds else "") + "drop it, or move it to the latest "
+                "user message" + ("; it also carries a file path, which other sessions and machines cannot share"
+                                  if path else "") + ")")
     names = [_VOLATILE_NAMES[k] for k in kinds]
     joined = names[0] if len(names) == 1 else " and ".join(names)
     note = (f" (the system prompt carries {joined}: move it to the end of the prompt, or drop it"
@@ -681,7 +721,8 @@ def _first_change(prev: RequestSnapshot, curr: RequestSnapshot, secondary: list,
             if [b.masked for b in p] == [b.masked for b in c]:
                 return _noting_whitespace(Classification(
                     MissCause.VOLATILE_SYSTEM, False,
-                    "system raw hash changed, masked hash equal: only volatile values differ" + _volatile_kinds(p, c),
+                    "system raw hash changed, masked hash equal: only volatile values differ"
+                    + _volatile_kinds(p, c, curr.volatile_only if len(c) == 1 else None),
                     secondary, native_reason), prev, curr, conversation)
             return _noting_whitespace(Classification(MissCause.SYSTEM_EDIT, None, "system masked hash changed",
                                                      secondary, native_reason), prev, curr, conversation)

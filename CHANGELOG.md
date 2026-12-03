@@ -2,9 +2,16 @@
 
 ## Unreleased
 
+**Before you upgrade** (from 0.15.0):
+- **Records on the wire:** no order is needed and no record is lost. The three numbers travel as one more string in a system block's list of volatile kinds, which an older collector ignores. With an older edge, the advice is as before. A collector up to 0.14.0 accepts the record and ignores the entry (`first_at:` in a system block's `volatile` list).
+
 **New:**
 
 - **The fix advice says where `--fix` works (#184).** `prefixwise report` and `prefixwise fixes` told everyone to run `prefixwise serve --fix ...`, including people recording through `prefixwise.wrap` or the LiteLLM callback, where Prefixwise only records and cannot rewrite a request. Under any advice that names a `--fix`, one line now says it works where Prefixwise forwards the requests (`serve`, `run`, `PREFIXWISE_FIX` in the vLLM middleware) and that elsewhere the change is made in your own code. The report `prefixwise run` prints after a run leaves it out: that run was already behind the proxy.
+- **The advice for a date or id in the system prompt no longer says to move it to the end when it is already there** (#251). Verdicts, token counts and the ledger's columns do not change.
+  - **Where it says so:** a `volatile_system` verdict's evidence, the `volatile_prefix_at_start` detail, and `prefixwise check`'s warning. When the first value that can have changed sits in the last tenth of the system prompt, they say about how far in it is and give the other options: a date set once per day, or the value moved to the latest user message (the first one, when it changes per session). On Anthropic, which reuses whole blocks, they also suggest putting the stable part in a system block of its own with `cache_control`.
+  - **How:** the edge notes where the first value the masks replace, the first date or time and the first id sit in the current system prompt, in thousandths of its length. Two prompts that are equal once masked are equal up to the first such value. The date's or the id's position is used only when the tools and system prompt are equal with just those masked; otherwise the first value of any kind decides, which numbers usually make an early one (then the advice is as before).
+  - **The advice per cause** (`prefixwise fixes`, `report`), which has no one request to go by, no longer names the end of the prompt.
 
 ## 0.15.0: 2026-12-09
 
