@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 from dataclasses import asdict, dataclass, field, fields
 
 from .details import Facts
@@ -37,6 +38,9 @@ RECORD_VERSION = 1
 # in it, so it accepts the record and ignores the entry. A volatile kind is a plain word, never
 # containing ':', so the tag cannot be taken for one. from_dict takes the entry back out.
 UNSPACED_TAG = "unspaced:"
+# A system block's first_at travels the same way, for the same reason.
+FIRST_AT_TAG = "first_at:"
+_FIRST_AT = re.compile(r"(?:-1|\d{1,4})(?:,(?:-1|\d{1,4})){2}")
 
 # Prompt-affecting request parameters the classifier compares (RequestSnapshot.params). A change
 # in one of these re-renders the prompt without changing any block.
@@ -178,6 +182,9 @@ class TurnRecord:
             unspaced = b.pop("unspaced", "")  # (after 0.13.0) in `volatile`: see UNSPACED_TAG
             if unspaced:
                 b["volatile"] = [*b["volatile"], UNSPACED_TAG + unspaced]
+            first_at = b.pop("first_at", "")
+            if first_at:
+                b["volatile"] = [*b["volatile"], FIRST_AT_TAG + first_at]
         return d
 
     @classmethod
@@ -210,6 +217,16 @@ class TurnRecord:
                 if len(b.unspaced) != 64:  # (an empty tag too: an edge sends the tag only with a hash)
                     raise RecordError("a block's unspaced hash is not a 64-character digest")
                 b.volatile = [k for k in b.volatile if not k.startswith(UNSPACED_TAG)]
+            placed = [k for k in b.volatile if k.startswith(FIRST_AT_TAG)]
+            if placed:
+                if len(placed) > 1 or b.first_at:
+                    raise RecordError("a block carries more than one first_at")
+                b.first_at = placed[0][len(FIRST_AT_TAG):]
+                if not b.first_at:  # (an edge sends the tag only with a value)
+                    raise RecordError("a block's first_at is not three positions")
+                b.volatile = [k for k in b.volatile if not k.startswith(FIRST_AT_TAG)]
+            if b.first_at != "" and not (isinstance(b.first_at, str) and _FIRST_AT.fullmatch(b.first_at)):
+                raise RecordError("a block's first_at is not three positions")
             if not (b.unspaced == "" or (isinstance(b.unspaced, str) and len(b.unspaced) == 64)):
                 raise RecordError("a block's unspaced hash is not a 64-character digest")
             if not all(isinstance(getattr(b, h), str) and len(getattr(b, h)) == 64 for h in ("raw", "canonical", "masked")):

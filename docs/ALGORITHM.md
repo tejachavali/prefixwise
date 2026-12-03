@@ -84,6 +84,13 @@ record from a newer edge would be lost. It reads the volatile kinds as a list of
 for the kinds it knows, so it accepts the record and ignores the entry; a newer collector takes the
 entry out. A record without it (an edge up to 0.13.0) gives no `whitespace_only` detail, nothing else.
 
+**A system block also carries where its volatile values start** (`first_at`): the position of the first value
+the masks replace, of the first date or time and of the first id, in thousandths of the block's length; numbers
+only. Two blocks equal once masked are equal up to the first such value, so it is a lower bound on where they
+differ; the date's or the id's is used only when the tools and system prompt are equal with just that kind
+masked and there is one system block. It changes the advice only: from 90% of the system prompt on, nobody is
+told to move the value to the end. On the wire it travels as `unspaced` does (`first_at:<any>,<date>,<id>`).
+
 **Cache markers are not part of a block.** A `cache_control` says where to cache, not what the prompt
 is, and the usual pattern moves it to the newest message every turn, so it is left out of every hash.
 A `cache_control` object is a marker wherever it sits in the request (the APIs and the gateways put

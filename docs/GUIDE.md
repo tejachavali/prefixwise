@@ -126,7 +126,7 @@ prefixwise run -- claude                     # or any agent: your command after 
 20 requests, 40,000 prompt tokens, 30% served from cache. Cost $0.0666.
 Avoidable: 18,000 tokens ($0.0432), 45.0% of prompt tokens. Fix these, biggest first:
   1. The system prompt changed only in a date, time or id (5 requests, 10,000 tokens, $0.0240).
-     Fix: Move dates, times and ids out of the system prompt, to the end of the prompt or the latest user message.
+     Fix: Move dates, times and ids out of the system prompt, to the latest user message.
   2. The same tools were sent in a different order or format (4 requests, 8,000 tokens, $0.0192).
      Fix: Send tools in a fixed order with deterministic serialization (or let the proxy do it: prefixwise serve --fix canonical_tools).
      Prefixwise can do it for you: prefixwise serve --fix canonical_tools (proven)
@@ -379,7 +379,7 @@ One cause per request: the first thing, in prefix order, that broke reuse. Each 
 |---|---|---|---|
 | `none` | Prefix reused; only new content was uncached | no | - |
 | `first_write` | First request of a session, or of a new conversation in it. For a new conversation, whether it missed a prefix it shares with the previous one is left open unless that is known ([ALGORITHM.md](ALGORITHM.md), 2.2) | no | - |
-| `volatile_system` | Only dates, times, ids or numbers changed in the system prompt (a timestamp in any common format, whatever its format last turn) | **yes** | Move volatile values to the end of the prompt, in one fixed format; the evidence names which kinds the prompt carries, and whether it also carries a file path, which other sessions cannot share |
+| `volatile_system` | Only dates, times, ids or numbers changed in the system prompt (a timestamp in any common format, whatever its format last turn) | **yes** | Move volatile values to the latest user message, in one fixed format, or set a date once per day; the evidence says when the value is already near the end of the system prompt, and names which kinds the prompt carries, and whether it also carries a file path, which other sessions cannot share |
 | `system_edit` | The system prompt's wording changed | depends | Batch prompt edits; avoid per-turn rewording |
 | `tool_reserialize` | Same tools, different order or bytes (key order at any depth, or a schema's `required` or `type` list in another order) | **yes** | Sort tools; serialize deterministically; build `required` from a list, not a set |
 | `tool_catalog_change` | A tool was added or removed | no | Mask tools instead of removing them, if frequent |
@@ -432,7 +432,7 @@ A short or predictable block (a four-word user message, a boilerplate system lin
 | `lookback_exceeded` | `breakpoint_misplaced` | Prompt provably unchanged, sent within 5 minutes of the previous request being sent, but the previous write is 22+ positions back (Anthropic checks 20; a run of tool calls or results is one) | Add a breakpoint at the start of each turn |
 | `markers_ignored` | any miss | `cache_control` on the last block, prompt of 8,192+ tokens, yet nothing written or read | Check that no gateway strips the markers, and that the endpoint caches |
 | `sent_before_cache_written` | first request | Sent within a second of another request (same model, key, tools, system) still waiting for its response | Stagger parallel requests (subagents, fan-outs) or warm the prefix first |
-| `volatile_prefix_at_start` | first request | Another session (a restart, or another user of the same prompt) sent a request, since answered, less than 5 minutes earlier with the same model, key and tools and a system prompt that differs only in a date, time or id (a timestamp set at session start, a per-user id): it recomputed a prefix it could have shared. Says which kind differed. Any provider | Move the per-session value out of the system prompt to the end of the prompt; a timestamp can also be set once per day |
+| `volatile_prefix_at_start` | first request | Another session (a restart, or another user of the same prompt) sent a request, since answered, less than 5 minutes earlier with the same model, key and tools and a system prompt that differs only in a date, time or id (a timestamp set at session start, a per-user id): it recomputed a prefix it could have shared. Says which kind differed. Any provider | Move the per-session value out of the system prompt to the first user message; a timestamp can also be set once per day |
 | `shared_prefix_not_reused` | first request | Anthropic: another session's request, sent less than 5 minutes earlier, wrote an entry for the same model, key, tools and system prompt, within reach of a breakpoint here, yet little was read | Check cache keys, TTLs and breakpoint placement between the two |
 | `thinking_stripped` | `history_edit` | On a model that keeps earlier thinking (Opus 4.5+, Sonnet 4.6+, Haiku 5.5, Fable, Mythos), the only change is removed thinking blocks | Keep thinking blocks in history (client or gateway setting) |
 | `cache_key_changed` | routing, expiry | OpenAI `prompt_cache_key` changed between turns | Keep one key per conversation |
