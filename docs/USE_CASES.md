@@ -110,7 +110,7 @@ vllm serve Qwen/Qwen3-8B --enable-prefix-caching --enable-prompt-tokens-details
 prefixwise serve --upstream http://127.0.0.1:8000
 ```
 
-The proxy sends an `X-Request-Id` (and `session_id` in the body, when it detects vLLM), and forwards the client's `x-session-id` unchanged, so requests can be joined with vLLM's KV-cache events. In the report:
+The proxy sends an `X-Request-Id` (and, on Chat Completions requests to vLLM, `session_id` in the body), and forwards the client's `x-session-id` unchanged, so requests can be joined with vLLM's KV-cache events. In the report:
 
 - Mostly `none` means prefix caching works.
 - `routing_miss` with identical prompts across several replicas means your router has no session affinity (or it routes on a header your client does not send; Prefixwise forwards the client's `x-session-id` unchanged): the same session lands on a replica that has never seen its prefix.
@@ -140,4 +140,4 @@ Without it, Prefixwise uses what the client sends: a `session_id` body field, Cl
 
 ### What Prefixwise stores
 
-Hashes of each prompt block (raw, canonical, and with volatile values masked), token counts, the cause, and your session, task and agent labels. Never prompt text (an Anthropic message thread's conversation is held in memory for at most an hour after its last use: [SECURITY.md](../SECURITY.md)). Set `PREFIXWISE_HMAC_KEY` so the hashes are keyed and a short block cannot be recovered by guessing common strings.
+Hashes of each prompt block (raw, canonical, and with volatile values masked), token counts, the cause, and your session, task and agent labels. Never prompt text (an Anthropic message thread's conversation is held in memory, for an hour after its last use by default (`PREFIXWISE_THREAD_SECONDS`): [SECURITY.md](../SECURITY.md)). Set `PREFIXWISE_HMAC_KEY` so the hashes are keyed and a short block cannot be recovered by guessing common strings.

@@ -1,6 +1,6 @@
 # Design notes (original research)
 
-Written before and during the first experiments (November 2026) and kept as a record. **Not a description of the current code:** some plans here were built differently and some were not built (the LangGraph, Agents SDK, PreCompact and CrewAI hooks, the TTL-selection toggle, the hosted roll-up, the join on request id). For what exists today read [ARCHITECTURE.md](ARCHITECTURE.md), [ALGORITHM.md](ALGORITHM.md), [DATA.md](DATA.md), [API.md](API.md) and [ENGINES.md](ENGINES.md). Results: the Results table in the [README](../README.md).
+Written before and during the first experiments (November 2026) and kept as a record. **Not a description of the current code:** some plans here were built differently and some were not built (the LangGraph, Agents SDK, PreCompact and CrewAI hooks, the TTL-selection and volatile-fields toggles, the hosted roll-up, the join on request id). For what exists today read [ARCHITECTURE.md](ARCHITECTURE.md), [ALGORITHM.md](ALGORITHM.md), [DATA.md](DATA.md), [API.md](API.md) and [ENGINES.md](ENGINES.md). Results: the Results table in the [README](../README.md).
 
 ## What is missing elsewhere
 

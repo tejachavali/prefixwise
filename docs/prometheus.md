@@ -43,6 +43,9 @@ queries below sum across them.
 | `prefixwise_log_records_consumed_total`, `_acked_total`, `_claimed_total`, `_replayed_total`, `prefixwise_log_errors_total`, `prefixwise_log_replaying`, `prefixwise_log_conflicts` | gauges | | With `collect --log`: the record log's consumer |
 | `prefixwise_info` | gauge | version, engine | Always 1 |
 
+The `prefixwise_records_*`, `prefixwise_ingest_*` and `prefixwise_log_*` series are gauges, whatever their names
+end in: read them as totals since the process started, or use `delta()` or `deriv()`, not `rate()`.
+
 Counters cover the process's lifetime; Prometheus keeps the history and `rate()` handles
 restarts. Labels are bounded on purpose: session, agent and task ids would create a series per
 conversation, so they stay in the ledger and `/api/v1` ([API.md](API.md)). The causes are the

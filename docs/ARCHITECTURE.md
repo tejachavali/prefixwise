@@ -25,9 +25,13 @@ or many.
   <img alt="How a request flows through Prefixwise: four ways in (the proxy, prefixwise.wrap, LiteLLM, agent logs); an edge reads, forwards and fingerprints the request where it is and joins the engine's KV-cache events; a turn record of hashes and counts crosses to a collector, in one process or over HTTP or a Redis Stream partitioned by session, which names one cause and writes one SQLite ledger row; six ways out (Prometheus from the collector, OpenTelemetry from the edge, report, API, export, sinks)" src="figures/architecture-light.svg">
 </picture>
 
-The chart shows the proxy, `prefixwise.wrap`, LiteLLM and agent logs. Three more ways in are not drawn there: the
-vLLM/ASGI middleware, a gateway's request log (`prefixwise import gateway`), which replays it through the proxy's
-own pipeline, and `prefixwise explain`, which runs the same classifier offline on saved requests. Prefixwise is two halves with one boundary: an **edge**, where the request is, and a
+The chart shows the proxy, `prefixwise.wrap`, LiteLLM and agent logs. Three more ways in are not drawn there:
+
+- the vLLM/ASGI middleware;
+- a gateway's request log (`prefixwise import gateway`), replayed through the proxy's own pipeline;
+- `prefixwise explain`, which runs the same classifier offline on saved requests.
+
+Prefixwise is two halves with one boundary: an **edge**, where the request is, and a
 **collector**, where the ledger is. The same, with every module named, as a Mermaid diagram:
 
 ```mermaid
@@ -156,9 +160,9 @@ sequenceDiagram
    - with `--engine` and `--kv-events`, it adds `session_id` and `vllm_xargs` so the engine
      tags its KV events with the session;
    - with an opt-in fix (`--fix canonical_tools`, `auto_breakpoints` or `cache_key`; `--optimize` for
-     the proven ones), it reorders tools and keys, adds cache markers, or adds a `prompt_cache_key`.
+     the proven ones), it sorts the tools and their schema keys, adds cache markers, or adds a `prompt_cache_key`.
 
-   Every added field is tracked (`ctx["injected"]`); it and an opt-in fix are the only changes made. `prepare` also
+   Every added field is tracked (`ctx["injected"]`); those fields and an opt-in fix are the only changes it makes. `prepare` also
    computes the request's facts for sub-reasons and registers it as in flight for its prefix.
 2. **Forward.** If the upstream answers 400/422 naming a field Prefixwise added, the request is
    sent again exactly as the client sent it; after a second rejection that field is no longer
@@ -193,7 +197,7 @@ sequenceDiagram
 | `threads.py` | Anthropic message threads: each thread's conversation by response id, held in memory on the edge as compact JSON (an hour after its last use at most, LRU: `PREFIXWISE_THREAD_SECONDS`, `PREFIXWISE_THREADS`, `PREFIXWISE_THREAD_BYTES`), so a continue request is judged as the conversation it stands for; reads a server-side fallback's `fallback_message` entry |
 | `fingerprint.py` | splits a request into blocks in the provider's prefix order; `raw` (the content as sent), `canonical` (sorted keys, NFC, fixed separators), `masked` (dates, ids, numbers masked) and `unspaced` (whitespace inside strings removed) hashes; HMAC for all of them when a key is set |
 | `classifier.py` | `RequestSnapshot` → one `MissCause`, `legit` (waste or expected), evidence text, secondary causes |
-| `details.py` | sub-reasons (`ttl_shortened`, `lookback_exceeded`, `markers_ignored`, `sent_before_cache_written`, `shared_prefix_not_reused`, `thinking_stripped`, `cache_key_changed`, `host_restored`, `output_rerendered`, `session_header_dropped`), each with strict preconditions (`whitespace_only` comes from `classifier.py`) |
+| `details.py` | sub-reasons (`ttl_shortened`, `lookback_exceeded`, `markers_ignored`, `sent_before_cache_written`, `shared_prefix_not_reused`, `thinking_stripped`, `cache_key_changed`, `host_restored`, `output_rerendered`, `session_header_dropped`, `volatile_prefix_at_start`), each with strict preconditions (`whitespace_only` comes from `classifier.py`) |
 | `diagnostics.py` | maps Anthropic's 6 and OpenAI's 9 native miss reasons onto the taxonomy; scores agreement (provider "no verdict" answers are not scored) |
 | `engines.py` | the engine join: `EngineEvents` (one vLLM cache), `SGLangEvents` (SGLang), `EngineFleet` (several caches: vLLM ranks or replicas, SGLang ranks) |
 | `fixes.py` | the opt-in fixes (`canonical_tools`, `auto_breakpoints`, `cache_key`), their evidence, and the fix advice per cause |
