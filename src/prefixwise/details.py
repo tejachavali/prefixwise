@@ -390,14 +390,36 @@ VOLATILE_START_WORDING = {
 }
 
 
+# The same when the value is already near the end of the system prompt (classifier.NEAR_END). It changes
+# per session, not per turn, so the first user message is a place for it.
+VOLATILE_NEAR_END_FIX = {
+    "date": "set the timestamp once per day, or move it to the first user message",
+    "id": "move the id out of the system prompt, to the first user message",
+    "mixed": "move them out of the system prompt, to the first user message",
+}
+
+
+def volatile_only(prev: Facts | None, curr: Facts) -> str | None:
+    """"date" or "id" when that is all that changed in the tools and system prompt between two requests
+    (equal with those masked, different without); None otherwise."""
+    if prev is None or not curr.prefix_key_canonical or prev.prefix_key_canonical == curr.prefix_key_canonical:
+        return None
+    if curr.prefix_key_masked_time and prev.prefix_key_masked_time == curr.prefix_key_masked_time:
+        return "date"
+    if curr.prefix_key_masked_id and prev.prefix_key_masked_id == curr.prefix_key_masked_id:
+        return "id"
+    return None
+
+
 def detail_for(cause: str, prev: Facts | None, curr: Facts, *, prompt_tokens: int, cached_tokens: int,
                evicted_blocks: int | None = None, engine: bool = False,
-               prompt_served: bool = False) -> tuple[tuple[str, bool | None] | None, str | None, str]:
+               prompt_served: bool = False, system_blocks: list | None = None) -> tuple[tuple[str, bool | None] | None, str | None, str]:
     """((new cause, its legitimacy) or None to keep the cause, detail or None, evidence to append).
     `evicted_blocks`: from the engine's KV events (one cache only): on a hit, blocks of the previous
     request this read covered that had been removed from the GPU. `engine`: a self-hosted engine
     (vLLM, SGLang) served this request. `prompt_served`: the read covered the previous prompt to
-    within the engine's block (the classifier's hit check), so what it did not read is the output."""
+    within the engine's block (the classifier's hit check), so what it did not read is the output.
+    `system_blocks`: this request's system blocks, for where its first volatile value sits."""
     if prompt_tokens <= 0:
         return None, None, ""
     cold = cached_tokens < 0.1 * prompt_tokens
@@ -484,12 +506,20 @@ def detail_for(cause: str, prev: Facts | None, curr: Facts, *, prompt_tokens: in
     if cold and cause == "first_write" and curr.volatile_shared_age is not None \
             and curr.volatile_shared_age <= SHARED_WINDOW and (curr.volatile_shared_wrote or not anthropic):
         what, fix = VOLATILE_START_WORDING.get(curr.volatile_shared_kind or "mixed", VOLATILE_START_WORDING["mixed"])
+        where = ""
+        if system_blocks is not None and len(system_blocks) == 1:
+            from .classifier import NEAR_END, volatile_at
+            kind = curr.volatile_shared_kind or "mixed"
+            at = volatile_at(system_blocks, kind if kind != "mixed" else None)
+            if at is not None and at >= NEAR_END:
+                where = f" Nothing before {int(at * 100)}% of the system prompt can differ, so it is already near its end."
+                fix = VOLATILE_NEAR_END_FIX.get(kind, VOLATILE_NEAR_END_FIX["mixed"])
         return None, "volatile_prefix_at_start", (
             f"the first request of this session: {curr.volatile_shared_age:.0f} s earlier another session (a restart "
             f"of this agent, or another user of the same prompt) sent a request, since answered, with the same model, "
             f"tools and system prompt except for {what} in the system prompt, so a value that changes per session kept this "
             f"one from sharing that prefix; this request {read}. The prefix's size is not measured, so nothing is "
-            f"counted as avoidable. Fix: {fix}")
+            f"counted as avoidable.{where} Fix: {fix}")
 
     if cause in ("routing_miss", "unknown", "ttl_expired") and prev is not None \
             and prev.cache_key != curr.cache_key and (prev.cache_key or curr.cache_key):

@@ -47,6 +47,7 @@ from __future__ import annotations
 import hashlib
 import hmac as hmac_mod
 import json
+import os
 import re
 import threading
 import unicodedata
@@ -215,6 +216,27 @@ def mask_only(text: str, kinds: frozenset, json_text: bool = False) -> str:
     return text
 
 
+def first_volatile(text: str, json_text: bool = True, done: tuple | None = None) -> tuple[int, int, int]:
+    """Where the first volatile value of a text sits, in thousandths of its length: the first of any kind
+    the masks replace, the first date or time, the first id; -1 for none. When two texts are equal once
+    masked, everything before the first value is equal as it stands, so this is a lower bound on where
+    they differ. (Any kind includes numbers, and most system prompts have one early.)
+    done: mask_volatiles_kinds' answer for this text, if it is at hand."""
+    masked, kinds = done if done is not None else mask_volatiles_kinds(text, json_text)
+    if masked == text:
+        return -1, -1, -1
+    marked = _mark_breaks(text) if json_text else text
+
+    def first(*wanted: str) -> int:
+        starts = [m.start() for kind in wanted if kind in kinds
+                  for pattern, _ in _ONLY[kind] if (m := pattern.search(marked))]
+        if not starts:
+            return -1
+        at = min(starts)
+        return 1000 * (at - marked.count(_BREAK_MARK, 0, at)) // len(text)
+    return 1000 * len(os.path.commonprefix([text, masked])) // len(text), first("date", "time"), first("id")
+
+
 # A `cache_control` object is a cache marker wherever it sits in a request (the APIs and the gateways
 # put one on the request, a tool or its `function`, a system block, a message, a content block),
 # except inside a payload, where it is the user's data: a tool's schema can have a property of that
@@ -374,6 +396,9 @@ class BlockFingerprint:
     # (unspaced_text), keyed like the others. Only says that a changed block changed in whitespace alone;
     # "" from an edge older than this field (0.13.0 and before), which then gets no such detail.
     unspaced: str = ""
+    # A system block: where its first volatile value sits (first_volatile), as "any,date,id". Numbers only,
+    # nothing of the text; "" elsewhere and from an edge older than this field (0.13.0 and before).
+    first_at: str = ""
 
 
 @dataclass
@@ -384,13 +409,15 @@ class Fingerprinter:
     _masked_cache: OrderedDict = field(default_factory=OrderedDict, repr=False, compare=False)
     _cache_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
-    def _derived(self, canon: bytes, canon_hash: str) -> tuple[str, tuple[str, ...], str]:
-        """(masked hash, kinds of volatile value found, unspaced hash), memoised by canonical hash."""
+    def _derived(self, canon: bytes, canon_hash: str, system: bool = False) -> tuple[str, tuple[str, ...], str, str]:
+        """(masked hash, kinds of volatile value found, unspaced hash, first_at: "" unless `system`),
+        memoised by canonical hash."""
         # canon_hash already depends on the key, so it is a safe cache key for either mode.
+        memo = (canon_hash, system)
         with self._cache_lock:
-            hit = self._masked_cache.get(canon_hash)
+            hit = self._masked_cache.get(memo)
             if hit is not None:
-                self._masked_cache.move_to_end(canon_hash)
+                self._masked_cache.move_to_end(memo)
                 return hit
         canon_text = canon.decode("utf-8", "surrogatepass")
         text, kinds = mask_volatiles_kinds(canon_text, json_text=True)
@@ -398,9 +425,10 @@ class Fingerprinter:
         entry = (_hash(text.encode("utf-8", "surrogatepass"), self.hmac_key), kinds,
                  # (no whitespace in it at all: the canonical hash is the unspaced one)
                  canon_hash if unspaced == canon_text else _hash(unspaced.encode("utf-8", "surrogatepass"),
-                                                                  self.hmac_key))
+                                                                  self.hmac_key),
+                 ",".join(map(str, first_volatile(canon_text, done=(text, kinds)))) if system and kinds else "")
         with self._cache_lock:
-            self._masked_cache[canon_hash] = entry
+            self._masked_cache[memo] = entry
             if len(self._masked_cache) > MASK_CACHE_ENTRIES:
                 self._masked_cache.popitem(last=False)
         return entry
@@ -421,11 +449,12 @@ class Fingerprinter:
         # note on privacy for why there is no length limit).
         key = self.hmac_key
         canon_hash = _hash(canon, key)
-        masked, kinds, unspaced = self._derived(canon, canon_hash)
+        masked, kinds, unspaced, first_at = self._derived(canon, canon_hash, role in ("system", "system_dynamic"))
         return BlockFingerprint(
             role=role, index=index,
             raw=_hash(raw, key), canonical=canon_hash, masked=masked,
             byte_length=len(raw), hmac=bool(key), volatile=list(kinds), unspaced=unspaced,
+            first_at=first_at,
         )
 
     def fingerprint_blocks(self, blocks: list[tuple[str, object]]) -> list[BlockFingerprint]:

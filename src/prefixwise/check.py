@@ -45,8 +45,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .classifier import MissCause
-from .fingerprint import mask_volatiles_kinds
+from .classifier import NEAR_END, MissCause
+from .fingerprint import first_volatile, mask_volatiles_kinds
 from .fixes import FIX_ADVICE, FIX_STATUS
 
 DEFAULT_FAIL_ON = ("tool_reserialize", "volatile_system", "breakpoint_misplaced", "tool_result_mutation")
@@ -334,9 +334,11 @@ class VolatileWatch:
 
     def __init__(self):
         self.seen: dict[str, set[str]] = {}
+        self.near_end: dict[str, bool] = {}  # every date and time seen sits near the end of its system prompt
 
     def __call__(self, provider: str, session_id: str, raw_blocks: list) -> None:
         kinds = set()
+        before, first, size = 0, None, 0  # characters: of the system blocks so far, to the first date or time, in all
         for role, value in raw_blocks:
             if role not in ("system", "system_dynamic"):
                 continue
@@ -346,8 +348,16 @@ class VolatileWatch:
             text = value if plain else json.dumps(value, ensure_ascii=False)
             found = mask_volatiles_kinds(text, json_text=not plain)[1]
             kinds.update(k for k in found if k in ("date", "time", "path"))
+            at = first_volatile(text, json_text=not plain)[1] if first is None and text else -1
+            if at >= 0:
+                first = before + len(text) * at / 1000
+            before += len(text)
+            size = before
         if kinds:
             self.seen.setdefault(str(session_id), set()).update(kinds)
+            if first is not None:
+                sid = str(session_id)
+                self.near_end[sid] = self.near_end.get(sid, True) and first >= NEAR_END * size
 
     def warnings(self, rep: Report) -> list[str]:
         out = []
@@ -355,10 +365,13 @@ class VolatileWatch:
             if scenario in rep.volatile_scenarios:  # it did change: a finding (or not gated), not a warning
                 continue
             what = " and ".join(sorted(kinds))
+            near = self.near_end.get(scenario, False) and "path" not in kinds
+            move = ("It is already near the end of the system prompt: set it once per day, or move it to the latest "
+                    "user message" if near else "Move it to the end of the prompt")
             out.append(f"scenario={scenario}: a {what} is in the system prompt. It did not change within this "
                        "run, so no volatile_system was found; one that changes by the minute or the day would "
-                       "cost a cache miss per change in production (every turn, with a per-second one). Move it "
-                       "to the end of the prompt; if it is fixed text (a cutoff date), ignore this.")
+                       "cost a cache miss per change in production (every turn, with a per-second one). "
+                       f"{move}; if it is fixed text (a cutoff date), ignore this.")
         return out
 
 

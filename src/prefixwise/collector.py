@@ -21,7 +21,8 @@ from collections import OrderedDict
 
 from .classifier import (UNSEEN_PARENT, UNSEEN_THREAD, same_block, Classification, MissCause, RequestSnapshot, classify, first_divergence,
                          served_all)
-from .details import Facts, detail_for, last_block_marked, last_marker_shared, marked_tokens, shared_breakpoint
+from .details import (Facts, detail_for, last_block_marked, last_marker_shared, marked_tokens, shared_breakpoint,
+                      volatile_only)
 from .diagnostics import AgreementScorer
 from .ledger import Ledger, LedgerEntry, avoidable_for_turn, held_for_turn, missed_for_turn, unread_write
 from .lifetime import LEDGER_SQL, LifetimeTracker
@@ -425,6 +426,7 @@ class Collector:
         curr.shared_session = rec.session_shared or rec.session_is_user
         facts = rec.facts
         curr.last_block_marked = last_block_marked(facts)
+        curr.volatile_only = volatile_only(parent_facts, facts)
         curr.marked_tokens = marked_tokens(facts, rec.blocks, prompt_tokens)
         curr.shared_breakpoint = not stitched and state is not None and shared_breakpoint(parent_facts, facts)
         if rec.engine_verdict is not None:
@@ -522,7 +524,8 @@ class Collector:
                                             prompt_tokens=prompt_tokens, cached_tokens=cached,
                                             evicted_blocks=curr.evicted_blocks if rec.engine_caches == 1 and restored else None,
                                             engine=rec.engine is not None,
-                                            prompt_served=prev is not None and served_all(prev, curr))
+                                            prompt_served=prev is not None and served_all(prev, curr),
+                                            system_blocks=[b for b in fps if b.role in ("system", "system_dynamic")])
         if detail is None:
             # The classifier's own, from the blocks alone (whitespace_only), when the facts name none:
             # one the facts name explains the miss better (markers ignored: nothing was cached at all).
