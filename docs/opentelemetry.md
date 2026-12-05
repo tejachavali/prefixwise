@@ -68,6 +68,9 @@ notice; it never stops the proxy or your app.
 | `prefixwise.cache.detail` | the sub-reason, e.g. `ttl_shortened`, `lookback_exceeded` |
 | `prefixwise.cache.avoidable_tokens`, `prefixwise.cache.avoidable_cost_usd`, `prefixwise.cost_usd` | |
 | `prefixwise.cache.provider_reason`, `prefixwise.cache.evidence`, `prefixwise.cache.secondary_causes`, `prefixwise.fixes` | when present |
+| `prefixwise.tag` | when the request carried `X-Prefixwise-Tag` |
+| `prefixwise.time_to_first_event_ms` | streamed requests: time from the send to the first event of the answer (Prefixwise's own attribute) |
+| `prefixwise.reported_cost_usd` | when the gateway reported the call's cost, beside `prefixwise.cost_usd` |
 | `prefixwise.request_id`, `prefixwise.session_id`, `prefixwise.agent_id`, `prefixwise.task_id` | join keys to the ledger and `/api/v1` |
 | `error.type`, span status ERROR | failed requests (no usage) |
 | `prefixwise.recorded = false` | the call succeeded but Prefixwise could not classify it (not an error) |

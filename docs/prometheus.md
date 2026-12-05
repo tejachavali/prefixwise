@@ -34,9 +34,11 @@ queries below sum across them.
 | `prefixwise_completion_tokens_total` | counter | provider, model, cause | Output tokens |
 | `prefixwise_cost_usd_total` | counter | provider, model, cause | Dollars, priced models only (`prefixwise prices`) |
 | `prefixwise_avoidable_cost_usd_total` | counter | provider, model, cause | What the avoidable tokens cost as uncached input rather than cache reads |
+| `prefixwise_reported_cost_usd_total` | counter | provider, model, cause | What the gateway in front of the model said the requests cost (`usage.cost`, `x-litellm-response-cost`); compare with `prefixwise_cost_usd_total` |
 | `prefixwise_requests_failed_total` | counter | provider, model, error | Upstream errors, cut-off streams, client disconnects (no verdict) |
 | `prefixwise_upstream_latency_seconds` | histogram | provider | Upstream time (streams: to the last byte) |
 | `prefixwise_overhead_seconds` | histogram | | Time Prefixwise itself adds |
+| `prefixwise_time_to_first_event_seconds` | histogram | provider, cache (`hit`, `miss`) | Streamed requests: time from the send to the first event of the answer. Descriptive: a miss's prompt is often longer too |
 | `prefixwise_kv_events_connected`, `prefixwise_kv_events_*_total` | gauge, counters | | With `--kv-events`: the engine's event stream, lost messages, decode errors, restarts, overflows |
 | `prefixwise_records_queued_total`, `_sent_total`, `_dropped_total`, `_rejected_total`, `prefixwise_records_pending` | gauges | | On an edge (`--collector`): records on their way to the collector |
 | `prefixwise_ingest_records_total`, `_failures_total`, `_duplicates_total`, `_rejected_total`, `_concurrent_total` | gauges | | Where the ledger is: records classified, failure rows, retried duplicates, malformed records, turns sent before the compared turn ended |
@@ -66,6 +68,9 @@ sum by (cause) (rate(prefixwise_avoidable_cost_usd_total[1h])) * 3600
 
 # Prefixwise's own overhead, p95
 histogram_quantile(0.95, sum by (le) (rate(prefixwise_overhead_seconds_bucket[5m])))
+
+# Median time to the first event of a streamed answer, cache hits beside misses
+histogram_quantile(0.5, sum by (le, cache) (rate(prefixwise_time_to_first_event_seconds_bucket[1h])))
 ```
 
 ## Dashboard and alerts

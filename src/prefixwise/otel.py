@@ -243,6 +243,10 @@ class Spans:
         attrs["prefixwise.agent_id"] = entry.agent_id
         if entry.task_id:
             attrs["prefixwise.task_id"] = entry.task_id
+        if getattr(entry, "tag", None):
+            attrs["prefixwise.tag"] = entry.tag
+        if getattr(entry, "ttft_ms", None) is not None:  # a stream: when its first event arrived
+            attrs["prefixwise.time_to_first_event_ms"] = float(entry.ttft_ms)
         if failed:
             attrs["error.type"] = entry.error or f"http_{entry.status}"
         elif not verdict:
@@ -264,6 +268,8 @@ class Spans:
                 attrs["prefixwise.cache.avoidable_cost_usd"] = float(entry.avoidable_cost)
             if entry.cost is not None:
                 attrs["prefixwise.cost_usd"] = float(entry.cost)
+            if getattr(entry, "reported_cost", None) is not None:  # the gateway's figure, beside Prefixwise's
+                attrs["prefixwise.reported_cost_usd"] = float(entry.reported_cost)
             if entry.fixes:
                 attrs["prefixwise.fixes"] = entry.fixes.split(",")
 

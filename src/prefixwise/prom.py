@@ -28,12 +28,17 @@ _COUNTERS = (
     ("prefixwise_cost_usd_total", "Dollars for priced requests (a model with no rates adds nothing)."),
     ("prefixwise_avoidable_cost_usd_total", "What the avoidable tokens cost as uncached input rather than "
                                             "cache reads (priced requests)."),
+    ("prefixwise_reported_cost_usd_total", "What the gateway in front of the model said the requests cost "
+                                           "(usage.cost or x-litellm-response-cost), beside Prefixwise's own "
+                                           "price in prefixwise_cost_usd_total."),
 )
 _FAILED = ("prefixwise_requests_failed_total", "Requests with no verdict: upstream errors, cut-off streams, "
                                                "client disconnects.")
 # Seconds. Upstream calls take seconds to minutes; Prefixwise's own time is milliseconds.
 _LATENCY_BUCKETS = (0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 40, 80, 160, 320)
 _OVERHEAD_BUCKETS = (0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25)
+# Seconds to a stream's first event: tens of ms on a short cached prompt, tens of seconds on a long cold one.
+_FIRST_EVENT_BUCKETS = (0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64)
 
 
 def _esc(v: str) -> str:
@@ -73,6 +78,7 @@ class Metrics:
         self._failed: dict[tuple, float] = {}
         self._latency = _Histogram(_LATENCY_BUCKETS)
         self._overhead = _Histogram(_OVERHEAD_BUCKETS)
+        self._first_event = _Histogram(_FIRST_EVENT_BUCKETS)
 
     def observe(self, e) -> None:
         """One recorded LedgerEntry."""
@@ -90,7 +96,8 @@ class Metrics:
                                 ("prefixwise_avoidable_tokens_total", e.avoidable_tokens),
                                 ("prefixwise_completion_tokens_total", e.completion_tokens),
                                 ("prefixwise_cost_usd_total", e.cost),
-                                ("prefixwise_avoidable_cost_usd_total", e.avoidable_cost)):
+                                ("prefixwise_avoidable_cost_usd_total", e.avoidable_cost),
+                                ("prefixwise_reported_cost_usd_total", getattr(e, "reported_cost", None))):
                 if value is None:
                     continue
                 c[name][key] = c[name].get(key, 0) + value
@@ -98,6 +105,9 @@ class Metrics:
                 self._latency.observe((e.provider,), e.latency_ms / 1000)
             if e.overhead_ms is not None:
                 self._overhead.observe((), e.overhead_ms / 1000)
+            ttft = getattr(e, "ttft_ms", None)
+            if ttft is not None:  # a hit (cause none) beside a miss: two series per provider at most
+                self._first_event.observe((e.provider, "hit" if e.cause == "none" else "miss"), ttft / 1000)
 
     def render(self, engine: str | None = None, kv_events: dict | None = None,
                gauges: dict[str, tuple[str, float]] | None = None) -> str:
@@ -121,7 +131,10 @@ class Metrics:
                     ("prefixwise_upstream_latency_seconds", "Upstream time per request with a verdict "
                      "(streams: to the last byte).", self._latency, ("provider",)),
                     ("prefixwise_overhead_seconds", "Time Prefixwise itself added per request.",
-                     self._overhead, ())):
+                     self._overhead, ()),
+                    ("prefixwise_time_to_first_event_seconds", "Streamed requests with a verdict: time from the "
+                     "send to the first event of the answer, on cache hits and on misses.", self._first_event,
+                     ("provider", "cache"))):
                 out += [f"# HELP {name} {help_}", f"# TYPE {name} histogram"]
                 for key, s in sorted(hist.series.items()):
                     for b, n in zip(hist.buckets, s):

@@ -111,6 +111,44 @@ def _n_blocks(content) -> int:
     return len(content) if isinstance(content, list) else (1 if content not in (None, "") else 0)
 
 
+def auto_breakpoints_declined(body: dict, min_prefix_tokens: int = 1024) -> str | None:
+    """Why auto_breakpoints places no marker on this body, or None when it would: `client_markers` (the
+    client set its own; they are never moved), `no_prefix` (no tools and no system prompt), or
+    `below_minimum` (the prefix is estimated below the model's minimum, so Anthropic would ignore it)."""
+    if cache_markers(body):
+        return "client_markers"
+    tools, system = body.get("tools"), body.get("system")
+    if not tools and not system:
+        return "no_prefix"
+    if len(json.dumps(tools or [], default=str)) + len(json.dumps(system or "", default=str)) \
+            < min_prefix_tokens * _CHARS_PER_TOKEN:
+        return "below_minimum"
+    return None
+
+
+# Why an enabled fix left a request as it was (X-Prefixwise-Fixes-Skipped). Each is the rule that held it back.
+SKIP_REASONS = {
+    "message_thread": "an Anthropic message thread's continue request: sent as it came, never rewritten",
+    "forwarded_as_received": "a request the proxy forwards exactly as received (Google Cloud's rawPredict)",
+    "no_tools": "canonical_tools: the request has no tools",
+    "already_canonical": "canonical_tools: the tools were already in canonical order",
+    "not_anthropic": "auto_breakpoints: Anthropic's cache only",
+    "not_openai": "cache_key: OpenAI's own API only",
+    "self_hosted_engine": "a self-hosted engine caches prefixes by itself",
+    "rejected_by_upstream": "the upstream refused the field before; it is no longer added",
+    "client_markers": "auto_breakpoints: the client set its own cache_control markers",
+    "no_prefix": "auto_breakpoints: no tools and no system prompt to mark",
+    "below_minimum": "auto_breakpoints: the prefix is below the model's minimum cacheable length",
+    "prefix_not_seen": "auto_breakpoints: this tools + system prefix was not seen before (a write pays only when read)",
+    "prefix_expired": "auto_breakpoints: the prefix was last seen longer ago than the cache lifetime",
+    "prefix_changes_every_turn": "auto_breakpoints: the prefix matches only with its dates and ids masked",
+    "not_an_openai_model": "cache_key: the model is not one of OpenAI's (another server may refuse the field)",
+    "client_key_set": "cache_key: the client sent its own prompt_cache_key",
+    "no_conversation_id": "cache_key: no conversation id came with the request",
+    "user_id_only": "cache_key: only an end-user id came with it (its sessions would share one key)",
+}
+
+
 def auto_breakpoints(body: dict, min_prefix_tokens: int = 1024) -> dict | None:
     """An Anthropic Messages body with cache_control markers placed, or None when none belongs:
     the client set a marker anywhere (never moved), there is no tools + system prefix, or the
@@ -119,14 +157,9 @@ def auto_breakpoints(body: dict, min_prefix_tokens: int = 1024) -> dict | None:
     tool when there is no system). Marker 2 is on the last block of the last message. Marker 3 is
     on the last block of the previous user turn when more than LOOKBACK_BLOCKS blocks follow it,
     where the previous request's marker 2 sat. Never mutates body."""
-    if cache_markers(body):  # a marker the client set, not the word in its text or a schema
+    if auto_breakpoints_declined(body, min_prefix_tokens) is not None:  # (a client marker: not the word in its text)
         return None
     tools, system = body.get("tools"), body.get("system")
-    if not tools and not system:
-        return None
-    if len(json.dumps(tools or [], default=str)) + len(json.dumps(system or "", default=str)) \
-            < min_prefix_tokens * _CHARS_PER_TOKEN:
-        return None
     out = dict(body)
     if isinstance(system, list) and system:
         out["system"] = system[:-1] + [_with_marker(system[-1])]

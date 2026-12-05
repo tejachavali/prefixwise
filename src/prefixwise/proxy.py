@@ -70,7 +70,7 @@ from .classifier import MIN_PROVIDER_TTL_SECONDS, _blocks_by_role, _role_unchang
 from .details import Facts, body_facts, cache_key_digest, keeps_thinking, usage_facts
 from .diagnostics import anthropic_diagnostics
 from .fingerprint import Fingerprinter, cache_markers, without_cache_markers
-from .fixes import apply_fixes, auto_breakpoints, cache_key_for, parse_fixes
+from .fixes import apply_fixes, auto_breakpoints, auto_breakpoints_declined, cache_key_for, parse_fixes
 from .gemini import extract_blocks as gemini_blocks, field as gemini_field, read_response as gemini_response
 from .gemini import request_params as gemini_params
 from . import api
@@ -1322,6 +1322,14 @@ class PrefixwiseProxy:
         # (No fix on a thread request, for the reasons above.)
         forward_body, fixes_applied = ((forward_body, []) if thread is not None or as_received
                                        else apply_fixes(forward_body, self.fixes))
+        # Each enabled fix that left the request as it was, with the rule that held it back
+        # (X-Prefixwise-Fixes-Skipped; fixes.SKIP_REASONS)
+        skipped: dict[str, str] = {}
+        held = "message_thread" if thread is not None else "forwarded_as_received" if as_received else None
+        if "canonical_tools" in self.fixes and "canonical_tools" not in fixes_applied:
+            skipped["canonical_tools"] = held or (
+                "already_canonical" if isinstance(forward_body.get("tools"), list) and forward_body["tools"]
+                else "no_tools")
         compaction = bool(body.get("prefixwise_compaction_event", False)) \
             or headers.get("x-prefixwise-compaction-event") in ("1", "true")
         lane = (session_id, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
@@ -1376,6 +1384,14 @@ class PrefixwiseProxy:
             # key, pinned to one cache slot (LiteLLM declines to key on a plain user id for that reason).
             if inject("prompt_cache_key", cache_key_for(session_id, self.fingerprinter.hmac_key)):
                 fixes_applied = [*fixes_applied, "cache_key"]
+            else:
+                skipped["cache_key"] = held or "rejected_by_upstream"
+        elif "cache_key" in self.fixes:
+            skipped["cache_key"] = (
+                held or ("not_openai" if provider != "openai" else "self_hosted_engine" if engine is not None
+                         else "not_an_openai_model" if not openai_model(str(body.get("model", "")))
+                         else "client_key_set" if "prompt_cache_key" in body
+                         else "user_id_only" if session_is_user else "no_conversation_id"))
         # Caches are per model and per workspace (credentials), so both are in the prefix key. (Gemini: the
         # client's own key, in its header or its URL, or its Google token; the proxy's key never goes there.)
         given_key = ((headers.get("x-goog-api-key") or gemini_query_key(headers.get(QUERY_KEY))
@@ -1409,6 +1425,20 @@ class PrefixwiseProxy:
                     fixes_applied = [*fixes_applied, "auto_breakpoints"]
                     facts = body_facts(provider, forward_body, model=facts.model, credential=credential,
                                        hmac_key=hmac_key)
+                else:
+                    skipped["auto_breakpoints"] = (auto_breakpoints_declined(forward_body,
+                                                                             anthropic_min_prefix(facts.model))
+                                                   or "no_prefix")
+            else:
+                skipped["auto_breakpoints"] = ("prefix_not_seen" if seen is None else "prefix_expired"
+                                               if sent - seen[0] > ttl else "prefix_changes_every_turn")
+        elif "auto_breakpoints" in self.fixes:
+            skipped["auto_breakpoints"] = (
+                held or ("not_anthropic" if provider != "anthropic" else "self_hosted_engine"
+                         if self.engine_for(provider) is not None else "rejected_by_upstream"
+                         if (provider, "auto_breakpoints") in self.rejected_fields
+                         else auto_breakpoints_declined(forward_body, anthropic_min_prefix(facts.model))
+                         or "no_prefix"))
         request_id = str(uuid.uuid4())
         facts.sent_at = sent
         if facts.prefix_key:
@@ -1452,6 +1482,7 @@ class PrefixwiseProxy:
             "stream": bool(body.get("stream")),
             "t0": t0,  # for latency and Prefixwise's own overhead
             "fixes_applied": fixes_applied,
+            "fixes_skipped": skipped,
             "fork_of": headers.get("x-prefixwise-fork-of"),
             "thread_key": thread_key,  # (lane, opening): this conversation, for the recording wait
             "session_is_user": session_is_user,  # a user id, not a conversation id (OpenTelemetry)
@@ -1966,9 +1997,11 @@ class PrefixwiseProxy:
                 self.engine_events.discard(ctx.get("engine_token"))
             self.record_failure(ctx, status, payload)
             return {"request_id": ctx["request_id"], "status": status, "cause": None,
-                    "response": payload, "upstream_headers": upstream_headers}, None
+                    "response": payload, "upstream_headers": upstream_headers,
+                    "fixes_skipped": ctx.get("fixes_skipped") or {}}, None
         result, entry = self.finalize_safely(ctx, status, payload)
         result["upstream_headers"] = upstream_headers
+        result["fixes_skipped"] = ctx.get("fixes_skipped") or {}
         return result, entry
 
     def _mock_payload(self, provider: str, model: str, request_id: str, session_id: str,
@@ -2230,6 +2263,7 @@ class PrefixwiseProxy:
             undone = ctx["marker_retry"] = True
             ctx["forward_body"], ctx["unmarked_body"] = ctx["unmarked_body"], None
             ctx["fixes_applied"] = [f for f in ctx.get("fixes_applied") or [] if f != "auto_breakpoints"]
+            ctx.setdefault("fixes_skipped", {})["auto_breakpoints"] = "rejected_by_upstream"
             old = ctx["facts"]
             facts = body_facts(ctx["provider"], ctx["forward_body"], model=old.model,
                                credential=ctx.get("credential", ""), hmac_key=self.fingerprinter.hmac_key)
@@ -2259,6 +2293,7 @@ class PrefixwiseProxy:
                 ctx["engine_token"] = None
             if field == "prompt_cache_key":  # the cache_key fix did not reach the provider
                 ctx["fixes_applied"] = [f for f in ctx.get("fixes_applied") or [] if f != "cache_key"]
+                ctx.setdefault("fixes_skipped", {})["cache_key"] = "rejected_by_upstream"
                 if ctx.get("facts") is not None:  # the record says what was sent: no key (or the client's)
                     key = ctx["forward_body"].get("prompt_cache_key")
                     ctx["facts"].cache_key = cache_key_digest(key, self.fingerprinter.hmac_key)
@@ -2476,6 +2511,12 @@ def _tag(value) -> str | None:
     if not value or len(value) > MAX_TAG_CHARS or not all(" " <= c <= "~" for c in value):
         return None
     return value
+
+
+def _skipped_header(skipped: dict) -> str:
+    """X-Prefixwise-Fixes-Skipped: each enabled fix that left the request as it was, with the rule that held it
+    back, as fix=reason pairs (fixes.SKIP_REASONS), in a fixed order."""
+    return ",".join(f"{fix}={reason}" for fix, reason in sorted(skipped.items()))
 
 
 def _first_event_timed(lines, ctx: dict, sent: float):
@@ -3048,6 +3089,8 @@ def make_handler(proxy: PrefixwiseProxy):
                               "X-Prefixwise-Avoidable-Tokens": str(result["avoidable_tokens"])})
                 if result.get("fixes_applied"):
                     extra["X-Prefixwise-Fixes"] = ",".join(result["fixes_applied"])
+            if result.get("fixes_skipped"):  # known before the answer: also on a request with no verdict
+                extra["X-Prefixwise-Fixes-Skipped"] = _skipped_header(result["fixes_skipped"])
             return extra
 
         def _task(self, body: dict):
@@ -3108,6 +3151,8 @@ def make_handler(proxy: PrefixwiseProxy):
                 self.send_header("Content-Type", ctype if plain else "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("X-Prefixwise-Request-Id", ctx["request_id"])
+                if ctx.get("fixes_skipped"):  # decided before the request was sent: known now
+                    self.send_header("X-Prefixwise-Fixes-Skipped", _skipped_header(ctx["fixes_skipped"]))
                 for k, v in relayed.items():
                     self.send_header(k, v)
                 self.end_headers()
