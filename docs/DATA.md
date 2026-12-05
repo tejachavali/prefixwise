@@ -57,6 +57,9 @@ Added (observed today, previously dropped):
 | `cache_age_seconds` (schema 9) | the age of the cache entry this request could read: seconds from when the turn it was compared with was sent (not when it ended: a provider counts an entry's lifetime from the request that wrote or read it) to when this request was sent. What a stated TTL is compared with, and what the 5-minute vs 1-hour advice reads (it falls back to `gap_seconds` on older rows). Empty on a first request and on a model switch |
 | `missed_tokens`, `missed_cost` (schema 9) | what an expiry cost. On a `ttl_expired` row whose prompt had not changed (the classifier judged an unchanged prompt that came back short; in `import claude-code`, the same model, Claude Code version and system prompt across the gap, the same effort on models where effort is part of the prompt, and no diagnosis from Anthropic that names a change) and whose previous turn is known to have left something in the cache (its usage reports a cache-write count): the tokens that turn had left that this turn sent again (the shorter of the two prompts, no more than was left and no more than this request's own markers cover, which is what it read plus wrote, less what was read all the same; where its markers cover less than was left, only when its last marker is on a block the previous turn had marked too, which a log cannot show, so the import gives none there), and what they cost above reading them in USD (at what this request wrote, the 1-hour part first since it comes first in a prompt, and as plain input beyond what it wrote). Not waste, so never also in `avoidable_tokens`: nothing in the request was wrong, but it is on the bill. It is a gross figure: what was paid again, before the cost of anything that would have kept the entry (a 1-hour cache costs more to write, and no stated lifetime is longer than an hour). Empty on every other row: an expiry of a prompt that had also changed, a previous turn that left nothing, or usage on either turn that reports no write count (every provider but Anthropic today, and a compatible server that leaves the count out), an engine's eviction, a compaction, a new tool or another model, and rows from before 0.12.9 (0.12.8 was not published). Metrics: `missed_tokens`, `missed_cost_usd`, `requests_missed`, `requests_missed_priced` |
 | `priced_model` (schema 10) | the id an Azure row was priced by, `azure/<zone>/<model>`: the model the response named, or the one declared behind the deployment, in the zone it was declared in. Its `model` is the deployment as sent, so the report's "priced at a related model's rate" note reads this. Empty on every other row, and on older rows; a sink row carries the key only when it has a value |
+| `tag` (schema 11) | the client's label for the request, from the `X-Prefixwise-Tag` header (printable ASCII, at most 64 characters; a longer one is refused with a 400): an experiment, a feature, a prompt version. A dimension and filter (`report --by tag`, `export --where tag=...`, `/api/v1`). Empty when none was sent, and on older rows |
+| `ttft_ms` (schema 11) | a streamed request's time from the send to the first event of its answer, in ms: the prompt's processing, which reading it from the cache shortens. From the proxy's relay, LiteLLM's `completion_start_time`, or a gateway log's first-byte time. Empty on a request that was not streamed, and on older rows. Metrics: `ttft_ms_p50`, `ttft_ms_p95`, `requests_ttft`; with the `cache` dimension (`hit` or `miss`) the report compares the two. Descriptive: a miss's prompt is often longer too |
+| `reported_cost` (schema 11) | what the gateway in front of the model said the call cost, in USD: the response's `usage.cost` (OpenRouter; a LiteLLM proxy server on the Responses API), else the `x-litellm-response-cost` header, else LiteLLM's `response_cost` (callback) or a log's `response_cost`/`spend`/`cost` (import). Kept beside `cost`, Prefixwise's own price, never in its place. Metrics: `requests_cost_reported`, `reported_cost_usd`, and on rows with both figures `requests_cost_compared`, `compared_reported_cost_usd`, `compared_cost_usd` (the report's "Gateway-reported cost" line). Empty when the gateway said nothing, on failures, and on older rows |
 | `lifetime_evidence` (schema 8) | on a provider that states no cache lifetime: 1 when this turn's unchanged prefix was still read after its idle gap, 0 when it came back short (under half, and not explained by a changed cache key); empty otherwise. What the observed cache lifetime per model is learned from (`prefixwise report`) |
 | `cost_cache_read`, `cost_input`, `cost_cache_write`, `cost_output` (schema 7) | the request's cost split by what it paid for: tokens read from the cache, new uncached input, cache writes, output. They sum to `cost`; empty when unpriced, and on rows written before schema 7. The report's "Where the bill went" line, and the share that re-reads context already cached (a floor a better hit rate does not lower) |
 | `detail` (schema 4) | the why behind the cause, where the evidence allows: `ttl_shortened`, `lookback_exceeded`, `markers_ignored`, `sent_before_cache_written`, `shared_prefix_not_reused`, `thinking_stripped`, `cache_key_changed`, `host_restored`, `output_rerendered`, `session_header_dropped`, `volatile_prefix_at_start` (`prefixwise.details`), `whitespace_only` (`prefixwise.classifier`, from the blocks alone) and `provider_switched` (`prefixwise.collector`, from the model each response names); a dimension and filter in `/api/v1` |
@@ -131,7 +134,8 @@ CREATE TABLE prefixwise.entries (
     unread_write_cost Nullable(Float64), cost_cache_read Nullable(Float64), cost_input Nullable(Float64),
     cost_cache_write Nullable(Float64), cost_output Nullable(Float64), lifetime_evidence Nullable(UInt8),
     cache_age_seconds Nullable(Float64), missed_tokens Nullable(Int64), missed_cost Nullable(Float64),
-    priced_model Nullable(String), schema_version Int64, recorded_at Float64
+    priced_model Nullable(String), tag Nullable(String), ttft_ms Nullable(Float64), reported_cost Nullable(Float64),
+    schema_version Int64, recorded_at Float64
 ) ENGINE = MergeTree ORDER BY (model, recorded_at);
 ```
 
@@ -148,6 +152,7 @@ and NULL when it is off):
 | `cache_age_seconds` | 9 | every turn after a session's first on its model: most rows |
 | `missed_tokens`, `missed_cost` | 9 | an expiry (`ttl_expired`) that gets a figure: Anthropic rows only today |
 | `priced_model` | 10 | Azure rows of deployments declared in a Data Zone or with a model |
+| `tag`, `ttft_ms`, `reported_cost` | 11 | requests sent with `X-Prefixwise-Tag`; streamed requests; requests whose gateway reported a cost |
 
 So a table needs every column of the first version, and each later column before the first row with a value for
 it arrives. What happens to a row that names a column the table lacks depends on ClickHouse's
@@ -157,7 +162,7 @@ after you add it. Off, ClickHouse refuses the whole insert (error 117, "Unknown 
 JSONEachRow format"), which the sink treats as a permanent error: it drops the batch and counts it (`dropped`),
 every row in it, also those that had no such value. Those rows are still in the ledger (`prefixwise export`).
 
-To bring a table from any earlier version of the statement to schema 10:
+To bring a table from any earlier version of the statement to schema 11:
 
 ```sql
 ALTER TABLE prefixwise.entries
@@ -166,11 +171,13 @@ ALTER TABLE prefixwise.entries
     ADD COLUMN IF NOT EXISTS lifetime_evidence Nullable(UInt8),
     ADD COLUMN IF NOT EXISTS cache_age_seconds Nullable(Float64), ADD COLUMN IF NOT EXISTS missed_tokens Nullable(Int64),
     ADD COLUMN IF NOT EXISTS missed_cost Nullable(Float64),
-    ADD COLUMN IF NOT EXISTS priced_model Nullable(String);
+    ADD COLUMN IF NOT EXISTS priced_model Nullable(String),
+    ADD COLUMN IF NOT EXISTS tag Nullable(String), ADD COLUMN IF NOT EXISTS ttft_ms Nullable(Float64),
+    ADD COLUMN IF NOT EXISTS reported_cost Nullable(Float64);
 ```
 
-The JSONL sink writes every key on every line, null when empty, except `priced_model`, which is written only
-with a value. A sink of your own (a `LedgerSink` passed to `Ledger.add_sink`) still receives every field of the
+The JSONL sink writes every key on every line, null when empty, except `priced_model`, `tag`, `ttft_ms` and
+`reported_cost`, which are written only with a value. A sink of your own (a `LedgerSink` passed to `Ledger.add_sink`) still receives every field of the
 entry, the later columns included as None when empty, so if it inserts into a table it must handle the newer
 columns itself: add them to the table, or leave them out of its rows while they are None.
 

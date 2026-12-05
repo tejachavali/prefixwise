@@ -287,6 +287,43 @@ def cache_reported(provider: str, usage: dict, model: str | None = None) -> bool
             or _vendor_cached(usage) is not None)
 
 
+# The response header a LiteLLM proxy server puts its cost of the call in (USD).
+COST_HEADER = "x-litellm-response-cost"
+# Larger than any one call could cost: a value above it is not a cost in dollars.
+_MAX_REPORTED_COST = 1_000_000.0
+
+
+def _dollars(value) -> float | None:
+    """A cost as a gateway reports it, in USD, or None when it is not one: a number (or a numeric string,
+    as a header carries it) that is finite, not negative and not absurd. A bool is not a number here."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return None
+    if x != x or x < 0 or x > _MAX_REPORTED_COST:  # NaN, a credit, or not dollars
+        return None
+    return x
+
+
+def reported_cost(usage, headers=None) -> float | None:
+    """What the gateway in front of the model says the call cost (USD), or None if it said nothing.
+
+    Read from the response body's `usage.cost` (gateways that bill per call put their charge there, a
+    LiteLLM proxy server among them on the Responses API), else from the `x-litellm-response-cost`
+    response header. It is the gateway's figure, kept beside Prefixwise's own price for comparison, never
+    instead of it."""
+    if isinstance(usage, dict):
+        cost = _dollars(usage.get("cost"))
+        if cost is not None:
+            return cost
+    for k, v in (headers or {}).items():
+        if isinstance(k, str) and k.lower() == COST_HEADER:
+            return _dollars(v.strip() if isinstance(v, str) else v)
+    return None
+
+
 def completion_tokens_of(provider: str, usage: dict) -> int:
     if provider == "gemini":  # candidates plus thoughts, both billed as output (_gemini_usage)
         return _gemini_usage(usage or {})[2]

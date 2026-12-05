@@ -87,7 +87,8 @@ class Recorder:
                latency_ms: float | None = None, session_is_user: bool = False,
                genai_provider: str | None = None, ended_at: float | None = None,
                vertex_location: str | None = None, azure_deployment: str | None = None,
-               stream: bool | None = None) -> LedgerEntry | None:
+               stream: bool | None = None, tag: str | None = None, ttft_ms: float | None = None,
+               reported_cost: float | None = None) -> LedgerEntry | None:
         """provider: "anthropic", "openai" (any OpenAI-compatible server) or "gemini" (Gemini's
         generateContent, with the model in the body's `model` and the response as Google sends it):
         whose caching rules apply; api: "chat", "responses" (OpenAI Responses), "chat" for Anthropic
@@ -101,7 +102,10 @@ class Recorder:
         the Azure deployment the call went to ("" when not known): priced in the zone
         PREFIXWISE_AZURE_DEPLOYMENTS declares for it. stream: whether the call was streamed, where
         the request body does not say so (Gemini streams by its URL, not by a body field); by default
-        the body's `stream`. Returns the row, or None if recording failed (it never raises)."""
+        the body's `stream`. tag: a label to group requests by (as X-Prefixwise-Tag). ttft_ms: a streamed
+        call's time from the send to the first event of its answer. reported_cost: what the gateway said
+        the call cost (USD), where the response itself does not carry it in usage.cost. Returns the row,
+        or None if recording failed (it never raises)."""
         ctx = None
         try:
             ctx = self.proxy.prepare(provider, _plain(request), self._headers(session_id, agent_id, task_id), api=api)
@@ -116,6 +120,15 @@ class Recorder:
                 ctx["stream"] = bool(stream)
             if genai_provider:
                 ctx["genai_provider"] = genai_provider
+            if tag is not None:
+                from .proxy import _tag
+                ctx["tag"] = _tag(tag)
+            if ttft_ms is not None and isinstance(ttft_ms, (int, float)) and not isinstance(ttft_ms, bool) \
+                    and 0 <= ttft_ms and (latency_ms is None or ttft_ms <= latency_ms) and ctx.get("stream"):
+                ctx["ttft_ms"] = float(ttft_ms)
+            if reported_cost is not None:
+                from .pricing import _dollars
+                ctx["reported_cost"] = _dollars(reported_cost)
             if ended_at is not None:
                 ctx["span_end"] = ended_at
             if latency_ms is not None:  # the call is already over: it was sent latency_ms before it ended

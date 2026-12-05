@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -325,8 +326,9 @@ def cmd_report(args) -> int:
     args.by = args.by or "cause"
     summary = led.summary(since=since)
     rows = led.rollup(args.by, since=since)[: args.limit]
+    extras = _report_extras(led, since)
     if args.json:
-        print(json.dumps({"findings": found, "summary": summary, "by": args.by, "rows": rows}, indent=2))
+        print(json.dumps({"findings": found, "summary": summary, "by": args.by, "rows": rows, **extras}, indent=2))
         return 0
     if since is not None and not (found["summary"]["requests"] or found["summary"]["requests_failed"]):
         everything = findings(led, prices=table)["summary"]
@@ -366,6 +368,8 @@ def cmd_report(args) -> int:
         print("Cost                - (no response reported usage)")
     elif n:
         print("Cost                - (no request's model is in the price table; see `prefixwise prices`)")
+    for line in _render_extras(extras):
+        print(line)
     if not rows:
         return 0
     print()
@@ -379,6 +383,62 @@ def cmd_report(args) -> int:
                  [args.by, "requests", "prompt", "cached", "avoidable", "waste reqs",
                   "tokens/success", "cost", "avoidable $"]))
     return 0
+
+
+def _report_extras(led, since) -> dict:
+    """Two comparisons the report adds when the ledger has the data for them (schema 11):
+    - first_event: streamed requests' time to the first event of the answer, on cache hits and on misses.
+      Descriptive only: a miss's prompt is often longer, so the gap is not all the cache's doing.
+    - reported_cost: what the gateway said the calls cost, beside Prefixwise's price of the same calls.
+    Each is None when no row carries it."""
+    from . import metrics
+    out: dict = {"first_event": None, "reported_cost": None}
+    try:
+        groups = {r["cache"]: r for r in metrics.query(led, ["requests_ttft", "ttft_ms_p50", "ttft_ms_p95"],
+                                                         by="cache", since=since)}
+        totals = metrics.query(led, ["requests_cost_reported", "reported_cost_usd", "requests_cost_compared",
+                                     "compared_reported_cost_usd", "compared_cost_usd"], since=since)
+    except sqlite3.OperationalError:  # a ledger from before schema 11, opened read-only: nothing to add
+        return out
+    timed = {k: {"requests": g["requests_ttft"], "p50_ms": g["ttft_ms_p50"], "p95_ms": g["ttft_ms_p95"]}
+             for k, g in groups.items() if k in ("hit", "miss") and g["requests_ttft"]}
+    if timed:
+        out["first_event"] = timed
+    t = totals[0] if totals else {}
+    if t.get("requests_cost_reported"):
+        out["reported_cost"] = {"requests": t["requests_cost_reported"], "usd": t["reported_cost_usd"],
+                                "compared_requests": t["requests_cost_compared"] or 0,
+                                "compared_reported_usd": t["compared_reported_cost_usd"],
+                                "compared_prefixwise_usd": t["compared_cost_usd"]}
+    return out
+
+
+def _render_extras(extras: dict) -> list[str]:
+    lines = []
+    fe = extras.get("first_event")
+    if fe:
+        parts = [f"{label} {_fmt_ms(fe[k]['p50_ms'])} median, {_fmt_ms(fe[k]['p95_ms'])} p95 "
+                 f"({fe[k]['requests']:,} request{'' if fe[k]['requests'] == 1 else 's'})"
+                 for k, label in (("hit", "cache hits"), ("miss", "misses")) if k in fe]
+        lines.append("First event (streams)  " + "; ".join(parts))
+        if "hit" in fe and "miss" in fe:
+            lines.append("                       (a miss's prompt is often longer too: not all of the gap is the cache's)")
+    rc = extras.get("reported_cost")
+    if rc:
+        line = f"Gateway-reported cost  {_fmt_usd(rc['usd'])} on {rc['requests']:,} request{'' if rc['requests'] == 1 else 's'}"
+        if rc["compared_requests"]:
+            gw, own = rc["compared_reported_usd"] or 0.0, rc["compared_prefixwise_usd"] or 0.0
+            diff = f", {(own - gw) / gw:+.1%}" if gw else ""
+            line += (f"; on the {rc['compared_requests']:,} also priced here: gateway {_usd_precise(gw)}, "
+                     f"Prefixwise {_usd_precise(own)}{diff}")
+        lines.append(line)
+    return lines
+
+
+def _fmt_ms(x) -> str:
+    if x is None:
+        return "-"
+    return f"{x / 1000:.2f} s" if x >= 1000 else f"{x:.0f} ms"
 
 
 def _task_count(led, since) -> int:
@@ -1201,7 +1261,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("report", help="summarise the ledger")
     p.add_argument("--by", default=None, choices=["cause", "session_id", "agent_id", "model",
-                                                  "provider", "task_id"],
+                                                  "provider", "task_id", "tag"],
                    help="print the per-group table, grouped by this (implies --detail)")
     p.add_argument("--limit", type=int, default=20, help="rows in the --by breakdown (default 20)")
     p.add_argument("--json", action="store_true", help="the report as JSON on stdout")

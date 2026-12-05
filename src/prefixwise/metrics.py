@@ -87,6 +87,24 @@ CATALOG: tuple[Metric, ...] = (
            "last byte delivered).", percentile=("latency_ms", 0.50)),
     Metric("latency_ms_p95", "ms", "95th percentile upstream latency of requests with a verdict.",
            percentile=("latency_ms", 0.95)),
+    Metric("ttft_ms_p50", "ms", "Median time to the first event of a streamed answer: the prompt's processing, "
+           "which a cache read shortens (streamed requests only; requests_ttft).", percentile=("ttft_ms", 0.50)),
+    Metric("ttft_ms_p95", "ms", "95th percentile time to the first event of a streamed answer.",
+           percentile=("ttft_ms", 0.95)),
+    Metric("requests_ttft", "{request}", "Requests with a time to first event (streamed, recorded after 0.13.1).",
+           f"SUM(CASE WHEN {OK} AND ttft_ms IS NOT NULL THEN 1 ELSE 0 END)"),
+    Metric("requests_cost_reported", "{request}", "Requests whose gateway reported what the call cost "
+           "(usage.cost, or the x-litellm-response-cost header).",
+           f"SUM(CASE WHEN {OK} AND reported_cost IS NOT NULL THEN 1 ELSE 0 END)"),
+    Metric("reported_cost_usd", "USD", "What the gateway said those requests cost: its figure, not Prefixwise's price.",
+           f"SUM(CASE WHEN {OK} THEN reported_cost END)"),
+    Metric("requests_cost_compared", "{request}", "Requests with both the gateway's cost and Prefixwise's own price: "
+           "the two dollar figures below cover these only.",
+           f"SUM(CASE WHEN {OK} AND reported_cost IS NOT NULL AND cost IS NOT NULL THEN 1 ELSE 0 END)"),
+    Metric("compared_reported_cost_usd", "USD", "The gateway's cost of the compared requests.",
+           f"SUM(CASE WHEN {OK} AND cost IS NOT NULL THEN reported_cost END)"),
+    Metric("compared_cost_usd", "USD", "Prefixwise's price of the same requests.",
+           f"SUM(CASE WHEN {OK} AND reported_cost IS NOT NULL THEN cost END)"),
     Metric("overhead_ms_p50", "ms", "Median time Prefixwise itself added.", percentile=("overhead_ms", 0.50)),
     Metric("overhead_ms_p95", "ms", "95th percentile time Prefixwise itself added.",
            percentile=("overhead_ms", 0.95)),
@@ -112,11 +130,15 @@ DEFAULT = ("requests", "requests_failed", "prompt_tokens", "cached_tokens", "cac
 DIMENSIONS = {
     "cause": "cause", "session": "session_id", "agent": "agent_id", "model": "model",
     "provider": "provider", "task": "task_id", "api": "api", "status": "COALESCE(status, 200)", "error": "error",
-    "divergence": "divergence_role", "detail": "detail",
+    "divergence": "divergence_role", "detail": "detail", "tag": "tag",
+    # hit (at least half of the reusable prefix read from the cache) or miss (any other verdict);
+    # failed requests have no verdict and fall in a null group
+    "cache": "CASE WHEN cause = 'none' THEN 'hit' WHEN cause IS NOT NULL THEN 'miss' END",
     "day": "strftime('%Y-%m-%d', recorded_at, 'unixepoch')",
     "hour": "strftime('%Y-%m-%dT%H:00Z', recorded_at, 'unixepoch')",
 }
-FILTERS = {"cause", "session", "agent", "model", "provider", "task", "api", "error", "status", "detail"}
+FILTERS = {"cause", "session", "agent", "model", "provider", "task", "api", "error", "status", "detail", "tag",
+           "cache"}
 
 
 def catalog() -> list[dict]:

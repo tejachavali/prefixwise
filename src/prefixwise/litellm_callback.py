@@ -755,18 +755,26 @@ class PrefixwiseCallback(_Base):
                 sent = kept[0] if kept else None
             messages = list(kwargs.get("messages") or [])
             tools = kwargs.get("tools") or (kwargs.get("optional_params") or {}).get("tools")
-            latency = ended = None
+            latency = ended = first = None
             try:
                 latency = (end_time - start_time).total_seconds() * 1000
                 ended = end_time.timestamp()  # the response ended then, not when this callback runs
             except Exception:  # noqa: BLE001 - timing is optional
                 pass
+            try:  # a stream's first chunk (LiteLLM sets completion_start_time to the end on a call not streamed)
+                if kwargs.get("stream"):
+                    first = (kwargs["completion_start_time"] - start_time).total_seconds() * 1000
+            except Exception:  # noqa: BLE001
+                pass
+            cost = kwargs.get("response_cost")  # LiteLLM's own cost of the call (its price table)
             labels = _eval_labels(kwargs)  # an agent_eval run: one attempt at one task, by one target
             session = (params.get("litellm_session_id") or meta.get("session_id")
                        or _eval_session(labels) or _claude_code_session_of(kwargs))  # (_session_of adds user)
             common = dict(session_id=session or _user_of(kwargs), session_is_user=not session,
                           task_id=meta.get("task_id") or labels.get("agent_eval_task"),
                           agent_id=meta.get("agent_id") or _eval_agent(labels), latency_ms=latency,
+                          tag=meta.get("tag") if isinstance(meta.get("tag"), str) else None, ttft_ms=first,
+                          reported_cost=cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None,
                           ended_at=ended, genai_provider=provider_name(provider) if provider else None)
             if is_gemini_body(sent):
                 # Gemini's own generateContent, as LiteLLM sent it (Google AI Studio's gemini/ and Vertex AI's

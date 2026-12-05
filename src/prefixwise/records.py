@@ -141,6 +141,12 @@ class TurnRecord:
     latency_ms: float | None = None  # upstream time
     overhead_ms: float | None = None  # the edge's own time
     done_at: float = 0.0  # unix time the response completed
+    # (after 0.13.1) X-Prefixwise-Tag: the client's label for grouping requests (an experiment, a feature)
+    tag: str | None = None
+    # (after 0.13.1) a stream's time from the send to the first event of the answer; None when not streamed
+    ttft_ms: float | None = None
+    # (after 0.13.1) what the gateway said the call cost (USD: usage.cost or x-litellm-response-cost)
+    reported_cost: float | None = None
     version: int = RECORD_VERSION
 
     @property
@@ -168,6 +174,9 @@ class TurnRecord:
         if d.get("vertex_location") is None:  # likewise (after 0.12.8): only Google Cloud requests carry it
             d.pop("vertex_location", None)
         for name in ("azure_zone", "azure_model", "azure_deployment"):  # likewise: only declared Azure deployments
+            if d.get(name) is None:
+                d.pop(name, None)
+        for name in ("tag", "ttft_ms", "reported_cost"):  # likewise (after 0.13.1)
             if d.get(name) is None:
                 d.pop(name, None)
         for b in d["blocks"]:  # a block's `rebuilt` and `rendered` (after 0.12.8) likewise
@@ -219,10 +228,14 @@ class TurnRecord:
                 raise RecordError("a block's rebuilt must be a boolean and its rendered hash a 64-character digest")
         if d.get("vertex_location") is not None and not isinstance(d["vertex_location"], str):
             raise RecordError("record field 'vertex_location' must be a string")
-        for name in ("azure_zone", "azure_model", "azure_deployment"):
+        for name in ("azure_zone", "azure_model", "azure_deployment", "tag"):
             if d.get(name) is not None and not isinstance(d[name], str):
                 raise RecordError(f"record field {name!r} must be a string")
-        rest = {k: v for k, v in d.items() if k not in ("blocks", "facts")}
+        for name in ("ttft_ms", "reported_cost"):
+            v = d.get(name)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v < 0):
+                raise RecordError(f"record field {name!r} must be a number that is not negative")
+        rest ={k: v for k, v in d.items() if k not in ("blocks", "facts")}
         if not isinstance(rest.get("usage", {}), dict) or not isinstance(rest.get("params", {}), dict):
             raise RecordError("usage and params must be objects")
         rec = cls(blocks=blocks, facts=facts, **rest)

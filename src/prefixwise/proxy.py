@@ -75,6 +75,7 @@ from .gemini import extract_blocks as gemini_blocks, field as gemini_field, read
 from .gemini import request_params as gemini_params
 from . import api
 from .pricing import PriceTable, breakdown, cache_reported, completion_tokens_of, normalize_usage  # noqa: F401 (re-exported)
+from .pricing import reported_cost
 from .pricing import (AZURE_SETTING, WarnOnce, azure_declared, azure_misnamed_warning,
                       azure_passed_over_warning, azure_priced_as, azure_substitution_warning,
                       parse_azure_deployments, vertex_location)
@@ -330,7 +331,9 @@ CLIENT_TIMEOUT = float(os.environ.get("PREFIXWISE_CLIENT_TIMEOUT", "120"))
 # Upstream response headers relayed to the client: SDK retry hints, the
 # provider's request id (support tickets), and rate-limit state.
 RELAY_HEADERS = ("retry-after", "retry-after-ms", "x-should-retry", "x-request-id", "request-id",
-                 "x-models-etag")
+                 "x-models-etag",
+                 # a LiteLLM proxy server's cost of the call (also read into the ledger: reported_cost)
+                 "x-litellm-response-cost")
 RELAY_PREFIXES = ("x-ratelimit-", "anthropic-ratelimit-", "x-codex-")
 
 
@@ -1221,6 +1224,8 @@ class PrefixwiseProxy:
         for h in ("x-prefixwise-session-id", "x-prefixwise-agent-id", "x-prefixwise-task-id"):
             if headers.get(h) and len(headers[h]) > MAX_ID_CHARS:
                 raise ClientError(f"{h} is longer than {MAX_ID_CHARS} characters")
+        if headers.get("x-prefixwise-tag") and len(headers["x-prefixwise-tag"]) > MAX_TAG_CHARS:
+            raise ClientError(f"x-prefixwise-tag is longer than {MAX_TAG_CHARS} characters")
         client_key = headers.get("x-session-id")  # the client's routing key, forwarded unchanged
         client_key = client_key if client_key and len(client_key) <= MAX_ID_CHARS else None
         # Known conversation ids first (Codex's own headers among them); the generic x-session-id after
@@ -1437,6 +1442,7 @@ class PrefixwiseProxy:
             "credential": credential,
             "agent_id": _storable(str(headers.get("x-prefixwise-agent-id") or body.get("agent_id") or "proxy")),
             "task_id": _storable(str(task_id)) if task_id else None,
+            "tag": _tag(headers.get("x-prefixwise-tag")),
             "request_id": request_id, "model": _storable(str(body.get("model", "unknown"))),
             # E1-open / hooks: a PreCompact/compaction event fired before
             # this turn, so the classifier can tell COMPACTION_REWRITE from
@@ -1528,6 +1534,7 @@ class PrefixwiseProxy:
                 "upstream_session_id": None, "forward_body": forward,
                 "engine_token": None, "injected": {}, "unmarked_body": None, "credential": "",
                 "agent_id": ids.get("agent_id") or "proxy", "task_id": ids.get("task_id"),
+                "tag": _tag(low.get("x-prefixwise-tag")),
                 "request_id": str(uuid.uuid4()),
                 "model": _storable(str(body.get("model", "unknown"))), "compaction_event": False,
                 "stream": bool(body.get("stream")), "t0": t0, "fixes_applied": [],
@@ -1676,7 +1683,12 @@ class PrefixwiseProxy:
             thread_start_unseen=thread.get("kind") == "continue" and not thread.get("seen"),
             response_id=response_id,
             native_reason=native_reason_from(payload) if payload and provider != "gemini" else None,
-            latency_ms=ctx.get("upstream_ms"), overhead_ms=self._overhead_ms(ctx), done_at=facts.done_at)
+            latency_ms=ctx.get("upstream_ms"), overhead_ms=self._overhead_ms(ctx), done_at=facts.done_at,
+            tag=ctx.get("tag"), ttft_ms=ctx.get("ttft_ms"),  # (set on a stream only)
+            # the gateway's own figure for the call (never on a failure: no response to bill)
+            reported_cost=None if error is not None or status >= 400 else ctx["reported_cost"]
+            if ctx.get("reported_cost") is not None else reported_cost(
+                payload.get("usage") if provider != "gemini" else None, ctx.get("upstream_headers")))
 
     def finalize_safely(self, ctx: dict, status: int, payload: dict) -> tuple[dict, LedgerEntry | None]:
         """finalize(), failing open: the client already paid for this response,
@@ -1770,7 +1782,8 @@ class PrefixwiseProxy:
                                     model=rec.model, cause=None, prompt_tokens=0, cached_tokens=0,
                                     avoidable_tokens=0, avoidable_cost=None, task_id=rec.task_id,
                                     request_id=rec.request_id, status=status, error=rec.error, api=rec.api,
-                                    stream=rec.stream, latency_ms=rec.latency_ms, overhead_ms=rec.overhead_ms)
+                                    stream=rec.stream, latency_ms=rec.latency_ms, overhead_ms=rec.overhead_ms,
+                                    tag=rec.tag, ttft_ms=rec.ttft_ms)
             self.spans.export(ctx, entry, payload if isinstance(payload, dict) else None,
                               default_session=self.default_session, upstream=self._span_upstream(ctx))
 
@@ -1947,6 +1960,7 @@ class PrefixwiseProxy:
         self.response_started(ctx)
         ctx["upstream_ms"] = (time.perf_counter() - sent) * 1000
         upstream_headers = getattr(self._upstream, "headers", {}) or {}
+        ctx["upstream_headers"] = upstream_headers  # (the record reads a gateway's cost header from them)
         if status >= 400:
             if self.engine_events is not None:
                 self.engine_events.discard(ctx.get("engine_token"))
@@ -2449,6 +2463,34 @@ MAX_BODY_BYTES = int(os.environ.get("PREFIXWISE_MAX_BODY_BYTES", str(32 * 1024 *
 
 
 MAX_ID_CHARS = 256  # session / agent / task ids: labels, not payloads
+MAX_TAG_CHARS = 64  # X-Prefixwise-Tag: a short label to group requests by
+
+
+def _tag(value) -> str | None:
+    """X-Prefixwise-Tag as stored: printable ASCII, trimmed, at most MAX_TAG_CHARS (_prepare refuses a
+    longer one with a 400). Anything else (empty, control characters, other scripts) is no tag: a label
+    that cannot be typed back into `--where tag=` would group nothing."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or len(value) > MAX_TAG_CHARS or not all(" " <= c <= "~" for c in value):
+        return None
+    return value
+
+
+def _first_event_timed(lines, ctx: dict, sent: float):
+    """The upstream's stream, unchanged, noting in ctx["ttft_ms"] when its first line that is not blank
+    arrived: the time to the first event of the answer (a provider sends it once the prompt is processed,
+    which is what a cache read shortens). Measured from `sent`, as upstream_ms is."""
+    try:
+        for line in lines:
+            if "ttft_ms" not in ctx and line.strip():
+                ctx["ttft_ms"] = (time.perf_counter() - sent) * 1000
+            yield line
+    finally:  # closed early (the client left): the upstream's response is closed with it, as before
+        close = getattr(lines, "close", None)
+        if close is not None:
+            close()
 
 
 class ClientError(ValueError):
@@ -3028,6 +3070,8 @@ def make_handler(proxy: PrefixwiseProxy):
         def _stream_ctx(self, ctx: dict, provider: str, api: str):
             sent = time.perf_counter()
             status, lines, acc, err = proxy.open_stream(ctx)
+            if lines is not None:
+                lines = _first_event_timed(lines, ctx, sent)
             relayed = ctx.get("upstream_headers") or {}
             if lines is None:
                 if proxy.engine_events is not None:

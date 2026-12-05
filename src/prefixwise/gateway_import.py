@@ -24,6 +24,7 @@ a response with usage.
   end time       end_time, endTime, completed_at, finished_at   (or start + latency_ms / duration_ms / duration)
   headers        request_headers, headers   (session ids: X-Prefixwise-Session-Id, x-session-id, ...)
   first byte     ttft_ms, time_to_first_token_ms, completion_start_time   (optional; otherwise the end)
+  cost           response_cost, spend, cost   (optional: the gateway's cost of the call, USD; kept beside Prefixwise's)
   status         status, status_code   (a number; "success"/"ok" is 200, any other text a failure; default 200)
   provider       provider   (otherwise inferred: Anthropic's message shape, else OpenAI's)
 
@@ -51,6 +52,7 @@ HEADER_KEYS = ("request_headers", "headers")
 TTFT_MS_KEYS = ("ttft_ms", "time_to_first_token_ms")
 FIRST_BYTE_KEYS = ("completion_start_time", "completionstarttime", "first_token_time")
 STATUS_KEYS = ("status", "status_code")
+COST_KEYS = ("response_cost", "spend", "cost")
 
 
 class _Clock:
@@ -95,6 +97,11 @@ def _json(value):
         except ValueError:
             return None
     return value
+
+
+def _ms(value) -> bool:
+    """A duration in ms as a log gives it: a number that is not negative (a bool is not one)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
 
 
 def parse_time(value) -> float | None:
@@ -212,6 +219,13 @@ def read_log_counts(path: str | os.PathLike) -> tuple[list[dict], int, list[int]
                          "headers": {str(k).lower(): str(v) for k, v in headers.items()}
                          if isinstance(headers, dict) else {},
                          "status": status,
+                         # a log's own first-byte time, for a streamed request's ttft_ms (None when it has none)
+                         # (the log's own ttft_ms as it says it, else from its first-byte time)
+                         "ttft_ms": (float(ttft) if _ms(ttft) and ttft / 1000.0 <= max(0.0, end - start)
+                                     else max(0.0, first - start) * 1000.0
+                                     if first is not None and first <= max(start, end) else None),
+                         # what the log says the call cost (USD), where its response carries no usage.cost
+                         "reported_cost": _get(raw, COST_KEYS),
                          # When the answer began: the cache entry existed from then on.
                          "first": min(max(first, start), max(start, end)) if first is not None else max(start, end),
                          # A log without durations says nothing about overlap: its requests are
@@ -284,6 +298,11 @@ def _run(events, entries, proxy, clock, ctxs, stats, is_responses_body, count_si
                 stats["failed"] += counted(e)
                 continue
             ctx["span_start"] = t
+            if e.get("ttft_ms") is not None and e["body"].get("stream"):
+                ctx["ttft_ms"] = e["ttft_ms"]
+            if e.get("reported_cost") is not None:
+                from .pricing import _dollars
+                ctx["reported_cost"] = _dollars(e["reported_cost"])
             ctxs[i] = ctx
             continue
         ctx = ctxs.pop(i, None)

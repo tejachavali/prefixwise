@@ -1443,15 +1443,15 @@ def test_priced_model_reaches_a_sink_only_on_the_rows_that_have_one(tmp_path):
     assert "priced_model" not in lines[0] and lines[1]["priced_model"] == f"azure/eu/{GPT}"
 
 
-def test_new_rows_are_stamped_schema_10_and_carry_the_column(tmp_path):
+def test_new_rows_are_stamped_with_the_schema_and_carry_the_column(tmp_path):
     from prefixwise.ledger import SCHEMA_VERSION
-    assert SCHEMA_VERSION == 10
+    assert SCHEMA_VERSION >= 10  # (schema 10 added priced_model)
     ledger = Ledger(str(tmp_path / "s.db"))
     _foundry(Collector(ledger, T), 0, "dep", CLAUDE, None)
     with ledger.reader() as conn:
         assert "priced_model" in {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
         assert conn.execute("SELECT schema_version, priced_model FROM entries").fetchall() == [
-            (10, f"azure/us/{CLAUDE}")]
+            (SCHEMA_VERSION, f"azure/us/{CLAUDE}")]
 
 
 def test_a_google_cloud_id_with_at_cannot_be_declared_and_the_error_says_what_to_write():

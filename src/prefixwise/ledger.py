@@ -30,7 +30,7 @@ import sqlite3
 import sys
 from dataclasses import astuple, dataclass, fields
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 @dataclass
@@ -106,6 +106,16 @@ class LedgerEntry:
     # behind the deployment) in its zone (azure/<zone>/<model id>). What the report's "priced at a related
     # model's rate" note reads for such rows. None on every other row, and on older rows.
     priced_model: str | None = None
+    # Schema 11: the client's label for the request (X-Prefixwise-Tag), to group requests by experiment
+    # or feature; None when it sent none, and on older rows.
+    tag: str | None = None
+    # Schema 11: a streamed request's time from the send to the first event of its answer (ms): the
+    # prompt's processing, which reading it from the cache shortens. None when not streamed, and on older rows.
+    ttft_ms: float | None = None
+    # Schema 11: what the gateway in front of the model said the call cost (USD), from the response's
+    # usage.cost or the x-litellm-response-cost header. Kept beside `cost` (Prefixwise's own price) for
+    # comparison, never in its place. None when the gateway said nothing, and on older rows.
+    reported_cost: float | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -264,7 +274,8 @@ _MIGRATIONS = {"task_id": "TEXT", "request_id": "TEXT", "completion_tokens": "IN
                "cost_output": "REAL",  # schema 7
                "lifetime_evidence": "INTEGER",  # schema 8
                "cache_age_seconds": "REAL", "missed_tokens": "INTEGER", "missed_cost": "REAL",  # schema 9
-               "priced_model": "TEXT"}  # schema 10
+               "priced_model": "TEXT",  # schema 10
+               "tag": "TEXT", "ttft_ms": "REAL", "reported_cost": "REAL"}  # schema 11
 
 _COLUMNS = [f.name for f in fields(LedgerEntry)]
 
@@ -558,7 +569,7 @@ class Ledger:
                 "avoidable_cost": (m["avoidable_cost_usd"] or 0) if priced else None,
                 "cost_per_successful_task": m["cost_per_successful_task_usd"]}
 
-    ROLLUP_KEYS = ("cause", "session_id", "agent_id", "model", "provider", "task_id")
+    ROLLUP_KEYS = ("cause", "session_id", "agent_id", "model", "provider", "task_id", "tag")
 
     def rollup(self, by: str = "cause", since: float | None = None) -> list[dict]:
         """Requests and tokens grouped by one column, most avoidable first.

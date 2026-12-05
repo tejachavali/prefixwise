@@ -313,7 +313,8 @@ class Collector:
             model=rec.model, cause=None, prompt_tokens=0, cached_tokens=0, avoidable_tokens=0,
             avoidable_cost=None, task_id=rec.task_id, request_id=rec.request_id,
             status=rec.status, error=str(rec.error or f"http_{rec.status}")[:80], api=rec.api,
-            stream=rec.stream, latency_ms=rec.latency_ms, overhead_ms=rec.overhead_ms)
+            stream=rec.stream, latency_ms=rec.latency_ms, overhead_ms=rec.overhead_ms,
+            tag=rec.tag, ttft_ms=rec.ttft_ms)
         with self._lock:
             self.ledger.record(entry)  # the row first, as for verdicts: a redelivery is then counted once
             self.stats["failures"] += 1
@@ -643,6 +644,7 @@ class Collector:
             cache_age_seconds=cache_age,
             # on Azure, `model` is the deployment as sent: the id priced is kept for the report
             priced_model=priced_model if rec.azure_zone else None,
+            tag=rec.tag, ttft_ms=rec.ttft_ms, reported_cost=rec.reported_cost,
         )
         if rec.fallback_from and entry.cost is not None:
             # A server-side fallback's declined attempts that produced output are billed too, each at its
