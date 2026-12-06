@@ -1217,15 +1217,9 @@ class PrefixwiseProxy:
                     self.engine_events.discard(token)
             raise
 
-    def _prepare(self, provider: str, body: dict, headers: dict[str, str] | None, api: str, issued: list,
-                 as_received: bool = False) -> dict:
-        t0 = time.perf_counter()  # Prefixwise's own time starts here: reading the request is its work too
-        headers = {k.lower(): v for k, v in (headers or {}).items()}
-        for h in ("x-prefixwise-session-id", "x-prefixwise-agent-id", "x-prefixwise-task-id"):
-            if headers.get(h) and len(headers[h]) > MAX_ID_CHARS:
-                raise ClientError(f"{h} is longer than {MAX_ID_CHARS} characters")
-        if headers.get("x-prefixwise-tag") and len(headers["x-prefixwise-tag"]) > MAX_TAG_CHARS:
-            raise ClientError(f"x-prefixwise-tag is longer than {MAX_TAG_CHARS} characters")
+    def _session_of(self, headers: dict, body: dict) -> tuple[str, bool, object]:
+        """(session id, whether it is an end-user id, the conversation id the client gave or None), from the
+        request's lower-cased headers and its body: what `_prepare` files the request under."""
         client_key = headers.get("x-session-id")  # the client's routing key, forwarded unchanged
         client_key = client_key if client_key and len(client_key) <= MAX_ID_CHARS else None
         # Known conversation ids first (Codex's own headers among them); the generic x-session-id after
@@ -1244,7 +1238,20 @@ class PrefixwiseProxy:
             (None if _claude_code_session(metadata_user) else _short_id(metadata_user))
             or _short_id(body.get("user")))
         session_is_user = not given and bool(user_id)
-        session_id = _storable(str(given or user_id or self.default_session))
+        return _storable(str(given or user_id or self.default_session)), session_is_user, given
+
+    def _prepare(self, provider: str, body: dict, headers: dict[str, str] | None, api: str, issued: list,
+                 as_received: bool = False) -> dict:
+        t0 = time.perf_counter()  # Prefixwise's own time starts here: reading the request is its work too
+        headers = {k.lower(): v for k, v in (headers or {}).items()}
+        for h in ("x-prefixwise-session-id", "x-prefixwise-agent-id", "x-prefixwise-task-id"):
+            if headers.get(h) and len(headers[h]) > MAX_ID_CHARS:
+                raise ClientError(f"{h} is longer than {MAX_ID_CHARS} characters")
+        if headers.get("x-prefixwise-tag") and len(headers["x-prefixwise-tag"]) > MAX_TAG_CHARS:
+            raise ClientError(f"x-prefixwise-tag is longer than {MAX_TAG_CHARS} characters")
+        session_id, session_is_user, given = self._session_of(headers, body)
+        client_key = headers.get("x-session-id")  # the client's routing key, forwarded unchanged
+        client_key = client_key if client_key and len(client_key) <= MAX_ID_CHARS else None
         task_id = headers.get("x-prefixwise-task-id") or body.get("task_id")
         forward_body = {k: v for k, v in body.items() if k not in PREFIXWISE_FIELDS}
         # E1-open retry turns: a harness-only session id, used for the mock provider's cache lane.
@@ -1958,6 +1965,121 @@ class PrefixwiseProxy:
             ctx["vertex_location"] = vertex_location(google["location"])
         ctx["google"] = ctx["route"] = google
         return ctx
+
+    def dry_run(self, provider: str, body: dict, headers: dict[str, str] | None = None) -> dict:
+        """Would this request read the prompt cache? Answered from what this edge holds, before anything is
+        sent: the request is compared with the previous turn of its own conversation, as the classifier
+        will compare it. Nothing is forwarded, recorded, or changed here (no ledger row, no lane, no
+        in-flight entry), so the real request that follows is judged exactly as it would have been.
+
+        `verdict`:
+        - `will_miss`: the prompt changed at `first_changed` (or a parameter that renders into it changed,
+          or an Anthropic request carries no cache marker): everything from there is sent again. Certain.
+        - `likely_miss`: unchanged, but the previous turn was sent longer ago than the cache lasts.
+        - `likely_hit`: unchanged and within the cache's lifetime. Not certain: the provider may still have
+          evicted the entry or route the request elsewhere, which only the response shows.
+        - `first_turn`: nothing of this conversation on this model is known here; the request writes the cache.
+        - `unknown`: this edge cannot tell (its verdicts are made at a separate collector).
+        `tokens_at_risk` estimates the previous turn's tokens that would be sent again, from its prompt size
+        and its blocks' byte lengths; `cost_at_risk_usd` prices them as a miss over a hit (None when unpriced)."""
+        headers = {k.lower(): v for k, v in (headers or {}).items()}
+        out = {"dry_run": True, "verdict": "unknown", "cause": None, "first_changed": None, "evidence": None,
+               "age_seconds": None, "ttl_seconds": None, "tokens_at_risk": None, "cost_at_risk_usd": None}
+        col = self.collector
+        if getattr(col, "lane_threads", None) is None:
+            out["evidence"] = "this edge sends its records to a collector elsewhere: it holds no conversations to compare"
+            return out
+        if body.get("previous_response_id"):
+            out["evidence"] = ("it continues a stored response (previous_response_id) and carries only its new input: "
+                               "it is judged against that response when it is recorded")
+            return out
+        model = _storable(str(body.get("model", "unknown")))
+        session_id = self._session_of(headers, body)[0]
+        forward, _ = apply_fixes({k: v for k, v in body.items() if k not in PREFIXWISE_FIELDS}, self.fixes)
+        fps = self.fingerprinter.fingerprint_blocks(extract_blocks(forward, provider))
+        params = {k: param_fingerprint(forward.get(k), self.fingerprinter.hmac_key)
+                  for k in PARAM_KEYS if forward.get(k) is not None}
+        from .collector import _best_parent, _identity
+        compaction = headers.get("x-prefixwise-compaction-event") in ("1", "true")
+        with col._lock:  # read only: nothing below writes the collector's state
+            state = col.lane_threads.get((session_id, model))
+            other = col.last_snapshot.get(session_id) if state is None else None
+            parent = _best_parent(state, _identity(fps), compaction) if state is not None else None
+        if state is None:
+            out.update(verdict="first_turn", cause="model_switch" if other is not None else "first_write",
+                       evidence=(f"this session's last turn was on {other.model}: each model has its own cache"
+                                 if other is not None else "no earlier turn of this session is known here: "
+                                 "this request writes the cache, and the next one can read it"))
+            return out
+        (prev, prev_done, _facts, _), _interleaved, new_thread = parent
+        if new_thread:
+            out.update(verdict="first_turn", cause="first_write",
+                       evidence="a new conversation in this session (another system prompt): it writes its own cache")
+            return out
+        total = sum(b.byte_length for b in prev.blocks) or 1
+        i = next((n for n, (a, b) in enumerate(zip(prev.blocks, fps)) if a.raw != b.raw),
+                 min(len(prev.blocks), len(fps)))
+
+        def at_risk(start: int) -> None:
+            tokens = round(prev.prompt_tokens * sum(b.byte_length for b in prev.blocks[start:]) / total) \
+                if prev.prompt_tokens else None
+            out["tokens_at_risk"] = tokens
+            rate = col.prices.miss_rate(model, provider, prev.prompt_tokens or 0) if tokens else None
+            out["cost_at_risk_usd"] = round(tokens * rate, 8) if rate is not None and tokens is not None else None
+
+        if i < len(prev.blocks):  # a block the previous turn sent is changed, or gone
+            old = prev.blocks[i]
+            new = fps[i] if i < len(fps) else None
+            role = new.role if new is not None else old.role
+            if new is None:
+                cause, why = "history_edit", f"the conversation is shorter than the previous turn's (it ended at {role}[{i}])"
+            elif role == "tools":
+                cause = "tool_reserialize" if new.canonical == old.canonical else "tool_catalog_change"
+                why = ("the same tools, serialized differently" if cause == "tool_reserialize"
+                       else "the tools changed")
+            elif role.startswith("system"):
+                cause = "volatile_system" if new.masked == old.masked else "system_edit"
+                why = ("only a date, time or id in the system prompt changed" if cause == "volatile_system"
+                       else "the system prompt changed")
+            elif role == "tool_results":
+                cause, why = ("compaction_rewrite" if compaction else "tool_result_mutation"), "an earlier tool result changed"
+            else:
+                cause, why = ("compaction_rewrite" if compaction else "history_edit"), "an earlier message changed"
+            out.update(verdict="will_miss", cause=cause, first_changed=f"{role}[{i}]",
+                       evidence=f"{why} at {role}[{i}]: everything from there is sent again")
+            at_risk(i)
+            return out
+        changed = sorted(k for k in set(params) | set(prev.params) if params.get(k) != prev.params.get(k))
+        if changed:
+            out.update(verdict="will_miss", cause="param_rendered",
+                       evidence=f"{', '.join(changed)} changed: it renders into the prompt, though no block changed")
+            at_risk(0)
+            return out
+        if provider == "anthropic" and not has_cache_breakpoint(forward) and "auto_breakpoints" not in self.fixes:
+            out.update(verdict="will_miss", cause="breakpoint_misplaced",
+                       evidence="no cache_control marker: Anthropic reads nothing from the cache without one")
+            at_risk(0)
+            return out
+        age = max(0.0, time.time() - (getattr(prev, "sent_at", None) or prev_done))
+        ttl = cache_ttl_seconds(provider, forward, headers)
+        source = "stated"
+        if ttl is None:
+            seen = col.lifetimes.estimate(provider, model)
+            ttl = seen.cold_from if seen is not None else None
+            source = "observed here"
+        out.update(age_seconds=round(age, 1), ttl_seconds=ttl)
+        if ttl is not None and age > ttl:
+            out.update(verdict="likely_miss", cause="ttl_expired",
+                       evidence=f"unchanged, but the previous turn was sent {age:.0f} s ago, past the cache's "
+                                f"{ttl:.0f} s lifetime ({source})")
+            at_risk(0)
+            return out
+        out.update(verdict="likely_hit", cause="none",
+                   evidence=(f"unchanged since the previous turn, {age:.0f} s ago"
+                             + (f", within the cache's {ttl:.0f} s lifetime ({source})" if ttl is not None
+                                else "; this provider states no cache lifetime")
+                             + ": a hit unless the provider evicted the entry or routes the request elsewhere"))
+        return out
 
     def handle(self, provider: str, body: dict, headers: dict[str, str] | None = None,
                api: str = "chat", google: dict | None = None,
@@ -3062,6 +3184,11 @@ def make_handler(proxy: PrefixwiseProxy):
                 result, _ = proxy.handle("gemini", body, self._client_headers(), api="generate_content",
                                          gemini=gemini)
                 return self._json(result["status"], result["response"], self._verdict_headers(result))
+            if (self.headers.get("X-Prefixwise-Dry-Run") or "").strip().lower() in ("1", "true") \
+                    and path in ("/v1/messages", "/v1/chat/completions", "/v1/responses"):
+                # Would it hit? Answered here; nothing is sent upstream or recorded (proxy.dry_run)
+                provider = "anthropic" if path == "/v1/messages" else "openai"
+                return self._json(200, proxy.dry_run(provider, body, self._client_headers()))
             google = google_route(path)  # Google Cloud's paths carry Anthropic's Messages API
             azure = proxy.azure_route(path)  # Azure's carry OpenAI's APIs and Anthropic's Messages API
             provider = "anthropic" if path == "/v1/messages" or google is not None else "openai"
