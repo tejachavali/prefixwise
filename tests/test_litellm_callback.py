@@ -804,6 +804,26 @@ def test_claude_on_bedrock_converse_is_classified_from_the_converse_body():
     assert _marks(body) == [("system", 0), ("messages[2]", 1)]  # each cachePoint on the block before it
 
 
+def test_claude_on_bedrock_through_completion_is_classified_from_the_converse_body_sent():
+    """completion() to Bedrock: LiteLLM sends a Converse body (logged as JSON text) built from the caller's
+    messages, with any cachePoint it injected. The call is judged from that body, as on the Messages route
+    and as prefixwise.wrap judges a boto3 call, not from the caller's messages rebuilt (#275: the two
+    differed in their blocks' sizes, and the messages lack an injected point)."""
+    spy = _Spy()
+    c = PrefixwiseCallback(recorder=spy)
+    usage = {"prompt_tokens": 10, "completion_tokens": 1, "cache_read_input_tokens": 0}
+    caller = [{"role": "user", "content": "q1"}]  # no cache_control: LiteLLM's injected point is in the body only
+    c._record(_kwargs(model="bedrock/anthropic.claude-sonnet-4-5", messages=caller,
+                      additional_args={"complete_input_dict": json.dumps(_CONVERSE)},
+                      litellm_params={"custom_llm_provider": "bedrock", "metadata": {}}),
+              _response(usage), None, None)
+    provider, body, _, _ = spy.calls[0]
+    assert provider == "anthropic"
+    assert body["system"] == [{"type": "text", "text": "SYSTEM PROMPT", "cache_control": {"type": "ephemeral"}}]
+    assert [b["type"] for m in body["messages"] for b in m["content"]] == ["text", "tool_use", "tool_result", "text"]
+    assert _marks(body) == [("system", 0), ("messages[2]", 1)]
+
+
 def test_claude_sent_as_a_chat_completion_keeps_its_breakpoints():
     # OpenRouter: LiteLLM translated the call to a chat completion, cache_control markers included.
     spy = _Spy()
