@@ -227,16 +227,28 @@ def mask_only(text: str, kinds: frozenset, json_text: bool = False) -> str:
     return text
 
 
+# What the masks write in place of a value (_MASKS, _ONLY).
+_PLACEHOLDERS = ("<DATE>", "<TIME>", "<ID>", "<N>")
+
+
 def first_volatile(text: str, json_text: bool = True, done: tuple | None = None) -> tuple[int, int, int]:
     """Where the first volatile value of a text sits, in thousandths of its length: the first of any kind
     the masks replace, the first date or time, the first id; -1 for none. When two texts are equal once
     masked, everything before the first value is equal as it stands, so this is a lower bound on where
-    they differ. (Any kind includes numbers, and most system prompts have one early.)
+    they differ. (Any kind includes numbers, and most system prompts have one early.) A placeholder
+    written in the text itself (<N>, <DATE>, <TIME>, <ID>) caps every position at its own.
     done: mask_volatiles_kinds' answer for this text, if it is at hand."""
     masked, kinds = done if done is not None else mask_volatiles_kinds(text, json_text)
     if masked == text:
         return -1, -1, -1
     marked = _mark_breaks(text) if json_text else text
+    # A placeholder written in the prompt itself ("Use <N> here") masks to itself, so the other turn
+    # can have had a value there ("Use 7 here") and still be equal once masked: no position is past it.
+    literal = min((i for i in (text.find(t) for t in _PLACEHOLDERS) if i >= 0), default=-1)
+    cap = 1000 * literal // len(text) if literal >= 0 else 1000
+
+    def capped(at: int) -> int:
+        return min(at, cap) if at >= 0 else at
 
     def first(*wanted: str) -> int:
         starts = [m.start() for kind in wanted if kind in kinds
@@ -245,7 +257,8 @@ def first_volatile(text: str, json_text: bool = True, done: tuple | None = None)
             return -1
         at = min(starts)
         return 1000 * (at - marked.count(_BREAK_MARK, 0, at)) // len(text)
-    return 1000 * len(os.path.commonprefix([text, masked])) // len(text), first("date", "time"), first("id")
+    return (capped(1000 * len(os.path.commonprefix([text, masked])) // len(text)), capped(first("date", "time")),
+            capped(first("id")))
 
 
 # A `cache_control` object is a cache marker wherever it sits in a request (the APIs and the gateways

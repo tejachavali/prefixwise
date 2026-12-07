@@ -645,7 +645,11 @@ def detail_for(cause: str, prev: Facts | None, curr: Facts, *, prompt_tokens: in
             kind = curr.volatile_shared_kind or "mixed"
             at = volatile_at(system_blocks, kind if kind != "mixed" else None)
             if at is not None and at >= NEAR_END:
-                where = f" Nothing before {int(at * 100)}% of the system prompt can differ, so it is already near its end."
+                where = (f" The first value that can differ sits at least about {int(at * 100)}% of the way into the "
+                         "system prompt, so moving it to the end of the system prompt would not help.")
+                if curr.provider == "anthropic":  # whole blocks at breakpoints: none of this one was shared
+                    where += (" On Anthropic, put the stable part in a system block of its own with cache_control, "
+                              "so other sessions can read it from the cache.")
                 fix = VOLATILE_NEAR_END_FIX.get(kind, VOLATILE_NEAR_END_FIX["mixed"])
         return None, "volatile_prefix_at_start", (
             f"the first request of this session: {curr.volatile_shared_age:.0f} s earlier another session (a restart "

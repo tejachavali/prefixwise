@@ -669,7 +669,9 @@ class Collector:
         curr.shared_session = rec.session_shared or rec.session_is_user
         facts = rec.facts
         curr.last_block_marked = last_block_marked(facts)
-        curr.volatile_only = volatile_only(parent_facts, facts)
+        # Not on a stitched turn: parent_facts are the thread's latest turn, while the classifier compares
+        # with the response being continued (two turns can continue one response), as for prev_facts below.
+        curr.volatile_only = None if stitched else volatile_only(parent_facts, facts)
         curr.marked_tokens = marked_tokens(facts, rec.blocks, prompt_tokens)
         if rec.api == "responses" and facts.instructions:  # their block is the first system block (fps: stitched)
             curr.instructions_at = next((i for i, b in enumerate(fps) if b.role == "system"), None)

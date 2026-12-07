@@ -642,7 +642,7 @@ def volatile_at(blocks: list, only: str | None = None, first: int = 0) -> float 
     return (sum(sizes[:first]) + sizes[first] * min(mille, 1000) / 1000) / sum(sizes)
 
 
-def _volatile_kinds(prev_blocks: list, curr_blocks: list, only: str | None = None) -> str:
+def _volatile_kinds(prev_blocks: list, curr_blocks: list, only: str | None = None, provider: str = "") -> str:
     """What the changed system blocks carry (dates, times, ids), from the fingerprints' kinds: the
     candidates for what changed, since the values themselves are never kept. Numbers are left out
     (nearly every prompt has one) and a time is implied by a date. A path is named apart: it is not
@@ -670,11 +670,17 @@ def _volatile_kinds(prev_blocks: list, curr_blocks: list, only: str | None = Non
         return ""
     if near:
         names = [_VOLATILE_NAMES[k] for k in kinds] or ["numbers"]
-        return (f" (the system prompt carries {' and '.join(names)}, and nothing before {int(at * 100)}% of it can have "
-                "changed, so moving it to the end would not help: "
-                + ("set the date once per day, " if "date" in kinds else "") + "drop it, or move it to the latest "
-                "user message" + ("; it also carries a file path, which other sessions and machines cannot share"
-                                  if path else "") + ")")
+        them = "them" if len(names) > 1 or names == ["numbers"] else "it"
+        # A position in characters, not tokens: "about". On Anthropic, which reuses whole blocks at their
+        # breakpoints, none of a block that changed was read, however late in it the value sits.
+        return (f" (the system prompt carries {' and '.join(names)}, and the first value that can have changed sits "
+                f"at least about {int(at * 100)}% of the way into it, so moving it to the end of the system prompt "
+                "would not help: " + ("set the date once per day, " if "date" in kinds else "")
+                + f"drop {them}, or move {them} to the latest user message"
+                + ("; on Anthropic, also put the stable part in a system block of its own with cache_control, "
+                   "so it is read from the cache" if provider == "anthropic" else "")
+                + ("; it also carries a file path, which other sessions and machines cannot share" if path else "")
+                + ")")
     names = [_VOLATILE_NAMES[k] for k in kinds]
     joined = names[0] if len(names) == 1 else " and ".join(names)
     note = (f" (the system prompt carries {joined}: move it to the end of the prompt, or drop it"
@@ -722,7 +728,7 @@ def _first_change(prev: RequestSnapshot, curr: RequestSnapshot, secondary: list,
                 return _noting_whitespace(Classification(
                     MissCause.VOLATILE_SYSTEM, False,
                     "system raw hash changed, masked hash equal: only volatile values differ"
-                    + _volatile_kinds(p, c, curr.volatile_only if len(c) == 1 else None),
+                    + _volatile_kinds(p, c, curr.volatile_only if len(c) == 1 else None, curr.provider),
                     secondary, native_reason), prev, curr, conversation)
             return _noting_whitespace(Classification(MissCause.SYSTEM_EDIT, None, "system masked hash changed",
                                                      secondary, native_reason), prev, curr, conversation)
