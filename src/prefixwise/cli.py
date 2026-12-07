@@ -316,7 +316,7 @@ def cmd_report(args) -> int:
         table = PriceTable.load(getattr(args, "prices", None))
     except (OSError, ValueError) as exc:
         sys.exit(f"prefixwise: {exc}")
-    if getattr(args, "html", None):
+    if getattr(args, "html", None) is not None:  # "" when --html is given without a file
         clash = [flag for flag, on in (("--json", args.json), ("--share", args.share), ("--by", args.by),
                                        ("--session", getattr(args, "session", None)),
                                        ("--compare", getattr(args, "compare", None))) if on]
@@ -394,6 +394,20 @@ def cmd_report(args) -> int:
     return 0
 
 
+def _report_html_name(now: float | None = None) -> str:
+    """`--html` without a file: prefixwise-report-YYYY-MM-DD-HH-MM-SS.html (local time) in the current
+    folder, with -2, -3, ... when that name is taken (two reports in one second), so an earlier report
+    is never overwritten."""
+    import time
+
+    stem = time.strftime("prefixwise-report-%Y-%m-%d-%H-%M-%S", time.localtime(time.time() if now is None else now))
+    name, n = f"{stem}.html", 1
+    while Path(name).exists():
+        n += 1
+        name = f"{stem}-{n}.html"
+    return name
+
+
 def _report_html(led, out: str, since, since_label, table) -> int:
     """`report --html FILE`: the report as one HTML page (prefixwise.html_report)."""
     from .html_report import render
@@ -402,6 +416,8 @@ def _report_html(led, out: str, since, since_label, table) -> int:
     if out == "-":
         sys.stdout.write(page)
         return 0
+    if not out:
+        out = _report_html_name()
     try:
         Path(out).write_text(page, encoding="utf-8")
     except OSError as exc:  # a missing folder, no permission: a sentence, not a traceback
@@ -1265,9 +1281,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "(one long session against several short ones, say)")
     p.add_argument("--share", action="store_true",
                    help="a short block to paste into a chat or a thread: counts, dollars, the top cause and its fix; no text")
-    p.add_argument("--html", metavar="FILE",
+    p.add_argument("--html", metavar="FILE", nargs="?", const="",
                    help="write the report as one self-contained HTML page (no prompt text, nothing fetched), "
-                        "with the costliest sessions turn by turn; - for stdout")
+                        "with the costliest sessions turn by turn. Without FILE: "
+                        "prefixwise-report-YYYY-MM-DD-HH-MM-SS.html here, never overwriting one; - for stdout")
     p.add_argument("--prices", metavar="FILE", help="also load this rates file (default: $PREFIXWISE_PRICES)")
     p.set_defaults(func=cmd_report)
 

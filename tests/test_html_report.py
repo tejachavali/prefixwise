@@ -133,3 +133,21 @@ def test_the_cli_writes_the_file(demo_ledger, tmp_path, capsys):
     for clash in (["--json"], ["--share"], ["--by", "model"], ["--session", "latest"]):
         assert main(["report", "--ledger", demo_ledger, "--html", str(out), *clash]) == 2
         assert "cannot be combined" in capsys.readouterr().err
+
+
+def test_without_a_file_the_name_has_the_time_and_never_overwrites(demo_ledger, tmp_path, monkeypatch, capsys):
+    import time
+
+    from prefixwise.cli import _report_html_name
+
+    monkeypatch.chdir(tmp_path)
+    when = time.mktime((2026, 12, 7, 16, 5, 9, 0, 0, -1))
+    assert _report_html_name(when) == "prefixwise-report-2026-12-07-16-05-09.html"
+    monkeypatch.setattr(time, "time", lambda: when)  # the same second, three times
+    for _ in range(3):
+        assert main(["report", "--ledger", demo_ledger, "--html"]) == 0
+    names = sorted(p.name for p in tmp_path.glob("prefixwise-report-*.html"))
+    assert names == ["prefixwise-report-2026-12-07-16-05-09-2.html", "prefixwise-report-2026-12-07-16-05-09-3.html",
+                     "prefixwise-report-2026-12-07-16-05-09.html"]
+    assert "prefixwise-report-2026-12-07-16-05-09-3.html" in capsys.readouterr().out
+    assert main(["report", "--ledger", demo_ledger, "--html", "--json"]) == 2  # still refused with --json
