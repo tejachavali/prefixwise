@@ -350,8 +350,8 @@ def test_streamed_calls_give_the_proxys_rows(way, seed, tmp_path):
 
 STREAMED_ALLOWED: dict[str, dict[str, str]] = {
     # The replay leaves the stream fields out of what it prepares, and so marked every imported row as not
-    # streamed; verdicts and counts are the proxy's. Fixed on its own (branch import-keeps-stream-flag):
-    # delete this entry once that is merged.
+    # streamed; verdicts and counts are the proxy's. Fixed on its own in #283: delete this entry once that
+    # is merged (the test then says so).
     "import": {"stream": "the import did not record whether a logged call was streamed"},
 }
 
