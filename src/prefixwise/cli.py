@@ -396,6 +396,14 @@ def cmd_report(args) -> int:
         table = PriceTable.load(getattr(args, "prices", None))
     except (OSError, ValueError) as exc:
         sys.exit(f"prefixwise: {exc}")
+    if getattr(args, "html", None):
+        clash = [flag for flag, on in (("--json", args.json), ("--share", args.share), ("--by", args.by),
+                                       ("--session", getattr(args, "session", None)),
+                                       ("--compare", getattr(args, "compare", None))) if on]
+        if clash:
+            print(f"prefixwise: --html cannot be combined with {', '.join(clash)}", file=sys.stderr)
+            return 2
+        return _report_html(led, args.html, since, args.since, table)
     if getattr(args, "session", None) and not getattr(args, "compare", None):
         return _report_session(led, args.session, args.json, since)
     if getattr(args, "compare", None):
@@ -470,6 +478,25 @@ def cmd_report(args) -> int:
 # A row no team (org, project) was named for still counts, under this label (GLOSSARY.md: Owner); and a row from
 # before the edge was recorded.
 _EMPTY_GROUP = {"team": "(no team)", "org": "(no org)", "project": "(no project)", "edge": "(no edge)"}
+
+
+def _report_html(led, out: str, since, since_label, table) -> int:
+    """`report --html FILE`: the report as one HTML page (prefixwise.html_report)."""
+    from .html_report import render
+
+    page = render(led, since=since, since_label=since_label, prices=table)
+    if out == "-":
+        sys.stdout.write(page)
+        return 0
+    try:
+        Path(out).write_text(page, encoding="utf-8")
+    except OSError as exc:  # a missing folder, no permission: a sentence, not a traceback
+        print(f"prefixwise: cannot write {out}: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+    requests = led.summary(since=since)["requests"] or 0
+    print(f"Wrote {out} ({requests:,} request{'' if requests == 1 else 's'}). Open it in a browser; it holds no "
+          "prompt text and fetches nothing.")
+    return 0
 
 
 def _task_count(led, since) -> int:
@@ -1391,6 +1418,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "(one long session against several short ones, say)")
     p.add_argument("--share", action="store_true",
                    help="a short block to paste into a chat or a thread: counts, dollars, the top cause and its fix; no text")
+    p.add_argument("--html", metavar="FILE",
+                   help="write the report as one self-contained HTML page (no prompt text, nothing fetched), "
+                        "with the costliest sessions turn by turn; - for stdout")
     p.add_argument("--prices", metavar="FILE", help="also load this rates file (default: $PREFIXWISE_PRICES)")
     p.set_defaults(func=cmd_report)
 

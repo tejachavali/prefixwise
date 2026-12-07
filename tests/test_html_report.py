@@ -1,0 +1,135 @@
+"""`prefixwise report --html` (#274): one self-contained page, the same numbers as `report --json`,
+and no prompt text."""
+
+import json
+import re
+from html.parser import HTMLParser
+
+import pytest
+
+from prefixwise.cli import main
+from prefixwise.html_report import render
+from prefixwise.ledger import Ledger
+from prefixwise.proxy import PrefixwiseProxy
+
+MARKER = "ZEBRA-PLUM-7741-never-in-the-page"
+
+
+class _Page(HTMLParser):
+    """Every tag, its attributes, and the embedded report JSON."""
+
+    def __init__(self):
+        super().__init__()
+        self.tags, self.data, self._in_json = [], None, False
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, dict(attrs)))
+        self._in_json = tag == "script" and dict(attrs).get("id") == "prefixwise-report"
+
+    def handle_endtag(self, tag):
+        self._in_json = False
+
+    def handle_data(self, data):
+        if self._in_json:
+            self.data = json.loads(data)
+
+
+def _parse(page: str) -> _Page:
+    p = _Page()
+    p.feed(page)
+    return p
+
+
+@pytest.fixture(scope="module")
+def demo_ledger(tmp_path_factory):
+    """The demo's "before" ledger: tool_reserialize, volatile_system, history_edit and hits."""
+    out = tmp_path_factory.mktemp("demo")
+    assert main(["demo", "--keep", str(out), "--no-color", "--pause", "0"]) == 0
+    return str(out / "before.db")
+
+
+def _turns(path, system: str, session="s", n=3):
+    """n turns of one conversation through the mock proxy, the system prompt carrying `system`."""
+    p = PrefixwiseProxy(ledger_path=path, mock=True, fixes=(), engine="", kv_events="", otel="", collector_url="")
+    msgs = []
+    for i in range(n):
+        msgs = [*msgs, {"role": "user", "content": f"{MARKER} question {i}"}]
+        body = {"model": "claude-sonnet-4-5", "max_tokens": 9, "messages": msgs,
+                "system": f"{system} You are careful. " * 200 + f" Today 2026-12-0{i + 1}"}
+        p.handle("anthropic", body, {"x-prefixwise-session-id": session})
+        msgs = [*msgs, {"role": "assistant", "content": f"{MARKER} answer {i}"}]
+    p.close()
+
+
+def test_one_file_that_fetches_nothing(demo_ledger):
+    page = render(Ledger(demo_ledger))
+    parsed = _parse(page)
+    tags = {t for t, _ in parsed.tags}
+    assert not tags & {"img", "link", "iframe", "object", "embed", "video", "audio"}
+    assert all("src" not in a for t, a in parsed.tags if t == "script")
+    assert not re.search(r"""(?:src|href)\s*=\s*["']?\s*(?:https?:)?//""", page, re.I)
+    assert "@import" not in page and "url(" not in page
+
+
+def test_the_numbers_are_report_json(demo_ledger, capsys):
+    main(["report", "--ledger", demo_ledger, "--json"])
+    printed = json.loads(capsys.readouterr().out)
+    page = render(Ledger(demo_ledger))
+    assert _parse(page).data == printed
+    s = printed["findings"]["summary"]
+    for shown in (f"{s['requests']:,}", f"{s['prompt_tokens']:,}", f"{s['avoidable_tokens']:,}",
+                  f"{s['cache_hit_rate']:.1%}"):
+        assert shown in page
+    for cause in printed["findings"]["waste"]:  # every avoidable cause, with its fix
+        assert f"<code>{cause['cause']}</code>" in page
+        assert cause["fix"].split(" (")[0] in page
+
+
+def test_the_costliest_session_turn_by_turn(demo_ledger):
+    led = Ledger(demo_ledger)
+    page = render(led)
+    sid = led.latest_session()
+    assert sid in page
+    for t in led.turns(sid):
+        if t.get("first_changed"):
+            assert f"<code>{t['first_changed']}</code>" in page
+
+
+def test_no_prompt_text(tmp_path):
+    path = str(tmp_path / "l.db")
+    _turns(path, MARKER)
+    page = render(Ledger(path))
+    assert Ledger(path).summary()["requests"] == 3
+    assert MARKER not in page and "ZEBRA" not in page
+
+
+def test_ids_from_the_ledger_are_escaped(tmp_path):
+    path = str(tmp_path / "l.db")
+    _turns(path, "Rules.", session='<script>alert(1)</script>"x', n=2)
+    page = render(Ledger(path))
+    assert "<script>alert(1)" not in page and "&lt;script&gt;alert(1)&lt;/script&gt;&quot;x" in page
+    assert _parse(page).data is not None  # the embedded JSON still parses: "</" cannot end its element
+    assert page.count("</script>") == 1
+
+
+def test_an_empty_ledger_and_an_empty_window(tmp_path):
+    path = str(tmp_path / "empty.db")
+    Ledger(path)  # created, with no rows
+    page = render(Ledger(path))
+    assert "No requests yet" in page and "prefixwise demo" in page
+    _turns(path, "Rules.", n=2)
+    page = render(Ledger(path), since=4e9, since_label="2096")
+    assert "No requests yet" in page and "--since" in page
+
+
+def test_the_cli_writes_the_file(demo_ledger, tmp_path, capsys):
+    out = tmp_path / "r.html"
+    assert main(["report", "--ledger", demo_ledger, "--html", str(out)]) == 0
+    assert "Wrote" in capsys.readouterr().out and out.read_text().startswith("<!doctype html>")
+    assert main(["report", "--ledger", demo_ledger, "--html", "-"]) == 0
+    assert capsys.readouterr().out.startswith("<!doctype html>")
+    assert main(["report", "--ledger", demo_ledger, "--html", str(tmp_path / "missing" / "r.html")]) == 1
+    assert "cannot write" in capsys.readouterr().err  # a sentence, not a traceback
+    for clash in (["--json"], ["--share"], ["--by", "model"], ["--session", "latest"]):
+        assert main(["report", "--ledger", demo_ledger, "--html", str(out), *clash]) == 2
+        assert "cannot be combined" in capsys.readouterr().err

@@ -11,6 +11,7 @@ pip install prefixwise
 prefixwise demo                      # no key, no network: three misses named, priced and fixed on a built-in mock
 prefixwise run -- claude             # any agent with an API key: claude, codex, opencode, your own
 prefixwise report --share            # a block you can paste
+prefixwise report --html report.html # one page to open or attach: causes, fixes, the costliest sessions turn by turn
 
 prefixwise import claude-code        # Claude Code on a subscription: reads ~/.claude/projects, nothing leaves your machine
 prefixwise report --ledger prefixwise-claude-code.db --share   # an import keeps its own ledger file
@@ -219,8 +220,13 @@ prefixwise task fix-bug-42 --success         # when the task ends (or POST /task
 prefixwise report                            # what the cache did, and what to fix (--detail for tables)
 prefixwise report --by agent_id              # compare agent / prompt versions per successful task
 prefixwise report --compare long short       # two tasks side by side, with the difference (one long session vs several short ones)
+prefixwise report --html report.html         # the report as one HTML page (see below)
 prefixwise explain examples/session.jsonl    # offline: diagnose a saved session (examples/ is in this repo)
 ```
+
+**The report as a page.** `prefixwise report --html report.html` writes one self-contained HTML file. It shows the totals, where the money went (cache reads, new input, cache writes, output), each avoidable cause with its fix, the expected misses, and the five costliest sessions turn by turn (hit rate, cause and the block where the prompt first changed, as `report --session` prints). It fetches nothing and runs no script, so it opens offline and can be attached to an issue or a chat as it is. Like every other output it holds hashes, counts, ids and verdicts, never prompt text. The numbers are exactly `report --json`'s, which the page also embeds (`<script type="application/json" id="prefixwise-report">`). `--since` and `--prices` work as for `report`; `--html -` writes to stdout. It follows the viewer's light or dark theme.
+
+![The HTML report of prefixwise demo's first run](figures/report-html.png)
 
 For real traffic, drop `--mock` and name the upstream; your client's own API key is passed through:
 
