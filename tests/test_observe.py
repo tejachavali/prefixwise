@@ -730,14 +730,20 @@ def test_serve_takes_the_token_from_the_environment_and_records_on_sigterm(tmp_p
 
     from test_serve_startup import SERVE, _started
     db = str(tmp_path / "s.db")
-    proc, url, _ = _started([*SERVE, "--mock", "--ledger", db], tmp_path,
-                            PREFIXWISE_OBSERVE_TOKEN="t0ken", PREFIXWISE_OBSERVE_HOLD_SECONDS="60")
+    proc, url, seen = _started([*SERVE, "--mock", "--ledger", db], tmp_path,
+                               PREFIXWISE_OBSERVE_TOKEN="t0ken", PREFIXWISE_OBSERVE_HOLD_SECONDS="60")
     try:
         assert _post(url, RAW)[0] == 401
         assert _post(url, RAW, {"Authorization": "Bearer t0ken"}) == (202, {"accepted": 1})
     finally:
         proc.send_signal(signal.SIGTERM)  # the event is still held: shutdown records it
-        out = proc.communicate(timeout=20)[0]
+        watchdog = threading.Timer(20, proc.kill)
+        watchdog.start()
+        # From the same file object _started read the banner with: its read-ahead may already hold the
+        # lines after the banner, which communicate() (reading the pipe itself) would never see.
+        out = "".join(seen) + proc.stdout.read()
+        proc.wait()
+        watchdog.cancel()
     assert "POST /api/v1/observe" in out and "t0ken" not in out
     assert len(_rows(db)) == 1
 
