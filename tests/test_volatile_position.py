@@ -1,6 +1,7 @@
 """Where a volatile value sits in the system prompt, and the advice it changes (#251): nobody whose date is
 already at the end is told to move it there. Verdicts and token counts do not depend on it."""
 
+import dataclasses
 import itertools
 import json
 import os
@@ -22,7 +23,7 @@ RULES = "You must follow the house rules and never skip one. " * 200
 NUMBERED = "".join(f"{i}. Follow house rule number {i}, always. " for i in range(1, 200))
 DATES = frozenset(("date", "time"))
 MOVE = "move it to the end of the prompt"
-NEAR = "moving it to the end would not help"
+NEAR = "moving it to the end of the system prompt would not help"
 
 
 def day(d):
@@ -99,7 +100,7 @@ def test_it_is_a_lower_bound_on_the_first_difference():
     """Whatever changed, as long as the masked texts are equal: never claimed later than it is."""
     rng = random.Random(0)
     words = ["rule", "never", "2026-12-{d:02d}", "{d}", "v{d}", "session-{d}a", "09:{d:02d}", "é", "\n", '"q"', "\\n",
-             "/home/a{d}/b", "Thu Dec {d} 2026", "deadbeef{d:08d}"]
+             "/home/a{d}/b", "Thu Dec {d} 2026", "deadbeef{d:08d}", "<N>", "<DATE>", "<TIME>", "<ID>"]
     checked = 0
     for _ in range(3000):
         parts = rng.choices(words, k=rng.randint(1, 30))
@@ -114,7 +115,8 @@ def test_it_is_a_lower_bound_on_the_first_difference():
 
 def test_the_first_date_is_a_lower_bound_when_only_dates_changed():
     rng = random.Random(1)
-    words = ["rule 7", "never", "2026-12-{d:02d}", "v2", "09:{d:02d}", "Thu Dec {d} 2026", "session-4a", "\n"]
+    words = ["rule 7", "never", "2026-12-{d:02d}", "v2", "09:{d:02d}", "Thu Dec {d} 2026", "session-4a", "\n",
+             "<DATE>", "<TIME>"]
     checked = 0
     for _ in range(2000):
         parts = rng.choices(words, k=rng.randint(1, 30))
@@ -175,6 +177,60 @@ def test_what_alone_changed():
     assert volatile_only(None, facts()) is None and volatile_only(Facts(), Facts()) is None
 
 
+def test_a_placeholder_written_in_the_prompt_caps_the_position():
+    """"Use <N> here" masks to itself, so the other turn's "Use 7 here" is equal once masked: the
+    change can be at the placeholder, before the date."""
+    a, b = (text_of(f"Use {n} here. {RULES}Today 2026-12-0{d}") for n, d in (("7", 2), ("<N>", 3)))
+    assert mask_volatiles(a, json_text=True) == mask_volatiles(b, json_text=True)
+    reported = first_volatile(b)
+    assert all(0 <= at * len(b) <= 1000 * len(os.path.commonprefix([a, b])) for at in reported[:2])
+    for literal in ("<DATE>", "<TIME>", "<ID>"):
+        assert first_volatile(text_of(f"A {literal} b. {RULES}Today 2026-12-02"))[1] < 10
+    assert first_volatile(text_of(f"{RULES}Today 2026-12-02 <N>"))[1] > 950  # a placeholder after it: no cap
+
+
+def test_two_turns_that_continue_one_response_are_compared_with_it():
+    """B and C both continue A; C is compared with A, not with B, the thread's latest turn. B and C
+    differ only in a late time, but A and C also differ in a counter at the start, so nothing may say
+    the change is near the end."""
+    p = proxy()
+
+    def turn(rid, n, minute, prev=None):
+        body = {"model": "gpt-5", "instructions": f"Turns used: {n}. {RULES}Now 10:{minute:02d}",
+                "input": [{"role": "user", "content": f"go {rid}"}]}
+        if prev:
+            body["previous_response_id"] = prev
+        ctx = p.prepare("openai", body, {"x-session-id": "s"}, api="responses")
+        _, e = p.finalize(ctx, 200, {"id": rid, "object": "response", "model": "gpt-5", "output": [], "usage": {
+            "input_tokens": 12000, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 5}})
+        return e
+    turn("resp_a", 1, 0)
+    assert turn("resp_b", 2, 1, "resp_a").cause == "volatile_system"
+    c = turn("resp_c", 2, 2, "resp_a")  # a regenerate: it continues A too
+    assert c.cause == "volatile_system"
+    assert NEAR not in c.evidence and MOVE in c.evidence
+
+
+def test_several_system_blocks_with_the_value_near_the_end_of_the_last():
+    """Two system messages, the date at the end of the second: the position counts the first one."""
+    def two(d):
+        return {"model": "gpt-5", "messages": [{"role": "system", "content": RULES},
+                                               {"role": "system", "content": PLACES["end"](d)}, U]}
+    p = proxy()
+    for i, d in enumerate((2, 3)):
+        ctx = p.prepare("openai", two(d), {"x-session-id": "s"})
+        _, e = p.finalize(ctx, 200, {"id": f"c{i}", "model": "gpt-5", "usage": {
+            "prompt_tokens": 12000, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 0}}})
+    assert e.cause == "volatile_system" and NEAR in e.evidence and MOVE not in e.evidence
+
+
+def test_on_anthropic_the_advice_names_a_block_of_its_own():
+    for shape in ("anthropic", "anthropic_blocks"):
+        e = two_turns(PLACES["end"](2), PLACES["end"](3), shape)
+        assert NEAR in e.evidence and "system block of its own with cache_control" in e.evidence
+    assert "cache_control" not in two_turns(PLACES["end"](2), PLACES["end"](3)).evidence  # OpenAI
+
+
 # -- the advice under volatile_system ------------------------------------------------------------
 
 @pytest.mark.parametrize("shape", SHAPES)
@@ -185,7 +241,7 @@ def test_only_a_value_near_the_end_gets_other_advice(shape, place, text):
     assert e.cause == "volatile_system"
     if place == "end":
         assert NEAR in e.evidence and MOVE not in e.evidence and "set the date once per day" in e.evidence
-        assert "latest user message" in e.evidence and "nothing before 99% of it" in e.evidence
+        assert "latest user message" in e.evidence and "at least about 99% of the way into it" in e.evidence
     else:
         assert MOVE in e.evidence and NEAR not in e.evidence
 
@@ -261,9 +317,12 @@ def test_a_path_is_still_named():
 @pytest.mark.parametrize("cached", [0, 6000, 11000, 11904])
 @pytest.mark.parametrize("place", PLACES)
 def test_verdicts_and_tokens_do_not_depend_on_it(cached, place, monkeypatch):
-    def run():
+    def run():  # the whole row but the advice (evidence), the ids and the timings
         e = two_turns(PLACES[place](2), PLACES[place](3), cached=cached)
-        return e.cause, e.legit, e.detail, e.avoidable_tokens, e.avoidable_cost, e.cost, e.secondary_causes
+        row = dataclasses.asdict(e)
+        for key in ("evidence", "request_id", "latency_ms", "overhead_ms", "cache_age_seconds", "gap_seconds"):
+            row.pop(key)
+        return row
     with_it = run()
     monkeypatch.setattr("prefixwise.fingerprint.first_volatile", lambda *a, **kw: (-1, -1, -1))
     assert run() == with_it
@@ -279,9 +338,24 @@ def test_the_advice_for_a_new_session(place, near):
         _, e = p.finalize(ctx, 200, {"id": f"c{i}", "model": "gpt-5", "usage": {
             "prompt_tokens": 12000, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 0}}})
     assert e.cause == "first_write" and e.detail == "volatile_prefix_at_start"
-    assert ("already near its end" in e.evidence) is near
+    assert ("moving it to the end of the system prompt would not help" in e.evidence) is near
     assert ("to the end of the prompt" in e.evidence) is not near
     assert ("first user message" in e.evidence) is near and "once per day" in e.evidence
+
+
+@pytest.mark.parametrize("text, value, once", [
+    (NUMBERED, "Session: run-{d}fa1", False),  # only the id changed: the numbers before it did not
+    (RULES, "Session: run-{d}fa1, 2026-12-0{d}", False),  # an id and a date ("mixed"): no early number
+], ids=["id", "mixed"])
+def test_the_advice_for_a_new_session_with_an_id(text, value, once):
+    p = proxy()
+    for i, (sid, d) in enumerate((("a", 2), ("b", 3))):
+        ctx = p.prepare("openai", SHAPES["openai"](text + value.format(d=d), [U]), {"x-session-id": sid})
+        _, e = p.finalize(ctx, 200, {"id": f"c{i}", "model": "gpt-5", "usage": {
+            "prompt_tokens": 12000, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 0}}})
+    assert e.cause == "first_write" and e.detail == "volatile_prefix_at_start"
+    assert "would not help" in e.evidence and "first user message" in e.evidence
+    assert ("once per day" in e.evidence) is once
 
 
 # -- the wire ------------------------------------------------------------------------------------

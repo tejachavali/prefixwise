@@ -110,6 +110,13 @@ only. Two blocks equal once masked are equal up to the first such value, so it i
 differ; the date's or the id's is used only when the tools and system prompt are equal with just that kind
 masked and there is one system block. It changes the advice only: from 90% of the system prompt on, nobody is
 told to move the value to the end. On the wire it travels as `unspaced` does (`first_at:<any>,<date>,<id>`).
+A placeholder the masks write (`<N>`, `<DATE>`, `<TIME>`, `<ID>`) found written in the text itself caps every
+position at its own, since the other turn may have had a value there.
+
+Limits: the position is in canonical characters within a block, and across several blocks their byte sizes are
+weighted by it, so it is never tokens (the advice says "about"). A change only in Unicode normalisation, or
+between the escaped and unescaped forms behind the "date" proof, can in theory put the reported position past
+the change; these are rare, and they change only the advice, never a verdict or a count.
 
 **Cache markers are not part of a block.** A `cache_control` says where to cache, not what the prompt
 is, and the usual pattern moves it to the newest message every turn, so it is left out of every hash.

@@ -377,8 +377,10 @@ class VolatileWatch:
                 continue
             what = " and ".join(sorted(kinds))
             near = self.near_end.get(scenario, False) and "path" not in kinds
-            move = ("It is already near the end of the system prompt: set it once per day, or move it to the latest "
-                    "user message" if near else "Move it to the end of the prompt")
+            # Once per day suits a date; a time alone changes within the day, so it can only move.
+            once = "set it once per day, or " if "date" in kinds else ""
+            move = (f"It is already near the end of the system prompt: {once}move it to the latest user message"
+                    if near else "Move it to the end of the prompt")
             out.append(f"scenario={scenario}: a {what} is in the system prompt. It did not change within this "
                        "run, so no volatile_system was found; one that changes by the minute or the day would "
                        "cost a cache miss per change in production (every turn, with a per-second one). "
