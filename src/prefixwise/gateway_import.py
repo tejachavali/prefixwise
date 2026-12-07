@@ -11,8 +11,9 @@ classifier, details, pricing), on the log's own clock, with no network:
   requests that overlapped in the log overlap in the replay and the in-flight checks (a request
   sent before the previous turn's response, a parallel request sent before the cache was written)
   see what they saw live;
-- inside the replay the proxy's and the ledger's clock is the log's time, so gaps between turns,
-  TTL checks and the ledger's timestamps are the logged ones.
+- every step runs on the log's own times, passed to the pipeline (`prepare(at=)`, `span_end`), so
+  gaps between turns, TTL checks and the ledger's timestamps are the logged ones. Nothing reads the
+  wall clock, and no module's clock is swapped (#277), so a replay can run beside live traffic.
 
 The log is JSON Lines, one request per line. Field names are matched case-insensitively from the
 lists below, so most gateway logs import as they are; nothing is required beyond a request body and
@@ -33,12 +34,10 @@ hashes, counts and verdicts as the proxy's.
 
 from __future__ import annotations
 
-import contextlib
 import datetime as _dt
 import hashlib
 import json
 import os
-import time as _time
 from pathlib import Path
 
 REQUEST_KEYS = ("request", "request_body", "body", "req")
@@ -54,32 +53,6 @@ STATUS_KEYS = ("status", "status_code")
 # A response that is only a usage object (a stream's final usage) has one of these at its top.
 USAGE_FIELDS = frozenset(("prompt_tokens", "input_tokens", "completion_tokens", "output_tokens",
                           "cache_read_input_tokens", "prompt_tokens_details", "input_tokens_details"))
-
-
-class _Clock:
-    """Stands in for the `time` module inside the proxy and the ledger during a replay: time() is the
-    log's current time; everything else (perf_counter, sleep, strftime) is the real module's."""
-
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def time(self) -> float:
-        return self.now
-
-    def __getattr__(self, name):
-        return getattr(_time, name)
-
-
-@contextlib.contextmanager
-def _replay_clock(clock: _Clock):
-    from . import ledger as ledger_mod
-    from . import proxy as proxy_mod
-    saved = proxy_mod.time, ledger_mod.time
-    proxy_mod.time = ledger_mod.time = clock
-    try:
-        yield
-    finally:
-        proxy_mod.time, ledger_mod.time = saved
 
 
 def _get(entry: dict, keys: tuple):
@@ -269,30 +242,27 @@ def replay(entries: list[dict], ledger_path: str, *, engine: str | None = None, 
     requests that ended at or after count_since when it is given (all are replayed either way)."""
     from .proxy import PrefixwiseProxy, is_responses_body
 
-    clock = _Clock()
     stats = {"imported": 0, "failed": 0, "first": None, "last": None}
     events = sorted(ev for i, e in enumerate(entries) for ev in steps(e, i))
-    with _replay_clock(clock):
-        # Every setting explicit (empty, not None), so no PREFIXWISE_* variable of a live deployment
-        # (a remote collector, an engine, KV events, fixes) leaks into the replay.
-        proxy = PrefixwiseProxy(ledger_path=ledger_path, mock=False, upstream_url="http://gateway-log.invalid",
-                                hmac_key=hmac_key or b"", engine=engine or "", kv_events="", fixes=(), otel="",
-                                collector_url="", prices=prices, azure_deployments="")
-        ctxs: dict[int, dict] = {}
-        try:
-            _run(events, entries, proxy, clock, ctxs, stats, is_responses_body, count_since)
-        finally:
-            proxy.close()
-            proxy.ledger.close()  # its writer's lock goes now, not when the ledger is freed
+    # Every setting explicit (empty, not None), so no PREFIXWISE_* variable of a live deployment
+    # (a remote collector, an engine, KV events, fixes) leaks into the replay.
+    proxy = PrefixwiseProxy(ledger_path=ledger_path, mock=False, upstream_url="http://gateway-log.invalid",
+                            hmac_key=hmac_key or b"", engine=engine or "", kv_events="", fixes=(), otel="",
+                            collector_url="", prices=prices, azure_deployments="")
+    ctxs: dict[int, dict] = {}
+    try:
+        _run(events, entries, proxy, ctxs, stats, is_responses_body, count_since)
+    finally:
+        proxy.close()
+        proxy.ledger.close()  # its writer's lock goes now, not when the ledger is freed
     return stats
 
 
-def _run(events, entries, proxy, clock, ctxs, stats, is_responses_body, count_since=None) -> None:
+def _run(events, entries, proxy, ctxs, stats, is_responses_body, count_since=None) -> None:
     def counted(e: dict) -> int:
         return int(count_since is None or ended(e) >= count_since)
 
     for t, _order, i, step in events:
-        clock.now = t
         e = entries[i]
         outcome = apply_step(proxy, e, i, step, t, ctxs, is_responses_body)
         if outcome == "failed":
@@ -318,7 +288,7 @@ def steps(e: dict, key) -> list[tuple]:
 
 def apply_step(proxy, e: dict, key, step: int, t: float, ctxs: dict, is_responses_body) -> str | None:
     """Run one of an entry's steps (see steps()) through the proxy pipeline at time t, on the
-    entry's own clock (prepare(at=), span_end), so it is safe outside a clock swap. ctxs holds
+    entry's own clock (prepare(at=), span_end), never the wall clock. ctxs holds
     the requests in flight between steps. Returns "recorded" or "failed" for the last step (and
     "failed" for a body the proxy refuses), None otherwise. Shared by the import and
     POST /api/v1/observe (prefixwise.observe)."""

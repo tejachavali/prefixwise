@@ -5,17 +5,46 @@ clock set to each request's start and end), and a JSON Lines log of those reques
 `prefixwise import gateway`. Every request must come out with the same cause, detail, avoidable
 tokens and cost. Plus: overlapping requests stay overlapping, and the log formats gateways use."""
 
+import contextlib
 import json
 import random
+import time
 
 import pytest
 
-from prefixwise.gateway_import import _Clock, _replay_clock, parse_time, read_log, replay
+from prefixwise.gateway_import import parse_time, read_log, replay
 from prefixwise.ledger import Ledger
 from prefixwise.proxy import PrefixwiseProxy
 from test_invariants import MUTATIONS, _append_turn, _body
 
 T0 = 1_762_900_000.0  # 2025-11-11T22:26:40Z
+
+
+class _Clock:
+    """The live proxy reads the wall clock (proxy.handle has no event time), so to drive it at a log's
+    times, as the baseline the import is checked against, its and the ledger's `time` module stand in
+    for one whose time() is the test's. (The import itself needs no such swap: #277.)"""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def time(self) -> float:
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+@contextlib.contextmanager
+def _replay_clock(clock: _Clock):
+    from prefixwise import ledger as ledger_mod
+    from prefixwise import proxy as proxy_mod
+    saved = proxy_mod.time, ledger_mod.time
+    proxy_mod.time = ledger_mod.time = clock
+    try:
+        yield
+    finally:
+        proxy_mod.time, ledger_mod.time = saved
 
 
 def _usage(provider, prompt, cached):
@@ -249,3 +278,23 @@ def test_since_windows_by_when_a_request_ended_and_counts_only_the_window(tmp_pa
     assert out["imported"] == out["in_window"] == 2 and out["failed"] == 0
     assert out["first"] >= since  # a request that started before the window does not stretch it
     assert len(_rows(str(tmp_path / "prefixwise-gateway.db"))) == 2
+
+
+def test_the_import_never_reads_the_wall_clock(tmp_path, monkeypatch):
+    """#277: the replay runs on the log's own times, passed through the pipeline; no module's clock is
+    swapped. With time.time() refusing, the import still gives the same rows as before."""
+    traffic = _traffic(5)
+    log = tmp_path / "gateway.jsonl"
+    log.write_text("\n".join(json.dumps({"start_time": e["start"], "end_time": e["end"], "request": e["body"],
+                                         "response": e["response"], "request_headers": e["headers"]})
+                             for e in traffic) + "\n")
+    entries, _ = read_log(log)
+    replay(entries, str(tmp_path / "before.db"))
+
+    def no_wall_clock():
+        raise AssertionError("the import read the wall clock")
+    monkeypatch.setattr(time, "time", no_wall_clock)
+    stats = replay(entries, str(tmp_path / "after.db"))
+    monkeypatch.undo()
+    assert stats["imported"] == len(traffic)
+    assert _rows(str(tmp_path / "before.db")) == _rows(str(tmp_path / "after.db"))

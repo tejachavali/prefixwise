@@ -20,8 +20,8 @@ that the events arrive live, from many threads, and not quite in order:
 - one worker thread runs the steps, so the pipeline sees one event at a time, off the request
   thread. It runs in observed mode (prepare(observed=True)): nothing is added to the request, no
   fix applies, no engine token is taken, no live stream is waited for, as the import replays a log. It runs on the events'
-  own clock (prepare(at=), span_end), never by swapping the module clock as the import does, so
-  live traffic through the same proxy is unaffected.
+  own clock (prepare(at=), span_end), as the import does, never the wall clock or a swapped module
+  clock, so live traffic through the same proxy is unaffected.
 
 A 202 means queued, not recorded: the queue is in memory, so an event still waiting when the
 process stops is lost, and close() reports how many. A repeat (the same response id, start time
