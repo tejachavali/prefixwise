@@ -127,13 +127,19 @@ def via_litellm(traffic, path):
 # -- the comparison ---------------------------------------------------------------------------------
 
 def _differences(reference: list[dict], other: list[dict], allowed: dict) -> list[str]:
+    """What differs outside the allowed columns; and an allowed column that no longer differs anywhere
+    is reported too, so its entry is deleted once the difference is fixed."""
     if len(reference) != len(other):
         return [f"{len(other)} rows, not {len(reference)}"]
-    out = []
+    out, seen = [], set()
     for n, (a, b) in enumerate(zip(reference, other)):
         for k in a:
-            if k not in allowed and a[k] != b.get(k):
-                out.append(f"row {n} {k}: {a[k]!r} != {b.get(k)!r}")
+            if a[k] != b.get(k):
+                if k in allowed:
+                    seen.add(k)
+                else:
+                    out.append(f"row {n} {k}: {a[k]!r} != {b.get(k)!r}")
+    out += [f"{k} is allowed to differ but no longer does: delete its entry" for k in allowed if k not in seen]
     return out
 
 
@@ -208,3 +214,197 @@ def test_on_a_self_hosted_engine_every_way_in_gives_the_proxys_rows(way, seed, t
     ENGINE[way](traffic, str(tmp_path / f"{way}.db"), tmp_path)
     diffs = _differences(_rows(str(tmp_path / "proxy.db")), _rows(str(tmp_path / f"{way}.db")), ALLOWED.get(way, {}))
     assert not diffs, f"{way} (vllm), seed {seed}:\n" + "\n".join(diffs[:20])
+
+
+# -- streamed calls ---------------------------------------------------------------------------------
+
+def _streamed(traffic) -> list[dict]:
+    """The same traffic, each call streamed (OpenAI asked for its usage chunk, as clients that want
+    usage do)."""
+    out = []
+    for e in traffic:
+        body = {**e["body"], "stream": True}
+        if e["provider"] == "openai":
+            body["stream_options"] = {"include_usage": True}
+        out.append({**e, "body": body})
+    return out
+
+
+def _events(e) -> list[tuple]:
+    """The response as the provider streams it: (event name or None, data)."""
+    r, u = e["response"], e["response"]["usage"]
+    if e["provider"] == "anthropic":
+        start = {k: u[k] for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens") if k in u}
+        return [("message_start", {"type": "message_start", "message": {
+                    "id": r["id"], "type": "message", "role": "assistant", "model": r["model"], "content": [],
+                    "stop_reason": None, "usage": {**start, "output_tokens": 1}}}),
+                ("content_block_start", {"type": "content_block_start", "index": 0,
+                                         "content_block": {"type": "text", "text": ""}}),
+                ("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                         "delta": {"type": "text_delta", "text": "ok"}}),
+                ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                                   "usage": {"output_tokens": u["output_tokens"]}}),
+                ("message_stop", {"type": "message_stop"})]
+    chunk = {"id": r["id"], "object": "chat.completion.chunk", "model": r["model"]}
+    return [(None, {**chunk, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}}]}),
+            (None, {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+            (None, {**chunk, "choices": [], "usage": u}),
+            (None, "[DONE]")]
+
+
+def _sse_lines(e) -> list[bytes]:
+    out = []
+    for name, data in _events(e):
+        out.append((f"event: {name}\n" if name else "").encode()
+                   + b"data: " + (data if isinstance(data, str) else json.dumps(data)).encode() + b"\n\n")
+    return out
+
+
+def _wait_for_rows(proxy, n: int, timeout: float = 10.0) -> None:
+    import time
+    deadline = time.monotonic() + timeout
+    while proxy.ledger.summary()["requests"] + (proxy.ledger.summary()["failed_requests"] or 0) < n:
+        assert time.monotonic() < deadline, f"row {n} was never recorded"
+        time.sleep(0.01)
+
+
+def via_proxy_streamed(traffic, path, engine=""):
+    """Over HTTP, as a client streams through the proxy: an upstream that streams each response,
+    moving the clock to the call's end before its last event."""
+    import threading
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from prefixwise.proxy import PrefixwiseHTTPServer, make_handler
+
+    clock, pending = _Clock(), []
+
+    class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            e = pending.pop(0)
+            lines = _sse_lines(e)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for i, line in enumerate(lines):
+                if i == len(lines) - 1:
+                    clock.now = e["end"]
+                self.wfile.write(line)
+                self.wfile.flush()
+
+    up = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    with _replay_clock(clock):
+        p = PrefixwiseProxy(ledger_path=path, mock=False, upstream_url=f"http://127.0.0.1:{up.server_address[1]}",
+                            engine=engine, kv_events="", fixes=(), otel="", collector_url="")
+        srv = PrefixwiseHTTPServer(("127.0.0.1", 0), make_handler(p))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            for n, e in enumerate(traffic, 1):
+                clock.now = e["start"]
+                pending.append(e)
+                route = "/v1/messages" if e["provider"] == "anthropic" else "/v1/chat/completions"
+                req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}{route}", method="POST",
+                                             data=json.dumps(e["body"]).encode(),
+                                             headers={"Content-Type": "application/json", **_headers(e)})
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    r.read()
+                _wait_for_rows(p, n)  # a stream is recorded after it ends: its row, before the next call
+        finally:
+            srv.shutdown()
+            up.shutdown()
+            p.close()
+
+
+def via_sdk_streamed(traffic, path):
+    """prefixwise.wrap on a stream: the call's assembled response, recorded at its end."""
+    clock = _Clock()
+    with _replay_clock(clock):
+        rec = Recorder(path, agent_id=AGENT)
+        for e in traffic:
+            clock.now = e["end"]
+            rec.record(e["provider"], e["body"], e["response"], session_id=_session(e), stream=True,
+                       ended_at=e["end"], latency_ms=(e["end"] - e["start"]) * 1000)
+        rec.close()
+
+
+STREAMED = {"import": lambda t, p, tmp: via_import(t, p, tmp), "sdk": lambda t, p, tmp: via_sdk_streamed(t, p),
+            "litellm": lambda t, p, tmp: via_litellm(t, p)}
+
+
+@pytest.mark.parametrize("way", STREAMED)
+@pytest.mark.parametrize("seed", range(6))
+def test_streamed_calls_give_the_proxys_rows(way, seed, tmp_path):
+    traffic = _streamed(_traffic(seed, n_turns=10))
+    via_proxy_streamed(traffic, str(tmp_path / "proxy.db"))
+    STREAMED[way](traffic, str(tmp_path / f"{way}.db"), tmp_path)
+    diffs = _differences(_rows(str(tmp_path / "proxy.db")), _rows(str(tmp_path / f"{way}.db")),
+                         STREAMED_ALLOWED.get(way, {}))
+    assert not diffs, f"{way} (streamed), seed {seed}:\n" + "\n".join(diffs[:20])
+
+
+STREAMED_ALLOWED: dict[str, dict[str, str]] = {
+    # The replay leaves the stream fields out of what it prepares, and so marked every imported row as not
+    # streamed; verdicts and counts are the proxy's. Fixed on its own (branch import-keeps-stream-flag):
+    # delete this entry once that is merged.
+    "import": {"stream": "the import did not record whether a logged call was streamed"},
+}
+
+
+def via_asgi_streamed(traffic, path):
+    """The middleware with the engine streaming each response."""
+    import asyncio
+
+    from prefixwise.asgi import PrefixwiseMiddleware
+
+    clock, pending = _Clock(), []
+
+    async def engine(scope, receive, send):
+        while (await receive()).get("more_body"):
+            pass
+        if scope["method"] == "GET":
+            data = b'{"version": "0.33.0"}'
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": data})
+            return
+        e = pending.pop(0)
+        lines = _sse_lines(e)
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/event-stream")]})
+        for i, line in enumerate(lines):
+            if i == len(lines) - 1:
+                clock.now = e["end"]
+            await send({"type": "http.response.body", "body": line, "more_body": i < len(lines) - 1})
+
+    with _replay_clock(clock):
+        mw = PrefixwiseMiddleware(engine, ledger=path, engine="vllm", kv_events="", argv=[], env={})
+        for e in traffic:
+            clock.now = e["start"]
+            pending.append(e)
+            raw = json.dumps(e["body"]).encode()
+            route = "/v1/messages" if e["provider"] == "anthropic" else "/v1/chat/completions"
+            scope = {"type": "http", "method": "POST", "path": route, "app": engine,
+                     "headers": [(k.encode(), v.encode()) for k, v in _headers(e).items()]
+                     + [(b"content-type", b"application/json"), (b"content-length", str(len(raw)).encode())]}
+            sent = [{"type": "http.request", "body": raw, "more_body": False}]
+
+            async def receive():
+                return sent.pop(0) if sent else {"type": "http.disconnect"}
+
+            async def send(message):
+                pass
+            asyncio.run(mw(scope, receive, send))
+        mw.proxy.close()
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_streamed_on_a_self_hosted_engine_the_middleware_gives_the_proxys_rows(seed, tmp_path):
+    traffic = _streamed(_traffic(seed, n_turns=10))
+    via_proxy_streamed(traffic, str(tmp_path / "proxy.db"), engine="vllm")
+    via_asgi_streamed(traffic, str(tmp_path / "asgi.db"))
+    diffs = _differences(_rows(str(tmp_path / "proxy.db")), _rows(str(tmp_path / "asgi.db")), {})
+    assert not diffs, f"asgi (vllm, streamed), seed {seed}:\n" + "\n".join(diffs[:20])
