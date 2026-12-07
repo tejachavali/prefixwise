@@ -15,6 +15,7 @@ so the list can only shrink and nothing differs silently.
 import datetime as _dt
 import json
 import random
+import re
 
 import pytest
 
@@ -126,21 +127,33 @@ def via_litellm(traffic, path):
 
 # -- the comparison ---------------------------------------------------------------------------------
 
-def _differences(reference: list[dict], other: list[dict], allowed: dict) -> list[str]:
-    """What differs outside the allowed columns; and an allowed column that no longer differs anywhere
-    is reported too, so its entry is deleted once the difference is fixed."""
+def _compare(reference: list[dict], other: list[dict], allowed: dict) -> tuple[list[str], set]:
+    """(what differs beyond what is allowed, the allowed columns that did differ). An entry of `allowed`
+    is a reason, or (reason, test): then only a difference the test accepts, test(a, b), is allowed."""
     if len(reference) != len(other):
-        return [f"{len(other)} rows, not {len(reference)}"]
+        return [f"{len(other)} rows, not {len(reference)}"], set()
     out, seen = [], set()
     for n, (a, b) in enumerate(zip(reference, other)):
         for k in a:
             if a[k] != b.get(k):
-                if k in allowed:
+                rule = allowed.get(k)
+                if rule is not None and (isinstance(rule, str) or rule[1](a[k], b.get(k))):
                     seen.add(k)
                 else:
                     out.append(f"row {n} {k}: {a[k]!r} != {b.get(k)!r}")
-    out += [f"{k} is allowed to differ but no longer does: delete its entry" for k in allowed if k not in seen]
-    return out
+    return out, seen
+
+
+def _stale(allowed: dict, seen: set) -> list[str]:
+    """An allowed difference that no longer happens: its entry is to be deleted."""
+    return [f"{k} is allowed to differ but no longer does: delete its entry" for k in allowed if k not in seen]
+
+
+def _differences(reference: list[dict], other: list[dict], allowed: dict) -> list[str]:
+    """What differs outside the allowed columns; and an allowed column that no longer differs anywhere
+    is reported too, so its entry is deleted once the difference is fixed."""
+    out, seen = _compare(reference, other, allowed)
+    return out + _stale(allowed, seen)
 
 
 HOSTED = {"import": lambda t, p, tmp: via_import(t, p, tmp), "sdk": lambda t, p, tmp: via_sdk(t, p),
@@ -408,3 +421,354 @@ def test_streamed_on_a_self_hosted_engine_the_middleware_gives_the_proxys_rows(s
     via_asgi_streamed(traffic, str(tmp_path / "asgi.db"))
     diffs = _differences(_rows(str(tmp_path / "proxy.db")), _rows(str(tmp_path / "asgi.db")), {})
     assert not diffs, f"asgi (vllm, streamed), seed {seed}:\n" + "\n".join(diffs[:20])
+
+
+# -- Amazon Bedrock (Converse) ----------------------------------------------------------------------
+# Claude on Bedrock comes in through LiteLLM or through prefixwise.wrap on a boto3 client; both judge it by
+# Anthropic's rules. Real LiteLLM makes each call (OpenAI-format messages with cache_control, translated by
+# LiteLLM to Converse) against a stand-in for Bedrock, which keeps the Converse body LiteLLM put on the
+# wire; wrap is then given exactly that body. Only the times the callback is handed are the traffic's own
+# (LiteLLM stamps the wall clock). wrap times a call with perf_counter and has no send time of its own, so
+# these calls take no time (start = end), and every clock the two read is the stand-in's.
+
+BEDROCK_MODEL = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+_FUNCTIONS = [{"type": "function", "function": {"name": n, "description": f"{n} tool. " * 40,
+                                                "parameters": {"type": "object", "properties": {"arg": {"type": "string"}}}}}
+              for n in ("bash", "read_file", "search", "edit")]
+
+
+def _bedrock_traffic(seed, n_turns=10):
+    """OpenAI-format calls, as a LiteLLM user writes them: a system prompt marked for caching (its date
+    changes now and then), a tool list reordered or extended, a history edit, random reads and gaps."""
+    rng = random.Random(seed)
+    state = {s: {"day": 1, "tools": _FUNCTIONS[:3], "messages": []} for s in ("conv-a", "conv-b")}
+    prompt = {s: 12_000 for s in state}
+    traffic, t = [], 1_762_900_000.0
+    for i in range(n_turns):
+        s = rng.choice(list(state))
+        st = state[s]
+        change = rng.choice(["none", "none", "date", "reorder", "add_tool", "history"])
+        if change == "date":
+            st["day"] += 1
+        elif change == "reorder":
+            st["tools"] = st["tools"][1:] + st["tools"][:1]
+        elif change == "add_tool" and len(st["tools"]) < len(_FUNCTIONS):
+            st["tools"] = _FUNCTIONS[:len(st["tools"]) + 1]
+        elif change == "history" and st["messages"]:
+            st["messages"][0] = {"role": "user", "content": f"Rewritten question {i}. " * 30}
+        if st["messages"]:
+            st["messages"].append({"role": "assistant", "content": f"Answer {i}. " * 30})
+        st["messages"].append({"role": "user", "content": f"Question {i}. " * 30})
+        system = {"role": "system", "content": [{"type": "text", "cache_control": {"type": "ephemeral"},
+                                                 "text": f"Today is 2026-12-{st['day']:02d}. " + "You are careful. " * 300}]}
+        prompt[s] += 400
+        read = rng.choice([0, prompt[s] // 2, prompt[s] - 400])
+        write = rng.choice([0, prompt[s] - read - 50])
+        usage = {"inputTokens": prompt[s] - read - write, "outputTokens": 10, "cacheReadInputTokens": read,
+                 "cacheWriteInputTokens": write, "totalTokens": prompt[s] + 10}
+        t += rng.choice([2, 8, 30, 400])
+        traffic.append({"start": t, "end": t, "session": s, "messages": [system, *[dict(m) for m in st["messages"]]],
+                        "tools": list(st["tools"]), "usage": usage, "id": f"req-{i}"})
+    return traffic
+
+
+class _FrozenClock(_Clock):
+    """time() and perf_counter() both the stand-in's: a call takes no time."""
+
+    def perf_counter(self) -> float:
+        return self.now
+
+
+def _all_clocks(clock):
+    import contextlib
+
+    from prefixwise import bedrock as bedrock_mod
+    from prefixwise import ledger as ledger_mod
+    from prefixwise import proxy as proxy_mod
+    from prefixwise import sdk as sdk_mod
+
+    @contextlib.contextmanager
+    def swapped():
+        mods = (proxy_mod, ledger_mod, sdk_mod, bedrock_mod)
+        saved = [m.time for m in mods]
+        for m in mods:
+            m.time = clock
+        try:
+            yield
+        finally:
+            for m, s in zip(mods, saved):
+                m.time = s
+    return swapped()
+
+
+_TIMED = []
+
+
+def _timed_callback(litellm, base):
+    """One callback for every real LiteLLM call here: LiteLLM keeps the first callback of a class it is
+    given and ignores later ones, so it is registered once and its recorder swapped per test. It hands
+    each call on with the traffic's own time (`at`), since LiteLLM stamps the wall clock."""
+    if not _TIMED:
+        class Timed(base):
+            at = None
+
+            def log_success_event(self, kwargs, response_obj, start_time, end_time):
+                if self.at is not None:
+                    start_time = end_time = _dt.datetime.fromtimestamp(self.at, _dt.timezone.utc)
+                super().log_success_event(kwargs, response_obj, start_time, end_time)
+        _TIMED.append(Timed(recorder=Recorder(":memory:")))
+        litellm.callbacks = [*(litellm.callbacks or []), _TIMED[0]]
+    return _TIMED[0]
+
+
+def via_litellm_bedrock(traffic, path):
+    """Real LiteLLM, against a stand-in for Bedrock's Converse API. Sets each call's "converse": the body
+    LiteLLM sent."""
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    litellm = pytest.importorskip("litellm")
+    from prefixwise.litellm_callback import PrefixwiseCallback
+
+    pending = []
+
+    class Bedrock(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            e = pending.pop(0)
+            e["converse"] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            data = json.dumps({"output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}},
+                               "stopReason": "end_turn", "usage": e["usage"], "metrics": {"latencyMs": 1}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("x-amzn-RequestId", e["id"])
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Bedrock)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    clock = _FrozenClock()
+    cb = _timed_callback(litellm, PrefixwiseCallback)
+    cb.recorder = Recorder(path, agent_id="litellm")
+    try:
+        with _all_clocks(clock):
+            for n, e in enumerate(traffic, 1):
+                clock.now = cb.at = e["start"]
+                pending.append(e)
+                litellm.completion(model=f"bedrock/{BEDROCK_MODEL}", messages=e["messages"], tools=e["tools"],
+                                   api_base=f"http://127.0.0.1:{srv.server_address[1]}", aws_region_name="us-east-1",
+                                   aws_access_key_id="AKIDEXAMPLE", aws_secret_access_key="example",
+                                   metadata={"session_id": e["session"], "agent_id": AGENT})
+                deadline = time.monotonic() + 10
+                while cb.recorder.ledger.summary()["requests"] < n:  # LiteLLM logs off the calling thread
+                    assert time.monotonic() < deadline, f"LiteLLM call {n} was never recorded"
+                    time.sleep(0.01)
+            cb.recorder.close()
+    finally:
+        cb.recorder, cb.at = Recorder(":memory:"), None  # nothing later lands in this test's ledger
+        srv.shutdown()
+
+
+def via_wrap_bedrock(traffic, path):
+    """prefixwise.wrap on a boto3 client, sent the Converse body LiteLLM sent; botocore's Stubber answers
+    (checked against the service's published model)."""
+    boto3 = pytest.importorskip("boto3")
+    from botocore.stub import Stubber
+
+    import prefixwise
+
+    clock = _FrozenClock()
+    client = boto3.client("bedrock-runtime", region_name="us-east-1", aws_access_key_id="AKIDEXAMPLE",
+                          aws_secret_access_key="example")
+    with _all_clocks(clock), Stubber(client) as stub:
+        rec = Recorder(path, agent_id=AGENT)
+        prefixwise.wrap(client, recorder=rec)
+        for e in traffic:
+            stub.add_response("converse", {
+                "output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}}, "stopReason": "end_turn",
+                "usage": e["usage"], "metrics": {"latencyMs": 1}, "ResponseMetadata": {"RequestId": e["id"]}})
+            clock.now = e["start"]
+            with prefixwise.session(e["session"]):
+                client.converse(modelId=BEDROCK_MODEL, **e["converse"])
+        rec.close()
+
+
+BEDROCK_ALLOWED: dict = {
+    # On LiteLLM's completion route the callback judged a body rebuilt from the caller's messages, whose
+    # blocks differ a little in size from the Converse body sent: one size estimate in the evidence differs
+    # ("about 11,717 tokens" against "about 11,713"), never a verdict or a count. Fixed in its own PR: delete
+    # this entry once that is merged (the test then says so).
+    "evidence": ("LiteLLM's completion route judged the caller's messages, not the body sent",
+                 lambda a, b: re.sub(r"[0-9,]+", "N", a or "") == re.sub(r"[0-9,]+", "N", b or "")),
+}
+
+
+def test_on_bedrock_wrap_gives_litellms_rows(tmp_path):
+    """Several traffics in one test, so an allowed difference is checked across all of them."""
+    seen, problems = set(), []
+    for seed in range(6):
+        traffic = _bedrock_traffic(seed)
+        via_litellm_bedrock(traffic, str(tmp_path / f"litellm{seed}.db"))
+        via_wrap_bedrock(traffic, str(tmp_path / f"wrap{seed}.db"))
+        litellm_rows, wrap = _rows(str(tmp_path / f"litellm{seed}.db")), _rows(str(tmp_path / f"wrap{seed}.db"))
+        assert len(litellm_rows) == len(traffic)
+        diffs, found = _compare(litellm_rows, wrap, BEDROCK_ALLOWED)
+        seen |= found
+        problems += [f"seed {seed}: {d}" for d in diffs]
+    problems += _stale(BEDROCK_ALLOWED, seen)
+    assert not problems, "wrap (bedrock):\n" + "\n".join(problems[:20])
+
+
+# -- Gemini (generateContent) -----------------------------------------------------------------------
+# Through the proxy (its upstream a real Google host name, whose requests a stand-in answers, as in
+# tests/test_gemini_proxy.py) and through prefixwise.wrap's recorder. `import gateway` reads Anthropic's and
+# OpenAI's shapes only, so it is not a way in for Gemini. The LiteLLM callback reads Gemini's usage from
+# LiteLLM's own raw response, which cannot be made here without copying LiteLLM's internals; its Gemini
+# path is covered by tests/test_litellm_callback.py against real LiteLLM.
+
+GEMINI_MODEL = "gemini-4-neon"
+_DECLS = [{"name": n, "description": f"{n} tool. " * 40,
+           "parameters": {"type": "OBJECT", "properties": {"arg": {"type": "STRING"}}}} for n in ("bash", "read", "search")]
+
+
+def _gemini_traffic(seed, n_turns=10):
+    rng = random.Random(seed)
+    state = {s: {"day": 1, "decls": _DECLS[:2], "contents": []} for s in ("conv-a", "conv-b")}
+    prompt = {s: 12_000 for s in state}
+    traffic, t = [], 1_762_900_000.0
+    for i in range(n_turns):
+        s = rng.choice(list(state))
+        st = state[s]
+        change = rng.choice(["none", "none", "date", "reorder", "add_tool", "history"])
+        if change == "date":
+            st["day"] += 1
+        elif change == "reorder":
+            st["decls"] = st["decls"][1:] + st["decls"][:1]
+        elif change == "add_tool" and len(st["decls"]) < len(_DECLS):
+            st["decls"] = _DECLS[:len(st["decls"]) + 1]
+        elif change == "history" and st["contents"]:
+            st["contents"][0] = {"role": "user", "parts": [{"text": f"Rewritten question {i}. " * 30}]}
+        if st["contents"]:
+            st["contents"].append({"role": "model", "parts": [{"text": f"Answer {i}. " * 30}]})
+        st["contents"].append({"role": "user", "parts": [{"text": f"Question {i}. " * 30}]})
+        body = {"systemInstruction": {"parts": [{"text": f"Today is 2026-12-{st['day']:02d}. " + "You are careful. " * 300}]},
+                "tools": [{"functionDeclarations": list(st["decls"])}],
+                "contents": [dict(c) for c in st["contents"]], "generationConfig": {"temperature": 0.2}}
+        prompt[s] += 400
+        cached = rng.choice([0, prompt[s] // 2, prompt[s] - 400])
+        meta = {"promptTokenCount": prompt[s], "candidatesTokenCount": 10, "totalTokenCount": prompt[s] + 10,
+                "promptTokensDetails": [{"modality": "TEXT", "tokenCount": prompt[s]}]}
+        if cached:
+            meta["cachedContentTokenCount"] = cached
+            meta["cacheTokensDetails"] = [{"modality": "TEXT", "tokenCount": cached}]
+        response = {"candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP",
+                                    "index": 0}], "usageMetadata": meta, "modelVersion": GEMINI_MODEL,
+                    "responseId": f"resp-{i}"}
+        t += rng.choice([2, 8, 30, 400])
+        traffic.append({"start": t, "end": t + 1.5, "session": s, "body": body, "response": response})
+    return traffic
+
+
+def via_proxy_gemini(traffic, path):
+    import threading
+    import urllib.parse
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from prefixwise import nofollow
+    from prefixwise.engines import gemini_host
+    from prefixwise.proxy import PrefixwiseHTTPServer, make_handler
+
+    clock, pending = _Clock(), []
+
+    class Google(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            e = pending.pop(0)
+            clock.now = e["end"]
+            data = json.dumps(e["response"]).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    google = ThreadingHTTPServer(("127.0.0.1", 0), Google)
+    threading.Thread(target=google.serve_forever, daemon=True).start()
+    real = nofollow.urlopen
+
+    def routed(req, *a, **kw):  # the proxy calls Google's real host name; the stand-in answers
+        if isinstance(req, urllib.request.Request) and gemini_host(req.full_url):
+            parts = urllib.parse.urlsplit(req.full_url)
+            req.full_url = f"http://127.0.0.1:{google.server_address[1]}{parts.path}" + (f"?{parts.query}" if parts.query else "")
+        return real(req, *a, **kw)
+    nofollow.urlopen = routed
+    try:
+        with _replay_clock(clock):
+            p = PrefixwiseProxy(ledger_path=path, mock=False, upstream_url="https://generativelanguage.googleapis.com",
+                                engine="", kv_events="", fixes=(), otel="", collector_url="")
+            srv = PrefixwiseHTTPServer(("127.0.0.1", 0), make_handler(p))
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                for n, e in enumerate(traffic, 1):
+                    clock.now = e["start"]
+                    pending.append(e)
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{srv.server_address[1]}/v1beta/models/{GEMINI_MODEL}:generateContent",
+                        method="POST", data=json.dumps(e["body"]).encode(),
+                        headers={"Content-Type": "application/json", "x-goog-api-key": "dummy-gemini-key",
+                                 "x-prefixwise-session-id": e["session"], "x-prefixwise-agent-id": AGENT})
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        r.read()
+                    _wait_for_rows(p, n)
+            finally:
+                srv.shutdown()
+                p.close()
+    finally:
+        nofollow.urlopen = real
+        google.shutdown()
+
+
+def via_sdk_gemini(traffic, path):
+    clock = _Clock()
+    with _replay_clock(clock):
+        rec = Recorder(path, agent_id=AGENT)
+        for e in traffic:
+            clock.now = e["end"]
+            rec.record("gemini", {**e["body"], "model": GEMINI_MODEL}, e["response"], api="generate_content",
+                       session_id=e["session"], ended_at=e["end"], latency_ms=(e["end"] - e["start"]) * 1000)
+        rec.close()
+
+
+GEMINI_ALLOWED: dict = {
+    # prefixwise.wrap prepares a call once it has ended, so the age of another session's shared prefix
+    # ("N s earlier another session ...", volatile_prefix_at_start) is measured from the call's end, not its
+    # send: off by the call's duration, in that sentence only. Fixing it needs prepare(at=), which #178
+    # adds: the recorder then passes the send time. Any way in judged through the recorder (LiteLLM too)
+    # has it; this traffic, two sessions sharing a system prompt, is the one here that shows it.
+    "evidence": ("wrap measures a shared prefix's age from the call's end, not its send",
+                 lambda a, b: re.sub(r"\d+ s earlier", "N s earlier", a or "") == re.sub(r"\d+ s earlier", "N s earlier", b or "")),
+}
+
+
+def test_on_gemini_wrap_gives_the_proxys_rows(tmp_path):
+    """Several traffics in one test, so an allowed difference is checked across all of them."""
+    seen, problems = set(), []
+    for seed in range(8):
+        traffic = _gemini_traffic(seed)
+        via_proxy_gemini(traffic, str(tmp_path / f"proxy{seed}.db"))
+        via_sdk_gemini(traffic, str(tmp_path / f"sdk{seed}.db"))
+        proxy_rows, sdk = _rows(str(tmp_path / f"proxy{seed}.db")), _rows(str(tmp_path / f"sdk{seed}.db"))
+        assert len(proxy_rows) == len(traffic)
+        diffs, found = _compare(proxy_rows, sdk, GEMINI_ALLOWED)
+        seen |= found
+        problems += [f"seed {seed}: {d}" for d in diffs]
+    problems += _stale(GEMINI_ALLOWED, seen)
+    assert not problems, "sdk (gemini):\n" + "\n".join(problems[:20])
