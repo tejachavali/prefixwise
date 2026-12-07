@@ -166,6 +166,22 @@ On vLLM and SGLang, with `pip install "prefixwise[engines]"` and the engine publ
 
 Prometheus metrics with an alert rule and a Grafana dashboard ([docs](docs/prometheus.md)), OpenTelemetry spans ([docs](docs/opentelemetry.md)), an HTTP API ([docs](docs/API.md)), a collector for several proxies, and sinks to JSONL or ClickHouse ([architecture](docs/ARCHITECTURE.md)). Measured overhead is 3 ms per request at 2k tokens.
 
+## FAQ
+
+**Does it store my prompts?** No. The ledger holds hashes, counts, ids and verdicts, never prompt text, and nothing leaves your machine unless you point it somewhere (a collector, a sink, an OpenTelemetry endpoint). Set `PREFIXWISE_HMAC_KEY` so the hashes of short blocks cannot be guessed. The one exception, an Anthropic message thread held in memory for at most an hour, is in [SECURITY.md](SECURITY.md).
+
+**Does it change my requests?** Not the prompt, unless you ask: `--fix` and `--optimize` rewrite it, and each row records which fix applied. Without them the proxy forwards your request with Prefixwise's own fields removed, and adds only what lets it check its verdict or join an engine's events: the provider's own miss diagnostics (Anthropic's `diagnostics`; on OpenAI's Responses API, `prompt_cache_options.comparison_response_id`), and on vLLM and SGLang a session id (on vLLM also its KV report mode). If a server refuses an added field, the request is sent again without it, and the field is not added again. `prefixwise.wrap`, the LiteLLM callback and `import` only read.
+
+**Does it slow my requests down?** Through the proxy, 2 to 4 ms per request at 2k tokens and 12 to 23 ms at 120k ([record](benchmarks/runs/2026-11-14-vm.md)). `prefixwise.wrap` and the LiteLLM callback record after the response has arrived, so the call to the provider is not delayed; `import` works on logs after the fact.
+
+**Do I need to run a proxy?** No. See [Ways in](#ways-in): `prefixwise.wrap` in your own code, a LiteLLM callback, middleware inside vLLM, or `prefixwise import` on Claude Code, Codex or gateway logs. The proxy is the way in that can also apply fixes.
+
+**What happens if Prefixwise fails?** A failure to classify or record never costs you the response: the proxy forwards it unrecorded and writes a failure row, and `wrap` and the LiteLLM callback never raise into your code. The proxy is still a hop on the path, so if its process is down, requests sent through it fail as they would through any proxy.
+
+**Does it cost anything to try?** `prefixwise demo` and `prefixwise check` run against a built-in mock, with no key and no network; `import` reads logs already on disk. On your own traffic it watches the calls your agent makes and sends none of its own to the provider, apart from resending a request a server refused because of a field Prefixwise added (see above).
+
+**How is this different from my provider's cache numbers?** Providers report how many tokens were read from the cache, not why the rest were not. Prefixwise names a cause per request (a reordered tool list, a date in the system prompt, an expired cache, ...), points to the block where the prompt first changed, prices the miss, and says how to fix it. Where Anthropic reports its own miss reason, Prefixwise agreed on 32 of 32 ([Results](#results)).
+
 ## Limits
 
 - **One traffic shape per proof.** `canonical_tools` was proven on Claude Haiku 5.5 and Qwen3-4B, `auto_breakpoints` on Haiku 5.5 only; both on scripted multi-turn sessions seconds apart, not an agent's own traffic.
