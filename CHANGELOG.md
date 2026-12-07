@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+**Before you upgrade** (from 0.15.0):
+- **Verdicts that change:** a Chat Completions call that uses the older `functions` list now has a tool block per function. In a session that spans the upgrade, the first such call after it is compared with a turn recorded without them, so it will probably read as one `tool_catalog_change`; later turns compare as before. `function_call` is compared as a prompt parameter.
+
 **New:**
 
 - **The fix advice says where `--fix` works (#184).** `prefixwise report` and `prefixwise fixes` told everyone to run `prefixwise serve --fix ...`, including people recording through `prefixwise.wrap` or the LiteLLM callback, where Prefixwise only records and cannot rewrite a request. Under any advice that names a `--fix`, one line now says it works where Prefixwise forwards the requests (`serve`, `run`, `PREFIXWISE_FIX` in the vLLM middleware) and that elsewhere the change is made in your own code. The report `prefixwise run` prints after a run leaves it out: that run was already behind the proxy.
+- **The older Chat Completions `functions` list is read (#184).** It is rendered into the prompt as `tools` is, but Prefixwise did not read it, so a changed function catalog compared as unchanged and the miss was put down to something else (a swapped function was `none` on the mock). Each function is now a tool block: a changed list is `tool_catalog_change`, a reordered one `tool_reserialize`. `function_call` (the older `tool_choice`) is compared as a prompt parameter, and `--fix canonical_tools` orders `functions` as it orders `tools`. Bedrock's `toolConfig` and Gemini's `functionCall`, also in that audit item, are read since the Bedrock and Gemini support.
 
 ## 0.15.0: 2026-12-09
 

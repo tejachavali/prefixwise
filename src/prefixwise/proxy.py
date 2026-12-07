@@ -160,6 +160,12 @@ def _extract_blocks_raw(body: dict, provider: str) -> list[tuple[str, object]]:
     else:
         for tool in tools:
             blocks.append(("tools", tool))
+        # The older Chat Completions `functions` list is rendered into the prompt as tools are (#184):
+        # unread, a changed function catalog compared as unchanged, and the miss was put down to
+        # something else. One block per function, as for tools.
+        functions = body.get("functions")
+        for fn in functions if isinstance(functions, list) else []:
+            blocks.append(("tools", fn))
         if body.get("system") is not None:
             blocks.append(("system", body["system"]))
         # The leading system and developer messages are the system prompt (OpenAI: tools, then
