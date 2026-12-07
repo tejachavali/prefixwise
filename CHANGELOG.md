@@ -2,10 +2,15 @@
 
 ## Unreleased
 
+**Before you upgrade** (from 0.17.0):
+
+- **Verdicts that change:** a Chat Completions call that uses the older `functions` list now has a tool block per function. In a session that spans the upgrade, the first such call after it is compared with a turn recorded without them, so it will probably read as one `tool_catalog_change`; later turns compare as before. `function_call` is compared as a prompt parameter.
+
 **New:**
 
 - **Prices:** gpt-6.3-astra, at gpt-6.2-astra's rates. Gemini 4's cache writes on the Gemini API cost 1.25x input from January 12, 2027: noted on its rows, not priced (Gemini's usage reports no written tokens; #337).
 - **The GUIDE on LangChain and LangSmith Gateway.** The `prompt_cache_key` advice names `langchain-openai` 1.8.10's `OpenAIPromptCachingMiddleware` (langchain-ai/langchain#42415); the longer-TTL advice for `ttl_expired` says LangSmith Gateway keeps Anthropic's five-minute default in Chat Completions and Responses format.
+- **The older Chat Completions `functions` list is read (#184).** It is rendered into the prompt as `tools` is, but Prefixwise did not read it, so a changed function catalog compared as unchanged and the miss was put down to something else (a swapped function was `none` on the mock). Each function is now a tool block: a changed list is `tool_catalog_change`, a reordered one `tool_reserialize`. `function_call` (the older `tool_choice`) is compared as a prompt parameter, and `--fix canonical_tools` orders `functions` as it orders `tools`. Bedrock's `toolConfig` and Gemini's `functionCall`, also in that audit item, are read since the Bedrock and Gemini support.
 
 **Changed:**
 

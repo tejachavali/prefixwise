@@ -250,11 +250,15 @@ def apply_fixes(body: dict, fixes: tuple[str, ...] | list[str]) -> tuple[dict, l
     """Return (body to forward, fixes that changed it). Never mutates body."""
     applied: list[str] = []
     out = body
-    if "canonical_tools" in fixes and isinstance(body.get("tools"), list) and body["tools"]:
-        tools = canonical_tools(body["tools"])
-        if tools != body["tools"] or json.dumps(tools) != json.dumps(body["tools"]):
-            out = {**out, "tools": tools}
-            applied.append("canonical_tools")
+    if "canonical_tools" in fixes:
+        # `tools`, and the older Chat Completions `functions` list, which is rendered the same way (#184)
+        for field in ("tools", "functions"):
+            if isinstance(body.get(field), list) and body[field]:
+                tools = canonical_tools(body[field])
+                if tools != body[field] or json.dumps(tools) != json.dumps(body[field]):
+                    out = {**out, field: tools}
+                    if "canonical_tools" not in applied:
+                        applied.append("canonical_tools")
     return out, applied
 
 
