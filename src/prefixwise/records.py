@@ -137,6 +137,8 @@ _FIRST_AT = re.compile(r"(?:-1|1000|\d{1,3})(?:,(?:-1|1000|\d{1,3})){2}")
 # Prompt-affecting request parameters the classifier compares (RequestSnapshot.params). A change
 # in one of these re-renders the prompt without changing any block.
 PARAM_KEYS = ("tool_choice", "thinking", "reasoning", "output_format",
+              # the older Chat Completions name for tool_choice, beside the `functions` list (#184)
+              "function_call",
               # Anthropic's current home of the effort level and the structured-output format
               # (output_format is the older field), and its context-editing settings
               "output_config", "context_management",
