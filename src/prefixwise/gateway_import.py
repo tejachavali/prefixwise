@@ -423,6 +423,9 @@ class Replay:
                 stats["failed"] += self._counted(e)
                 self._failed_at_start(n)
                 return
+            # The stream fields are left out of what is prepared (a replay never streams), but the row
+            # still says whether the logged call was streamed, as the proxy's does (#275).
+            ctx["stream"] = bool(e["body"].get("stream"))
             ctx["span_start"] = t
             if e.get("edge"):  # the sender named itself (the copy intake): its rows are its own
                 ctx["edge"] = e["edge"]

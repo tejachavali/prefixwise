@@ -271,3 +271,17 @@ def test_a_logged_requests_owner_comes_from_its_headers_or_its_own_fields(tmp_pa
         got = [tuple(r) for r in c.execute("SELECT team, org, project FROM entries ORDER BY recorded_at")]
     assert got == [("ml-platform", "acme", None), ("payments", None, "checkout"), ("search", None, None),
                    (None, None, None)]  # "Acme Inc." is not a plain label: dropped
+
+
+def test_a_streamed_call_is_recorded_as_streamed(tmp_path):
+    """The proxy marks a streamed call's row; the import of the same call did not (#275)."""
+    traffic = _traffic(2, n_turns=4)
+    log = tmp_path / "gateway.jsonl"
+    log.write_text("".join(json.dumps({"start_time": e["start"], "end_time": e["end"],
+                                       "request": {**e["body"], "stream": bool(i % 2)},
+                                       "response": e["response"], "request_headers": e["headers"]}) + "\n"
+                           for i, e in enumerate(traffic)))
+    entries, _ = read_log(log)
+    replay(entries, str(tmp_path / "i.db"))
+    with Ledger(str(tmp_path / "i.db")).reader() as conn:
+        assert [r[0] for r in conn.execute("SELECT stream FROM entries ORDER BY recorded_at, id")] == [0, 1, 0, 1]

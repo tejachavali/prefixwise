@@ -48,6 +48,10 @@ vLLM replicas that come and go: `--kv-events dns+tcp://NAME:PORT` follows every 
 
 - **Verdicts that change:** a Chat Completions call that uses the older `functions` list now has a tool block per function. In a session that spans the upgrade, the first such call after it is compared with a turn recorded without them, so it will probably read as one `tool_catalog_change`; later turns compare as before. `function_call` is compared as a prompt parameter.
 
+**Before you upgrade** (from 0.17.0):
+
+- **Imported rows say whether a call was streamed:** `prefixwise import gateway` and the copy intake (`POST /api/v1/copies`, which replays the same way) marked every row as not streamed, where the proxy marks a streamed call's row. Rows imported or copied from now on carry the call's `stream`; rows already in a ledger keep `stream = 0`. Verdicts and counts are unchanged. Found by the check that every way in gives the same rows (#275).
+
 **New:**
 
 - **Prices:** gpt-6.3-astra, at gpt-6.2-astra's rates. Gemini 4's cache writes on the Gemini API cost 1.25x input from January 12, 2027: noted on its rows, not priced (Gemini's usage reports no written tokens; #337).
