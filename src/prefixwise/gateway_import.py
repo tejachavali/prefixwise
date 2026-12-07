@@ -284,6 +284,9 @@ def _run(events, entries, proxy, clock, ctxs, stats, is_responses_body, count_si
             except Exception:  # noqa: BLE001 - a malformed logged body: skip it, like the proxy's 400
                 stats["failed"] += counted(e)
                 continue
+            # The stream fields are left out of what is prepared (a replay never streams), but the row
+            # still says whether the logged call was streamed, as the proxy's does (#275).
+            ctx["stream"] = bool(e["body"].get("stream"))
             ctx["span_start"] = t
             ctxs[i] = ctx
             continue

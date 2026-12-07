@@ -249,3 +249,17 @@ def test_since_windows_by_when_a_request_ended_and_counts_only_the_window(tmp_pa
     assert out["imported"] == out["in_window"] == 2 and out["failed"] == 0
     assert out["first"] >= since  # a request that started before the window does not stretch it
     assert len(_rows(str(tmp_path / "prefixwise-gateway.db"))) == 2
+
+
+def test_a_streamed_call_is_recorded_as_streamed(tmp_path):
+    """The proxy marks a streamed call's row; the import of the same call did not (#275)."""
+    traffic = _traffic(2, n_turns=4)
+    log = tmp_path / "gateway.jsonl"
+    log.write_text("".join(json.dumps({"start_time": e["start"], "end_time": e["end"],
+                                       "request": {**e["body"], "stream": bool(i % 2)},
+                                       "response": e["response"], "request_headers": e["headers"]}) + "\n"
+                           for i, e in enumerate(traffic)))
+    entries, _ = read_log(log)
+    replay(entries, str(tmp_path / "i.db"))
+    with Ledger(str(tmp_path / "i.db")).reader() as conn:
+        assert [r[0] for r in conn.execute("SELECT stream FROM entries ORDER BY recorded_at, id")] == [0, 1, 0, 1]

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**Before you upgrade** (from 0.15.0):
+- **Imported rows say whether a call was streamed:** `prefixwise import gateway` marked every row as not streamed, where the proxy marks a streamed call's row. Rows imported from now on carry the logged call's `stream`; rows already in a ledger keep `stream = 0`. Verdicts and counts are unchanged. Found by the check that every way in gives the same rows (#275).
+
 **New:**
 
 - **The fix advice says where `--fix` works (#184).** `prefixwise report` and `prefixwise fixes` told everyone to run `prefixwise serve --fix ...`, including people recording through `prefixwise.wrap` or the LiteLLM callback, where Prefixwise only records and cannot rewrite a request. Under any advice that names a `--fix`, one line now says it works where Prefixwise forwards the requests (`serve`, `run`, `PREFIXWISE_FIX` in the vLLM middleware) and that elsewhere the change is made in your own code. The report `prefixwise run` prints after a run leaves it out: that run was already behind the proxy.
