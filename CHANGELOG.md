@@ -70,6 +70,9 @@ vLLM replicas that come and go: `--kv-events dns+tcp://NAME:PORT` follows every 
 
 - **Records on the wire:** no order is needed and no record is lost. The three numbers travel as one more string in a system block's list of volatile kinds, which an older collector ignores. With an older edge, the advice is as before. A collector up to 0.17.0 accepts the record and ignores the entry (`first_at:` in a system block's `volatile` list).
 
+**Before you upgrade** (from 0.15.0):
+- **Verdicts that change:** Claude on Bedrock through LiteLLM's `completion()` is judged from the Converse body LiteLLM sent, as on LiteLLM's Messages route and as `prefixwise.wrap` judges a boto3 call. The callback rebuilt the request from the caller's messages instead: the rebuilt blocks could differ in size from what reached Bedrock (one estimate in the evidence differed), and a `cachePoint` LiteLLM injected is now credited to LiteLLM (`cache_markers_from: "litellm"`). Found by the check that every way in gives the same rows (#275).
+
 **New:**
 
 - **Prices:** gpt-6.3-astra, at gpt-6.2-astra's rates. Gemini 4's cache writes on the Gemini API cost 1.25x input from January 12, 2027: noted on its rows, not priced (Gemini's usage reports no written tokens; #337).
