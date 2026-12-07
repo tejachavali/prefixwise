@@ -501,24 +501,38 @@ def _all_clocks(clock):
     return swapped()
 
 
-_TIMED = []
+def _registered(litellm, callback):
+    """`callback` registered with LiteLLM for the duration, then removed from every list LiteLLM copied it
+    into, so no later test (tests/test_litellm_callback.py) has it called too. LiteLLM ignores a callback
+    of a class it already holds, so one left behind would also silently replace the next test's."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def scope():
+        saved = litellm.callbacks
+        litellm.callbacks = [*(saved or []), callback]
+        try:
+            yield callback
+        finally:
+            litellm.callbacks = saved
+            for name in dir(litellm):
+                held = getattr(litellm, name, None)
+                if isinstance(held, list):
+                    while any(c is callback for c in held):
+                        held.remove(callback)
+    return scope()
 
 
-def _timed_callback(litellm, base):
-    """One callback for every real LiteLLM call here: LiteLLM keeps the first callback of a class it is
-    given and ignores later ones, so it is registered once and its recorder swapped per test. It hands
-    each call on with the traffic's own time (`at`), since LiteLLM stamps the wall clock."""
-    if not _TIMED:
-        class Timed(base):
-            at = None
+def _timed(base):
+    class Timed(base):
+        """LiteLLM stamps the wall clock: each call is handed on with the traffic's own time (`at`)."""
+        at = None
 
-            def log_success_event(self, kwargs, response_obj, start_time, end_time):
-                if self.at is not None:
-                    start_time = end_time = _dt.datetime.fromtimestamp(self.at, _dt.timezone.utc)
-                super().log_success_event(kwargs, response_obj, start_time, end_time)
-        _TIMED.append(Timed(recorder=Recorder(":memory:")))
-        litellm.callbacks = [*(litellm.callbacks or []), _TIMED[0]]
-    return _TIMED[0]
+        def log_success_event(self, kwargs, response_obj, start_time, end_time):
+            if self.at is not None:
+                start_time = end_time = _dt.datetime.fromtimestamp(self.at, _dt.timezone.utc)
+            super().log_success_event(kwargs, response_obj, start_time, end_time)
+    return Timed
 
 
 def via_litellm_bedrock(traffic, path):
@@ -552,10 +566,9 @@ def via_litellm_bedrock(traffic, path):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Bedrock)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     clock = _FrozenClock()
-    cb = _timed_callback(litellm, PrefixwiseCallback)
-    cb.recorder = Recorder(path, agent_id="litellm")
+    cb = _timed(PrefixwiseCallback)(recorder=Recorder(path, agent_id="litellm"))
     try:
-        with _all_clocks(clock):
+        with _registered(litellm, cb), _all_clocks(clock):
             for n, e in enumerate(traffic, 1):
                 clock.now = cb.at = e["start"]
                 pending.append(e)
@@ -569,7 +582,6 @@ def via_litellm_bedrock(traffic, path):
                     time.sleep(0.01)
             cb.recorder.close()
     finally:
-        cb.recorder, cb.at = Recorder(":memory:"), None  # nothing later lands in this test's ledger
         srv.shutdown()
 
 
