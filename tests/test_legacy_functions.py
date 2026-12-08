@@ -1,6 +1,13 @@
 """The older Chat Completions `functions` list and `function_call` (#184). Both are rendered into the
 prompt as `tools` and `tool_choice` are; unread, a changed function catalog compared as unchanged and
-the miss was put down to something else."""
+the miss was put down to something else.
+
+The request shapes are from OpenAI's API reference, not captured live: Create chat completion,
+https://developers.openai.com/api/reference/resources/chat (read 2026-12-08). There `functions` is a list
+of objects with `name`, an optional `description` and optional `parameters` (a JSON Schema object), and
+`function_call` is "none", "auto" or {"name": ...}; both are marked deprecated in favour of `tools` and
+`tool_choice`. The prompt order (functions with the tools, before the system prompt) is assumed from
+`tools`, as no source says how the older field is rendered."""
 
 import pytest
 
