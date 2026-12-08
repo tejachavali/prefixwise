@@ -612,8 +612,8 @@ def via_wrap_bedrock(traffic, path):
 BEDROCK_ALLOWED: dict = {
     # On LiteLLM's completion route the callback judged a body rebuilt from the caller's messages, whose
     # blocks differ a little in size from the Converse body sent: one size estimate in the evidence differs
-    # ("about 11,717 tokens" against "about 11,713"), never a verdict or a count. Fixed in its own PR: delete
-    # this entry once that is merged (the test then says so).
+    # ("about 11,717 tokens" against "about 11,713"), never a verdict or a count. Fixed in #299: delete this
+    # entry once that is merged (the test then says so).
     "evidence": ("LiteLLM's completion route judged the caller's messages, not the body sent",
                  lambda a, b: re.sub(r"[0-9,]+", "N", a or "") == re.sub(r"[0-9,]+", "N", b or "")),
 }
@@ -762,8 +762,8 @@ def via_sdk_gemini(traffic, path):
 GEMINI_ALLOWED: dict = {
     # prefixwise.wrap prepares a call once it has ended, so the age of another session's shared prefix
     # ("N s earlier another session ...", volatile_prefix_at_start) is measured from the call's end, not its
-    # send: off by the call's duration, in that sentence only. Fixing it needs prepare(at=), which #178
-    # adds: the recorder then passes the send time. Any way in judged through the recorder (LiteLLM too)
+    # send: off by the call's duration, in that sentence only. #300, once #178 adds prepare(at=): the
+    # recorder then passes the send time, and this entry is deleted (the test then says so). Any way in judged through the recorder (LiteLLM too)
     # has it; this traffic, two sessions sharing a system prompt, is the one here that shows it.
     "evidence": ("wrap measures a shared prefix's age from the call's end, not its send",
                  lambda a, b: re.sub(r"\d+ s earlier", "N s earlier", a or "") == re.sub(r"\d+ s earlier", "N s earlier", b or "")),
