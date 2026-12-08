@@ -890,12 +890,16 @@ class PrefixwiseCallback(_Base):
             if claude:
                 if messages_api or _is_anthropic_body(sent):
                     body = sent
-                elif isinstance(sent, dict) and _converse_shaped(sent):
+                elif isinstance(sent, dict) and isinstance(sent.get("messages"), list) and _converse_shaped(sent):
                     # Claude on Bedrock through completion(): judged from the Converse body LiteLLM sent, as on
                     # the Messages route and as prefixwise.wrap judges a boto3 call, not from the caller's
                     # messages rebuilt (which can differ from what reached Bedrock in its blocks' sizes and in
-                    # any cachePoint LiteLLM added). Found by the check that every way in agrees (#275).
-                    body = _anthropic_from_converse(sent, model)
+                    # any cachePoint LiteLLM added). Found by the check that every way in agrees (#275). `sent`
+                    # becomes the translated body, as on the Messages route, so the markers LiteLLM placed are
+                    # seen as cache_control below (cache_markers_from). A body with no messages list is not
+                    # a request to judge: the caller's messages stand, as before.
+                    sent = _anthropic_from_converse(sent, model)
+                    body = sent
                 else:
                     if self._redacted(messages):
                         return

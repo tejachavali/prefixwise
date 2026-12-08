@@ -817,11 +817,36 @@ def test_claude_on_bedrock_through_completion_is_classified_from_the_converse_bo
                       additional_args={"complete_input_dict": json.dumps(_CONVERSE)},
                       litellm_params={"custom_llm_provider": "bedrock", "metadata": {}}),
               _response(usage), None, None)
-    provider, body, _, _ = spy.calls[0]
+    provider, body, _, kw = spy.calls[0]
     assert provider == "anthropic"
     assert body["system"] == [{"type": "text", "text": "SYSTEM PROMPT", "cache_control": {"type": "ephemeral"}}]
     assert [b["type"] for m in body["messages"] for b in m["content"]] == ["text", "tool_use", "tool_result", "text"]
     assert _marks(body) == [("system", 0), ("messages[2]", 1)]
+    # The caller placed no marker: the body's cachePoints are LiteLLM's (its cache_control_injection_points).
+    assert kw.get("cache_markers_from") == "litellm"
+    # One the caller marked itself is not LiteLLM's.
+    spy.calls.clear()
+    marked = [{"role": "user", "content": [{"type": "text", "text": "q1", "cache_control": {"type": "ephemeral"}}]}]
+    c._record(_kwargs(model="bedrock/anthropic.claude-sonnet-4-5", messages=marked,
+                      additional_args={"complete_input_dict": json.dumps(_CONVERSE)},
+                      litellm_params={"custom_llm_provider": "bedrock", "metadata": {}}),
+              _response(usage), None, None)
+    assert "cache_markers_from" not in spy.calls[0][3]
+
+
+def test_a_converse_shaped_body_with_no_messages_is_not_judged_as_an_empty_request():
+    """A body that has Converse's fields but no messages list is not what reached Bedrock as a request:
+    the caller's messages are judged, as before."""
+    spy = _Spy()
+    c = PrefixwiseCallback(recorder=spy)
+    caller = [{"role": "user", "content": "q1"}]
+    c._record(_kwargs(model="bedrock/anthropic.claude-sonnet-4-5", messages=caller,
+                      additional_args={"complete_input_dict": json.dumps({"system": [{"text": "s"}],
+                                                                          "inferenceConfig": {"maxTokens": 9}})},
+                      litellm_params={"custom_llm_provider": "bedrock", "metadata": {}}),
+              _response({"prompt_tokens": 10, "completion_tokens": 1}), None, None)
+    _, body, _, _ = spy.calls[0]
+    assert body["messages"] == [{"role": "user", "content": [{"type": "text", "text": "q1"}]}]  # the caller's
 
 
 def test_claude_sent_as_a_chat_completion_keeps_its_breakpoints():
