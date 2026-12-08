@@ -419,7 +419,9 @@ def _report_html(led, out: str, since, since_label, table) -> int:
     if not out:
         out = _report_html_name()
     try:
-        Path(out).write_text(page, encoding="utf-8")
+        # Owner-only, as `export -o` and the ledger are: session ids and model names are in it.
+        with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
+            fh.write(page)
     except OSError as exc:  # a missing folder, no permission: a sentence, not a traceback
         print(f"prefixwise: cannot write {out}: {exc.strerror or exc}", file=sys.stderr)
         return 1
