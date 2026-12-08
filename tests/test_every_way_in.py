@@ -616,7 +616,16 @@ BEDROCK_ALLOWED: dict = {
     # entry once that is merged (the test then says so).
     "evidence": ("LiteLLM's completion route judged the caller's messages, not the body sent",
                  lambda a, b: re.sub(r"[0-9,]+", "N", a or "") == re.sub(r"[0-9,]+", "N", b or "")),
+    # The same cause (#299), in the compaction columns 0.14.0 added: estimated from the blocks' sizes, they
+    # are a few tokens apart (2 to 19 on these traffics). Only a small difference between two counts.
+    "compaction_shrink_tokens": ("estimated from the rebuilt blocks' sizes (#299)", lambda a, b: _near(a, b)),
+    "rebuild_overhang_tokens": ("estimated from the rebuilt blocks' sizes (#299)", lambda a, b: _near(a, b)),
 }
+
+
+def _near(a, b, tokens: int = 32) -> bool:
+    """Two token counts a few tokens apart (never one missing, never a sign apart beyond that)."""
+    return isinstance(a, int) and isinstance(b, int) and abs(a - b) <= tokens
 
 
 def test_on_bedrock_wrap_gives_litellms_rows(tmp_path):
