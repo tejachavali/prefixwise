@@ -43,6 +43,12 @@ def _usd(x) -> str:
     return f"${x:,.2f}" if abs(x) >= 1 else f"${x:,.4f}"
 
 
+def _script_json(data) -> str:
+    """JSON safe inside a <script> element: <, > and & as \\u003c, \\u003e, \\u0026."""
+    text = json.dumps(data, default=str)
+    return text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+
+
 def report_data(led, since: float | None, prices) -> dict:
     """What `prefixwise report --json` prints, for the same ledger, window and prices."""
     from .findings import findings
@@ -229,9 +235,10 @@ def render(led, *, since: float | None = None, since_label: str | None = None, p
     window = f"since {since_label}" if since_label else "the whole ledger"
     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(generated if generated is not None else time.time()))
     head = (f"<title>Prefixwise report</title><style>{_CSS}</style>"
-            # The numbers, as `report --json` prints them. "</" is escaped so no value can end the element.
-            '<script type="application/json" id="prefixwise-report">'
-            + json.dumps(data, default=str).replace("</", "<\\/") + "</script>")
+            # The numbers, as `report --json` prints them. Every <, > and & is a JSON escape, so no value from
+            # the ledger (a model id like `x<!--<script>`) can end the element or put the browser's parser in
+            # a state where </script> no longer closes it; the JSON value is the same.
+            '<script type="application/json" id="prefixwise-report">' + _script_json(data) + "</script>")
     body = [f'<main><h1>Prefixwise report</h1><p class="muted">{_e(window)}, generated {_e(when)} by '
             f"Prefixwise {_e(__version__)}. Hashes, counts and verdicts only: no prompt text.</p>"]
     if not (s.get("requests") or s.get("requests_failed")):

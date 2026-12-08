@@ -48,13 +48,13 @@ def demo_ledger(tmp_path_factory):
     return str(out / "before.db")
 
 
-def _turns(path, system: str, session="s", n=3):
+def _turns(path, system: str, session="s", n=3, model="claude-sonnet-4-5"):
     """n turns of one conversation through the mock proxy, the system prompt carrying `system`."""
     p = PrefixwiseProxy(ledger_path=path, mock=True, fixes=(), engine="", kv_events="", otel="", collector_url="")
     msgs = []
     for i in range(n):
         msgs = [*msgs, {"role": "user", "content": f"{MARKER} question {i}"}]
-        body = {"model": "claude-sonnet-4-5", "max_tokens": 9, "messages": msgs,
+        body = {"model": model, "max_tokens": 9, "messages": msgs,
                 "system": f"{system} You are careful. " * 200 + f" Today 2026-12-0{i + 1}"}
         p.handle("anthropic", body, {"x-prefixwise-session-id": session})
         msgs = [*msgs, {"role": "assistant", "content": f"{MARKER} answer {i}"}]
@@ -151,3 +151,28 @@ def test_without_a_file_the_name_has_the_time_and_never_overwrites(demo_ledger, 
                      "prefixwise-report-2026-12-07-16-05-09.html"]
     assert "prefixwise-report-2026-12-07-16-05-09-3.html" in capsys.readouterr().out
     assert main(["report", "--ledger", demo_ledger, "--html", "--json"]) == 2  # still refused with --json
+
+
+def test_a_hostile_model_id_cannot_break_the_embedded_json(tmp_path):
+    """From the review of #279: a model id like `x<!--<script>` went raw into the embedded JSON (it is an
+    unpriced model), and the browser then never closed the <script>, so the page body disappeared."""
+    path = str(tmp_path / "l.db")
+    hostile = "x<!--<script>"
+    _turns(path, "Rules.", n=2, model=hostile)
+    page = render(Ledger(path))
+    parsed = _parse(page)
+    assert hostile in json.dumps(parsed.data)  # the same value, read back
+    assert hostile in [m if isinstance(m, str) else m.get("model") for m in parsed.data["findings"]["unpriced_models"]]
+    script = page[page.index('id="prefixwise-report">'):page.index("</script>")]
+    assert not set("<>&") & set(script.split(">", 1)[1])  # no <, > or & inside the element at all
+    assert page.count("<script") == 1 and page.count("</script>") == 1
+    assert "main" in {t for t, _ in parsed.tags} and "h2" in {t for t, _ in parsed.tags}  # the body is there
+
+
+def test_the_file_is_owner_only(demo_ledger, tmp_path):
+    import os
+    import stat
+
+    out = tmp_path / "r.html"
+    assert main(["report", "--ledger", demo_ledger, "--html", str(out)]) == 0
+    assert stat.S_IMODE(os.stat(out).st_mode) == 0o600
