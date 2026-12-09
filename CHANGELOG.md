@@ -3,7 +3,7 @@
 ## Unreleased
 
 **Before you upgrade** (from 0.15.0):
-- **Records on the wire:** no order is needed and no record is lost. The three numbers travel as one more string in a system block's list of volatile kinds, which an older collector ignores. With an older edge, the advice is as before. A collector up to 0.14.0 accepts the record and ignores the entry (`first_at:` in a system block's `volatile` list).
+- **Records on the wire:** no order is needed and no record is lost. The three numbers travel as one more string in a system block's list of volatile kinds, which an older collector ignores. With an older edge, the advice is as before. A collector up to 0.15.0 accepts the record and ignores the entry (`first_at:` in a system block's `volatile` list).
 
 **New:**
 

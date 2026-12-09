@@ -229,10 +229,11 @@ def test_who_placed_the_cache_markers_travels_only_when_known():
         TurnRecord.from_dict({**rec.to_dict(), "cache_markers_from": 1})
 
 
-@pytest.mark.parametrize("commit, label", [("7a5dcc8", "0_13_2"), ("b55d9a2", "0_14_0")], ids=["0.13.2", "0.14.0"])
+@pytest.mark.parametrize("commit, label", [("7a5dcc8", "0_13_2"), ("b55d9a2", "0_14_0"), ("91fa353", "0_15_0")],
+                         ids=["0.13.2", "0.14.0", "0.15.0"])
 def test_an_older_collector_accepts_a_record_with_first_at_and_ignores_it(commit, label):
     """A system block's first_at (#251) rides in its `volatile` list as `first_at:<any>,<date>,<id>`, never as
-    a key of its own: collectors up to 0.14.0 refuse unknown keys, and accept this one and ignore it."""
+    a key of its own: collectors up to 0.15.0 refuse unknown keys, and accept this one and ignore it."""
     from prefixwise.classifier import _volatile_kinds
     from prefixwise.fingerprint import Fingerprinter
     from prefixwise.records import FIRST_AT_TAG
