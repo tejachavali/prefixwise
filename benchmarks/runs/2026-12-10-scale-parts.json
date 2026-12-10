@@ -1,0 +1,74 @@
+{
+ "date": "2026-12-10",
+ "version": "0.15.0",
+ "python": "3.12.3",
+ "cpus": 16,
+ "machine": "Linux x86_64",
+ "quick": false,
+ "profile": {
+  "requests": 240,
+  "sessions": 16,
+  "turns": 15,
+  "body_kb_min": 81,
+  "body_kb_median": 124,
+  "body_kb_max": 167,
+  "blocks_per_request": 24,
+  "ms_per_request": 5.44,
+  "share_json_encode": 0.3,
+  "share_sha256": 0.054,
+  "share_masking": 0.293,
+  "json_encodes_per_request": 83.0,
+  "fingerprint_passes_per_request": 2.0,
+  "json_encodes_per_block": 3.5
+ },
+ "tls": [
+  {
+   "upstream": "http",
+   "n": 60,
+   "sequential_p50_ms": 18.04,
+   "sequential_p95_ms": 24.86,
+   "concurrency": 32,
+   "req_per_s": 66.3,
+   "p50_ms": 377.73,
+   "p99_ms": 1766.48,
+   "errors": 0
+  },
+  {
+   "upstream": "https",
+   "n": 60,
+   "sequential_p50_ms": 21.02,
+   "sequential_p95_ms": 28.76,
+   "concurrency": 32,
+   "req_per_s": 62.3,
+   "p50_ms": 420.22,
+   "p99_ms": 1672.53,
+   "errors": 0
+  }
+ ],
+ "fleet": [
+  {
+   "routing": "sticky",
+   "sessions": 20,
+   "turns": 10,
+   "requests": 200,
+   "rows_single": 200,
+   "rows_collector": 200,
+   "missing": 0,
+   "differ": 0,
+   "differ_kinds": {},
+   "seconds_to_last_row": 0.21
+  },
+  {
+   "routing": "round-robin",
+   "sessions": 20,
+   "turns": 10,
+   "requests": 200,
+   "rows_single": 200,
+   "rows_collector": 200,
+   "missing": 0,
+   "differ": 0,
+   "differ_kinds": {},
+   "seconds_to_last_row": 0.15
+  }
+ ]
+}
