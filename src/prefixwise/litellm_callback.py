@@ -87,6 +87,7 @@ import urllib.parse
 from collections import OrderedDict
 
 from .converse import _anthropic_from_converse, _converse_blocks, _is_anthropic_body, _marked  # noqa: F401
+from .bedrock import converse_request
 from .fingerprint import cache_markers
 from .gemini import base_model as gemini_base_model, field as gemini_field, is_gemini_body
 from .otel import provider_name
@@ -840,7 +841,7 @@ class PrefixwiseCallback(_Base):
                     if not listed:
                         return
                     if _converse_shaped(sent):
-                        sent = _anthropic_from_converse(sent, model)
+                        sent = converse_request(sent, model)
                     elif _chat_shaped(sent):  # a chat completion with its cache_control markers (OpenRouter)
                         chat = sent
                         model, returned = _claude_name(model), _claude_name(returned)
@@ -898,7 +899,7 @@ class PrefixwiseCallback(_Base):
                     # becomes the translated body, as on the Messages route, so the markers LiteLLM placed are
                     # seen as cache_control below (cache_markers_from). A body with no messages list is not
                     # a request to judge: the caller's messages stand, as before.
-                    sent = _anthropic_from_converse(sent, model)
+                    sent = converse_request(sent, model)  # outputConfig too, as wrap reads a boto3 call
                     body = sent
                 else:
                     if self._redacted(messages):

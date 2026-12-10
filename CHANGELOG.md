@@ -3,7 +3,7 @@
 ## Unreleased
 
 **Before you upgrade** (from 0.15.0):
-- **Verdicts that change:** Claude on Bedrock through LiteLLM's `completion()` is judged from the Converse body LiteLLM sent, as on LiteLLM's Messages route and as `prefixwise.wrap` judges a boto3 call. The callback rebuilt the request from the caller's messages instead: the rebuilt blocks could differ in size from what reached Bedrock (one estimate in the evidence differed), and a `cachePoint` LiteLLM injected is now credited to LiteLLM (`cache_markers_from: "litellm"`). Found by the check that every way in gives the same rows (#275).
+- **Verdicts that change:** Claude on Bedrock through LiteLLM's `completion()` is judged from the Converse body LiteLLM sent, as on LiteLLM's Messages route and as `prefixwise.wrap` judges a boto3 call. The callback rebuilt the request from the caller's messages instead: the rebuilt blocks could differ in size from what reached Bedrock (one estimate in the evidence differed), and a `cachePoint` LiteLLM injected is now credited to LiteLLM (`cache_markers_from: "litellm"`). With `turn_off_message_logging` on, these calls used to be dropped and are now recorded from the body. On both routes the body's `outputConfig` (effort, and the `textFormat` LiteLLM sends for `response_format` with a JSON schema) is now read as Anthropic's `output_config`, as `wrap` reads it: a schema changed between turns is `param_rendered`, where the callback named another cause (`routing_miss`, say). Found by the check that every way in gives the same rows (#275).
 
 **New:**
 
