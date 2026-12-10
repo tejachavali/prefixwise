@@ -357,6 +357,8 @@ def body_facts(provider: str, body: dict, model: str = "", credential: str = "",
             f.nothink.append(_h(m, hmac_key))
         return f
     tools = body.get("tools") or []
+    if provider != "anthropic" and isinstance(body.get("functions"), list):
+        tools = [*tools, *body["functions"]]  # the older Chat Completions list: rendered as tools too
     f.server_tools = any(isinstance(t, dict) and t.get("type") and t.get("type") != "custom"
                          and "input_schema" not in t for t in tools)
     items = body.get("messages")
