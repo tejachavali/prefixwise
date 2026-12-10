@@ -49,12 +49,12 @@ def _script_json(data) -> str:
     return text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
 
 
-def report_data(led, since: float | None, prices) -> dict:
-    """What `prefixwise report --json` prints, for the same ledger, window and prices."""
+def report_data(led, since: float | None, prices, limit: int = 20) -> dict:
+    """What `prefixwise report --json` prints, for the same ledger, window, prices and --limit."""
     from .findings import findings
 
     return {"findings": findings(led, since=since, prices=prices), "summary": led.summary(since=since),
-            "by": "cause", "rows": led.rollup("cause", since=since)}
+            "by": "cause", "rows": led.rollup("cause", since=since)[:limit]}
 
 
 def _sessions(led, since: float | None, limit: int = TOP_SESSIONS) -> list[tuple[dict, list[dict]]]:
@@ -80,21 +80,34 @@ def _bar(share: float | None, kind: str = "") -> str:
     return f'<div class="bar {kind}"><span style="width:{width:.1f}%"></span></div>'
 
 
+def _bound(s: dict) -> tuple[dict, bool]:
+    """The upper-bound part of the avoidable tokens, and whether it is all of them, as `render` reads it."""
+    bound = s.get("avoidable_upper_bound") or {}
+    return bound, bool(bound.get("tokens") and bound["tokens"] >= (s.get("avoidable_tokens") or 0))
+
+
 def _summary(f: dict) -> str:
+    from .findings import from_to, share_pct
+
     s = f["summary"]
+    bound, whole = _bound(s)
+    hit = s.get("cache_hit_rate")
+    # The if-fixed share as the text says it (ceiling_line): rounded down, never 100% when it is not, and
+    # "up to" when part of the avoidable tokens is an upper bound. No figure when the text gives none.
+    pair = from_to(hit, s.get("cache_hit_rate_if_fixed"), 1) if s.get("avoidable_tokens") else None
     tiles = [_tile("Requests", _int(s.get("requests")),
                    f"{_int(s['requests_failed'])} failed" if s.get("requests_failed") else ""),
-             _tile("Cache hit rate", _pct(s.get("cache_hit_rate")),
-                   f"{_pct(s['cache_hit_rate_if_fixed'])} with the fixes below"
-                   if s.get("cache_hit_rate_if_fixed") is not None else ""),
+             _tile("Cache hit rate", pair[0] if pair else ("-" if hit is None else share_pct(hit, 1)),
+                   f"{'up to ' if bound.get('requests') else ''}{pair[1]} with the fixes below" if pair else ""),
              _tile("Prompt tokens", _int(s.get("prompt_tokens")), f"{_int(s.get('cached_tokens'))} read from the cache"),
-             _tile("Avoidable tokens", _int(s.get("avoidable_tokens")),
-                   f"{_pct(s.get('avoidable_share'))} of prompt tokens" if s.get("avoidable_share") is not None else "")]
+             _tile("Avoidable tokens", ("at most " if whole else "") + _int(s.get("avoidable_tokens")),
+                   f"{(s.get('avoidable_share') or 0):.1%} of prompt tokens"
+                   if s.get("avoidable_share") is not None else "")]
     if s.get("requests_priced"):
         priced = "" if s["requests_priced"] == s.get("requests") else \
             f"{_int(s['requests_priced'])} of {_int(s.get('requests'))} requests priced"
         tiles += [_tile("Cost", _usd(s.get("cost_usd")), priced),
-                  _tile("Avoidable cost", _usd(s.get("avoidable_cost_usd")))]
+                  _tile("Avoidable cost", ("at most " if whole else "") + _usd(s.get("avoidable_cost_usd")))]
     return '<section><div class="tiles">' + "".join(tiles) + "</div></section>"
 
 
@@ -112,15 +125,62 @@ def _bill(f: dict) -> str:
             f"{_usd(total)} in all.</p></section>")
 
 
-def _causes(f: dict) -> str:
-    waste, expected = f.get("waste") or [], f.get("expected") or []
-    if not waste and not expected:
+def _no_waste(f: dict) -> str:
+    """The sentence `render` says when nothing is avoidable, in its three cases, with its expiry note."""
+    from .findings import _expiry_note
+
+    s = f["summary"]
+    unexplained = sum(u.get("requests") or 0 for u in f.get("unexplained") or [])
+    if unexplained > (f.get("cache_not_reported") or 0):
+        text = "No avoidable waste found among the misses whose cause is known."
+    elif unexplained:
+        text = "No avoidable waste found in the prompts."
+    else:
+        text = "No avoidable waste found: every miss had a legitimate cause."
+    return text + _expiry_note(f, s)
+
+
+def _waits(f: dict) -> str:
+    """What the conversations were waiting on when their cache expired (expiry_waits): the first thing to
+    look at among the expected misses, by 0.15.0's report."""
+    from .findings import _duration
+
+    waits = f.get("expiry_waits") or []
+    if not waits:
         return ""
+    out = ['<h3>What the conversation was waiting on when its cache expired</h3><p class="muted">Inferred from '
+           "the requests or the session log; the dollars are what was sent again above a cache read.</p>"
+           '<table><thead><tr><th>waited on</th><th class="n">requests</th><th class="n">missed $</th>'
+           '<th class="n">median wait</th></tr></thead><tbody>']
+    for w in waits:
+        money = _usd(w.get("missed_usd")) if w.get("missed_usd") else "-"
+        if w.get("missed_usd") and w.get("priced") != w.get("requests"):
+            money += f' <span class="muted">(on the {_int(w.get("priced"))} priced)</span>'
+        gap = w.get("median_gap_seconds")
+        out.append(f'<tr><td>{_e(w.get("what"))}</td><td class="n">{_int(w.get("requests"))}</td>'
+                   f'<td class="n">{money}</td><td class="n">{"-" if gap is None else _e(_duration(gap))}</td></tr>')
+    out.append("</tbody></table>")
+    return "".join(out)
+
+
+def _causes(f: dict, command: str = "serve") -> str:
+    from .fixes import FIX_WHERE
+
+    waste, expected = f.get("waste") or [], f.get("expected") or []
+    s = f["summary"]
+    if not waste and not expected:
+        return f"<section><h2>Why the cache missed</h2><p>{_e(_no_waste(f))}</p></section>" if s.get("requests") else ""
     top = max([c.get("avoidable_tokens") or 0 for c in waste] + [1])
     out = ['<section><h2>Why the cache missed</h2>']
     if waste:
         out.append('<p class="muted">Avoidable: a change on the client\'s side broke the cached prefix. '
                    "Ranked by the tokens it cost.</p>")
+        bound, whole = _bound(s)
+        if bound.get("requests"):
+            part = "All" if whole else f"{_int(bound.get('tokens'))} tokens"
+            out.append(f'<p class="muted">({_e(part)} of this, on providers that report no cache writes, is an upper '
+                       "bound: it assumes the provider would have kept the whole previous prompt, and one that keeps "
+                       "less would have resent part of it anyway.)</p>")
         for c in waste:
             status = c.get("fix_status")
             out.append('<div class="cause">'
@@ -129,22 +189,30 @@ def _causes(f: dict) -> str:
                        f'<b>{_usd(c.get("avoidable_cost_usd"))}</b></span></div>'
                        + _bar((c.get("avoidable_tokens") or 0) / top, "waste")
                        + f'<p>{_e(c.get("what"))}.</p>'
-                       + (f'<p class="fix"><b>Fix</b>{" (" + _e(status) + ")" if status else ""}: {_e(c.get("fix"))}</p>'
-                          if c.get("fix") else "")
+                       + (f'<p class="fix"><b>Fix</b>: {_e(c.get("fix"))}</p>' if c.get("fix") else "")
+                       + (f'<p class="fix">Prefixwise can do it for you: <code>prefixwise {_e(command)} --fix '
+                          f'{_e(c["proxy_fix"])}</code>{" (" + _e(status) + ")" if status else ""}</p>'
+                          if c.get("proxy_fix") else "")
                        + "".join(f'<p class="detail"><code>{_e(d.get("detail"))}</code> {_n(d.get("requests"), "request")}: '
                                  f'{_e(d.get("what"))}</p>'
                                  for d in c.get("details") or [] if isinstance(d, dict))
                        + "</div>")
+        if any(c.get("proxy_fix") for c in waste):
+            out.append(f'<p class="muted">({_e(FIX_WHERE)})</p>')
     else:
-        out.append("<p>No avoidable misses: nothing on the client's side broke the cached prefix.</p>")
+        out.append(f"<p>{_e(_no_waste(f))}</p>")
     if expected:
         out.append('<h3>Expected</h3><p class="muted">Misses no client change would have avoided (a first request, '
                    "an expired cache, ...). Counted, never called avoidable.</p><table><thead><tr><th>cause</th>"
-                   "<th>what</th><th class=\"n\">requests</th><th class=\"n\">missed tokens</th></tr></thead><tbody>")
+                   '<th>what</th><th class="n">requests</th><th class="n">missed tokens</th>'
+                   '<th class="n">missed $</th></tr></thead><tbody>')
         for c in expected:
+            cost = c.get("missed_cost_usd")
             out.append(f'<tr><td><code>{_e(c["cause"])}</code></td><td>{_e(c.get("what"))}</td>'
-                       f'<td class="n">{_int(c.get("requests"))}</td><td class="n">{_int(c.get("missed_tokens"))}</td></tr>')
+                       f'<td class="n">{_int(c.get("requests"))}</td><td class="n">{_int(c.get("missed_tokens"))}</td>'
+                       f'<td class="n">{_usd(cost) if cost and cost >= 0.00005 else "-"}</td></tr>')
         out.append("</tbody></table>")
+    out.append(_waits(f))
     out.append("</section>")
     return "".join(out)
 
@@ -224,12 +292,12 @@ font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 
 
 def render(led, *, since: float | None = None, since_label: str | None = None, prices=None,
-           generated: float | None = None) -> str:
+           generated: float | None = None, limit: int = 20) -> str:
     """The page, as text."""
     from . import __version__
     from .findings import render as render_text
 
-    data = report_data(led, since, prices)
+    data = report_data(led, since, prices, limit)
     f = data["findings"]
     s = f["summary"]
     window = f"since {since_label}" if since_label else "the whole ledger"

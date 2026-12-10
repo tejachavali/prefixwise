@@ -319,11 +319,12 @@ def cmd_report(args) -> int:
     if getattr(args, "html", None) is not None:  # "" when --html is given without a file
         clash = [flag for flag, on in (("--json", args.json), ("--share", args.share), ("--by", args.by),
                                        ("--session", getattr(args, "session", None)),
-                                       ("--compare", getattr(args, "compare", None))) if on]
+                                       ("--compare", getattr(args, "compare", None)),
+                                       ("--detail", args.detail)) if on]
         if clash:
             print(f"prefixwise: --html cannot be combined with {', '.join(clash)}", file=sys.stderr)
             return 2
-        return _report_html(led, args.html, since, args.since, table)
+        return _report_html(led, args.html, since, args.since, table, args.limit)
     if getattr(args, "session", None) and not getattr(args, "compare", None):
         return _report_session(led, args.session, args.json, since)
     if getattr(args, "compare", None):
@@ -394,33 +395,41 @@ def cmd_report(args) -> int:
     return 0
 
 
-def _report_html_name(now: float | None = None) -> str:
+def _report_html_names(now: float | None = None):
     """`--html` without a file: prefixwise-report-YYYY-MM-DD-HH-MM-SS.html (local time) in the current
-    folder, with -2, -3, ... when that name is taken (two reports in one second), so an earlier report
-    is never overwritten."""
+    folder, then -2, -3, ... (two reports in one second). Each is opened with O_EXCL, so an earlier
+    report is never overwritten, even by one written at the same moment."""
     import time
 
     stem = time.strftime("prefixwise-report-%Y-%m-%d-%H-%M-%S", time.localtime(time.time() if now is None else now))
-    name, n = f"{stem}.html", 1
-    while Path(name).exists():
+    yield f"{stem}.html"
+    n = 1
+    while True:
         n += 1
-        name = f"{stem}-{n}.html"
-    return name
+        yield f"{stem}-{n}.html"
 
 
-def _report_html(led, out: str, since, since_label, table) -> int:
+def _report_html(led, out: str, since, since_label, table, limit: int = 20) -> int:
     """`report --html FILE`: the report as one HTML page (prefixwise.html_report)."""
     from .html_report import render
 
-    page = render(led, since=since, since_label=since_label, prices=table)
+    page = render(led, since=since, since_label=since_label, prices=table, limit=limit)
     if out == "-":
         sys.stdout.write(page)
         return 0
-    if not out:
-        out = _report_html_name()
+    # Owner-only, as `export -o` and the ledger are: session ids and model names are in it.
+    flags = os.O_WRONLY | os.O_CREAT
     try:
-        # Owner-only, as `export -o` and the ledger are: session ids and model names are in it.
-        with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
+        if out:
+            fd = os.open(out, flags | os.O_TRUNC, 0o600)
+        else:
+            for out in _report_html_names():
+                try:
+                    fd = os.open(out, flags | os.O_EXCL, 0o600)
+                    break
+                except FileExistsError:
+                    continue
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(page)
     except OSError as exc:  # a missing folder, no permission: a sentence, not a traceback
         print(f"prefixwise: cannot write {out}: {exc.strerror or exc}", file=sys.stderr)

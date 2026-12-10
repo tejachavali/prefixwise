@@ -77,12 +77,14 @@ def test_the_numbers_are_report_json(demo_ledger, capsys):
     page = render(Ledger(demo_ledger))
     assert _parse(page).data == printed
     s = printed["findings"]["summary"]
-    for shown in (f"{s['requests']:,}", f"{s['prompt_tokens']:,}", f"{s['avoidable_tokens']:,}",
-                  f"{s['cache_hit_rate']:.1%}"):
+    for shown in (f"{s['requests']:,}", f"{s['prompt_tokens']:,}", f"{s['avoidable_tokens']:,}"):
         assert shown in page
     for cause in printed["findings"]["waste"]:  # every avoidable cause, with its fix
         assert f"<code>{cause['cause']}</code>" in page
         assert cause["fix"].split(" (")[0] in page
+    from prefixwise.findings import ceiling_line
+    figures = re.search(r"from ([\d.]+%) to (up to )?([\d.]+%)", ceiling_line(s))  # the text's, rounded down
+    assert f"{figures.group(2) or ''}{figures.group(3)} with the fixes below" in page
 
 
 def test_the_costliest_session_turn_by_turn(demo_ledger):
@@ -130,7 +132,7 @@ def test_the_cli_writes_the_file(demo_ledger, tmp_path, capsys):
     assert capsys.readouterr().out.startswith("<!doctype html>")
     assert main(["report", "--ledger", demo_ledger, "--html", str(tmp_path / "missing" / "r.html")]) == 1
     assert "cannot write" in capsys.readouterr().err  # a sentence, not a traceback
-    for clash in (["--json"], ["--share"], ["--by", "model"], ["--session", "latest"]):
+    for clash in (["--json"], ["--share"], ["--by", "model"], ["--session", "latest"], ["--detail"]):
         assert main(["report", "--ledger", demo_ledger, "--html", str(out), *clash]) == 2
         assert "cannot be combined" in capsys.readouterr().err
 
@@ -138,11 +140,11 @@ def test_the_cli_writes_the_file(demo_ledger, tmp_path, capsys):
 def test_without_a_file_the_name_has_the_time_and_never_overwrites(demo_ledger, tmp_path, monkeypatch, capsys):
     import time
 
-    from prefixwise.cli import _report_html_name
+    from prefixwise.cli import _report_html_names
 
     monkeypatch.chdir(tmp_path)
     when = time.mktime((2026, 12, 7, 16, 5, 9, 0, 0, -1))
-    assert _report_html_name(when) == "prefixwise-report-2026-12-07-16-05-09.html"
+    assert next(_report_html_names(when)) == "prefixwise-report-2026-12-07-16-05-09.html"
     monkeypatch.setattr(time, "time", lambda: when)  # the same second, three times
     for _ in range(3):
         assert main(["report", "--ledger", demo_ledger, "--html"]) == 0
@@ -176,3 +178,64 @@ def test_the_file_is_owner_only(demo_ledger, tmp_path):
     out = tmp_path / "r.html"
     assert main(["report", "--ledger", demo_ledger, "--html", str(out)]) == 0
     assert stat.S_IMODE(os.stat(out).st_mode) == 0o600
+
+
+def test_limit_gives_the_json_of_report_json_with_the_same_limit(demo_ledger, tmp_path, capsys):
+    main(["report", "--ledger", demo_ledger, "--json", "--limit", "1"])
+    printed = json.loads(capsys.readouterr().out)
+    out = tmp_path / "r.html"
+    assert main(["report", "--ledger", demo_ledger, "--html", str(out), "--limit", "1"]) == 0
+    assert _parse(out.read_text()).data == printed and len(printed["rows"]) == 1
+
+
+def _openai_turns(path, n=4):
+    """One conversation on OpenAI's API (no cache writes reported) whose system prompt changes in a date each
+    turn: volatile_system waste whose avoidable tokens are an upper bound."""
+    p = PrefixwiseProxy(ledger_path=path, mock=True, fixes=(), engine="", kv_events="", otel="", collector_url="")
+    msgs = []
+    for i in range(n):
+        msgs = [*msgs, {"role": "user", "content": f"question {i}"}]
+        p.handle("openai", {"model": "gpt-5", "messages": [
+            {"role": "system", "content": "You are careful. " * 300 + f" Today 2026-12-0{i + 1}"}, *msgs]},
+            {"x-prefixwise-session-id": "s"})
+        msgs = [*msgs, {"role": "assistant", "content": f"answer {i}"}]
+    p.close()
+
+
+def test_the_page_says_what_the_text_says_on_a_provider_without_cache_writes(tmp_path):
+    """From the review of #279: the if-fixed share is the text's (rounded down, never 100% when it is not),
+    and avoidable tokens that are an upper bound say so ("at most", "up to") on the page as in the text."""
+    from prefixwise.findings import findings, render as render_text
+
+    path = str(tmp_path / "l.db")
+    _openai_turns(path)
+    led = Ledger(path)
+    f = findings(led)
+    s = f["summary"]
+    assert (s.get("avoidable_upper_bound") or {}).get("requests") and s["avoidable_tokens"]
+    text, page = render_text(f), render(led)
+    ceiling = re.search(r"from ([\d.]+%) to (up to )?([\d.]+%)", text)
+    assert ceiling, text
+    assert f"{ceiling.group(2) or ''}{ceiling.group(3)} with the fixes below" in page
+    assert f'<div class="value">{ceiling.group(1)}</div>' in page
+    at_most = re.search(r"Avoidable: (at most )?([\d,]+) tokens", text)
+    assert f'<div class="value">{at_most.group(1) or ""}{at_most.group(2)}</div>' in page
+    assert "is an upper bound" in page and "is an upper bound" in text
+
+
+def test_no_waste_says_what_the_text_says(tmp_path):
+    from prefixwise.findings import findings, render as render_text
+
+    path = str(tmp_path / "l.db")
+    p = PrefixwiseProxy(ledger_path=path, mock=True, fixes=(), engine="", kv_events="", otel="", collector_url="")
+    msgs = []
+    for i in range(3):
+        msgs = [*msgs, {"role": "user", "content": f"q {i}"}]
+        p.handle("openai", {"model": "gpt-5", "messages": [{"role": "system", "content": "You are careful. " * 300},
+                                                          *msgs]}, {"x-prefixwise-session-id": "s"})
+        msgs = [*msgs, {"role": "assistant", "content": f"a {i}"}]
+    p.close()
+    led = Ledger(path)
+    text = render_text(findings(led))
+    line = next(x for x in text.splitlines() if x.startswith("No avoidable waste found"))
+    assert line.replace("'", "&#x27;") in render(led)
