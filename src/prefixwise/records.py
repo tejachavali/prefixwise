@@ -17,8 +17,8 @@ collector refuses a version it does not know rather than guess. A collector also
 does not know, so a new field is left out when it holds its default (an older collector then still
 reads the record), and a block's unspaced hash, which every block carries, travels inside a field an
 older collector already reads (UNSPACED_TAG), as do a large block's segment digests (SEGMENTS_TAG),
-the marker on a Responses request's top-level instructions (INSTRUCTIONS_TAG) and what the conversation
-waited on (WAITED_TAG).
+the marker on a Responses request's top-level instructions (INSTRUCTIONS_TAG), what the conversation
+waited on (WAITED_TAG) and where a system block's first volatile value sits (FIRST_AT_TAG).
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 from dataclasses import asdict, dataclass, field, fields
 
 from .details import Facts, valid_waited_on
@@ -58,6 +59,11 @@ INSTRUCTIONS_TAG = "instructions:top-level"
 # refuses. Such a collector accepts the record and ignores the entry; a later one takes it back out. A label
 # from a fixed set or a tool's name (details.valid_waited_on), never text.
 WAITED_TAG = "waited:"
+# A system block's first_at (BlockFingerprint.first_at, after 0.15.0) travels the same way: FIRST_AT_TAG + the
+# three positions in that block's `volatile` list, never as a block key, which a collector up to 0.15.0 refuses.
+# Such a collector accepts the record and ignores the entry; a later one takes it back out. Numbers, never text.
+FIRST_AT_TAG = "first_at:"
+_FIRST_AT = re.compile(r"(?:-1|1000|\d{1,3})(?:,(?:-1|1000|\d{1,3})){2}")
 
 # Prompt-affecting request parameters the classifier compares (RequestSnapshot.params). A change
 # in one of these re-renders the prompt without changing any block.
@@ -208,6 +214,9 @@ class TurnRecord:
             segments = b.pop("segments", "")  # (after 0.13.2) likewise: see SEGMENTS_TAG
             if segments:
                 b["volatile"] = [*b["volatile"], SEGMENTS_TAG + segments]
+            first_at = b.pop("first_at", "")
+            if first_at:
+                b["volatile"] = [*b["volatile"], FIRST_AT_TAG + first_at]
         marked = d["facts"].pop("instructions", False)  # (after 0.13.2) in `volatile`: see INSTRUCTIONS_TAG
         target = next((b for b in d["blocks"] if b.get("role") == "system"), None)
         if marked and self.api == "responses" and target is not None:  # (instructions have their block)
@@ -259,6 +268,16 @@ class TurnRecord:
                     raise RecordError("a block's segment digests are malformed or more than one")
                 b.segments = tagged[0][len(SEGMENTS_TAG):]
                 b.volatile = [k for k in b.volatile if not k.startswith(SEGMENTS_TAG)]
+            placed = [k for k in b.volatile if k.startswith(FIRST_AT_TAG)]
+            if placed:
+                if len(placed) > 1 or b.first_at:
+                    raise RecordError("a block carries more than one first_at")
+                b.first_at = placed[0][len(FIRST_AT_TAG):]
+                if not b.first_at:  # (an edge sends the tag only with a value)
+                    raise RecordError("a block's first_at is not three positions")
+                b.volatile = [k for k in b.volatile if not k.startswith(FIRST_AT_TAG)]
+            if b.first_at != "" and not (isinstance(b.first_at, str) and _FIRST_AT.fullmatch(b.first_at)):
+                raise RecordError("a block's first_at is not three positions")
             if not (b.unspaced == "" or (isinstance(b.unspaced, str) and len(b.unspaced) == 64)):
                 raise RecordError("a block's unspaced hash is not a 64-character digest")
             if not all(isinstance(getattr(b, h), str) and len(getattr(b, h)) == 64 for h in ("raw", "canonical", "masked")):

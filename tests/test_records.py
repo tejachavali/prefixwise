@@ -123,34 +123,36 @@ def test_the_engine_block_size_travels_on_the_record():
 LONG_SYSTEM = "\n".join(f"Rule {i:03d}: answer in the house style and cite the handbook section." for i in range(400))
 
 
-def _module_0_13_2(name):
-    """A module of prefixwise as released in 0.13.2 (7a5dcc8), loaded beside today's package (its
-    relative imports get today's modules). Skipped where the repository's history is not at hand."""
+def _module_0_13_2(name, commit="7a5dcc8", label="0_13_2"):
+    """A module of prefixwise as released in 0.13.2 (7a5dcc8; or at `commit`, another release), loaded
+    beside today's package (its relative imports get today's modules). Skipped where the repository's
+    history is not at hand."""
     import importlib.util
     import os
     import subprocess
     import sys
     try:
-        source = subprocess.run(["git", "show", f"7a5dcc8:src/prefixwise/{name}.py"], capture_output=True,
+        source = subprocess.run(["git", "show", f"{commit}:src/prefixwise/{name}.py"], capture_output=True,
                                 text=True, check=True, cwd=os.path.dirname(os.path.abspath(__file__))).stdout
     except (OSError, subprocess.CalledProcessError):
-        pytest.skip("the 0.13.2 source is not available (no git history)")
-    spec = importlib.util.spec_from_loader(f"prefixwise._{name}_0_13_2", loader=None)
+        pytest.skip(f"the {label} source is not available (no git history)")
+    spec = importlib.util.spec_from_loader(f"prefixwise._{name}_{label}", loader=None)
     mod = importlib.util.module_from_spec(spec)
     mod.__package__ = "prefixwise"
     sys.modules[spec.name] = mod  # (dataclasses look their module up)
     try:
-        exec(compile(source, f"{name}_0_13_2.py", "exec"), mod.__dict__)
+        exec(compile(source, f"{name}_{label}.py", "exec"), mod.__dict__)
     finally:
         del sys.modules[spec.name]
     return mod
 
 
-def _records_0_13_2():
-    """The record parser of every collector up to 0.13.2: its records.py with its own BlockFingerprint
-    (which has no `segments` field, so a block key of that name would be refused)."""
-    records = _module_0_13_2("records")
-    records.BlockFingerprint = _module_0_13_2("fingerprint").BlockFingerprint
+def _records_0_13_2(commit="7a5dcc8", label="0_13_2"):
+    """The record parser of every collector up to 0.13.2 (or of the release at `commit`): its records.py
+    with its own BlockFingerprint (which has no `segments` field, so a block key of that name would be
+    refused)."""
+    records = _module_0_13_2("records", commit, label)
+    records.BlockFingerprint = _module_0_13_2("fingerprint", commit, label).BlockFingerprint
     return records
 
 
@@ -225,3 +227,65 @@ def test_who_placed_the_cache_markers_travels_only_when_known():
     assert TurnRecord.from_dict(json.loads(json.dumps(rec.to_dict()))).cache_markers_from == "litellm"
     with pytest.raises(RecordError):
         TurnRecord.from_dict({**rec.to_dict(), "cache_markers_from": 1})
+
+
+# A system prompt with no number before its date, so the first value the masks replace is near the end: the
+# case where today's classifier and an older one would say different things.
+NO_EARLY_NUMBER = "Answer in the house style and cite the handbook section.\n" * 400 + "Today is 2026-12-08."
+
+
+@pytest.mark.parametrize("commit, label", [("7a5dcc8", "0_13_2"), ("b55d9a2", "0_14_0"), ("91fa353", "0_15_0")],
+                         ids=["0.13.2", "0.14.0", "0.15.0"])
+def test_an_older_collector_accepts_a_record_with_first_at_and_ignores_it(commit, label):
+    """A system block's first_at (#251) rides in its `volatile` list as `first_at:<any>,<date>,<id>`, never as
+    a key of its own: collectors up to 0.15.0 refuse unknown keys, and accept this one and ignore it. The
+    note is checked with that release's own classifier: it says the same with and without the entry."""
+    from prefixwise.fingerprint import Fingerprinter
+    from prefixwise.records import FIRST_AT_TAG
+
+    fp = Fingerprinter()
+    system = fp.fingerprint_block("system", 0, NO_EARLY_NUMBER)
+    rec = TurnRecord(provider="anthropic", api="chat", model=MODEL, session_id="s", agent_id="a", request_id="r",
+                     blocks=[system, fp.fingerprint_block("user", 1, "hi")])
+    assert rec.blocks[0].first_at and not rec.blocks[1].first_at
+    wire = json.loads(json.dumps(rec.to_dict()))
+    assert "first_at" not in wire["blocks"][0]
+    old_records = _records_0_13_2(commit, label)
+    old = old_records.TurnRecord.from_dict(json.loads(json.dumps(wire)))  # no RecordError
+    assert [b.raw for b in old.blocks] == [b.raw for b in rec.blocks]
+    assert any(k.startswith(FIRST_AT_TAG) for k in old.blocks[0].volatile)  # kept, and looked at by no one
+    plain = json.loads(json.dumps(wire))
+    for b in plain["blocks"]:
+        b["volatile"] = [k for k in b["volatile"] if not k.startswith(FIRST_AT_TAG)]
+    without = old_records.TurnRecord.from_dict(plain)
+    old_classifier = _module_0_13_2("classifier", commit, label)
+    assert (old_classifier._volatile_kinds(old.blocks, old.blocks)
+            == old_classifier._volatile_kinds(without.blocks, without.blocks))  # no note changes
+    new = TurnRecord.from_dict(wire)  # today's collector takes it back out
+    assert new.blocks[0].first_at == rec.blocks[0].first_at and new.blocks[0].volatile == rec.blocks[0].volatile
+
+
+@pytest.mark.parametrize("old", [False, True], ids=["today", "0.15.0"])
+def test_waited_on_and_first_at_ride_on_the_same_block(old):
+    """A request whose only block is the system prompt carries both entries on that one block: what the
+    conversation waited on (WAITED_TAG, on the last block) and the system prompt's first_at. Both come back
+    out with today's parser; 0.15.0's reads the waited-on label and ignores first_at."""
+    from prefixwise.fingerprint import Fingerprinter
+    from prefixwise.records import FIRST_AT_TAG, WAITED_TAG
+
+    rec = TurnRecord(provider="anthropic", api="chat", model=MODEL, session_id="s", agent_id="a", request_id="r",
+                     blocks=[Fingerprinter().fingerprint_block("system", 0, NO_EARLY_NUMBER)])
+    rec.facts.waited_on = "tool:Bash"
+    assert rec.blocks[0].first_at
+    wire = json.loads(json.dumps(rec.to_dict()))
+    entries = wire["blocks"][0]["volatile"]
+    assert WAITED_TAG + "tool:Bash" in entries and any(k.startswith(FIRST_AT_TAG) for k in entries)
+    parser = _records_0_13_2("91fa353", "0_15_0") if old else None
+    back = (parser.TurnRecord if old else TurnRecord).from_dict(json.loads(json.dumps(wire)))
+    assert back.facts.waited_on == "tool:Bash"
+    assert not any(k.startswith(WAITED_TAG) for k in back.blocks[0].volatile)
+    if old:
+        assert any(k.startswith(FIRST_AT_TAG) for k in back.blocks[0].volatile)  # kept, and ignored
+    else:
+        assert back.blocks[0].first_at == rec.blocks[0].first_at
+        assert back.blocks[0].volatile == rec.blocks[0].volatile
