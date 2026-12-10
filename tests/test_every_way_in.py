@@ -10,6 +10,15 @@ ledgers are compared whole: every column but the row and request ids and the mea
 The live ways in read the wall clock, so they run under a stand-in clock set to each event's times,
 as the import's own checks do. Differences that are intended are listed in ALLOWED, with the reason,
 so the list can only shrink and nothing differs silently.
+
+Some turns of every traffic end on a tool's result, so what a request waited on (`waited_on`,
+`tool:<name>`) is compared too, not only `message`. An edge that sends its records over HTTP to a
+collector (`collector_url`) is one of the ways in, since what travels in the record is what it can drop.
+
+Not covered here: `prefixwise.wrap`'s own patching of an SDK client and its stream tap. "recorder" below is
+the recorder wrap hands each call to (`Recorder.record`), called directly with the call's body and
+response; the patching is tested in tests/test_sdk.py. Gemini through wrap is the recorder too, as wrap
+does not take Gemini clients.
 """
 
 import datetime as _dt
@@ -23,7 +32,8 @@ from prefixwise.gateway_import import read_log, replay
 from prefixwise.ledger import Ledger
 from prefixwise.proxy import PrefixwiseProxy
 from prefixwise.sdk import Recorder
-from test_gateway_import import _Clock, _replay_clock, _traffic
+from test_gateway_import import T0, _Clock, _replay_clock, _response
+from test_invariants import MUTATIONS, _append_turn, _body
 
 AGENT = "agent-x"
 # Not compared: the row and request ids (random), and what each way in measures of its own work.
@@ -33,11 +43,66 @@ ALLOWED: dict[str, dict[str, str]] = {}
 
 
 def _rows(path: str) -> list[dict]:
-    with Ledger(path).reader() as conn:
-        conn.row_factory = None
-        cur = conn.execute("SELECT * FROM entries ORDER BY recorded_at, id")
-        names = [d[0] for d in cur.description]
-        return [{k: v for k, v in zip(names, r) if k not in NOT_COMPARED} for r in cur.fetchall()]
+    led = Ledger(path)
+    try:
+        with led.reader() as conn:
+            conn.row_factory = None
+            cur = conn.execute("SELECT * FROM entries ORDER BY recorded_at, id")
+            names = [d[0] for d in cur.description]
+            return [{k: v for k, v in zip(names, r) if k not in NOT_COMPARED} for r in cur.fetchall()]
+    finally:
+        led.close()
+
+
+def _waits_on_tools(rows: list[dict]) -> bool:
+    """The traffic did reach a tool's result: what is compared includes waited_on = tool:<name>."""
+    return any((r.get("waited_on") or "").startswith("tool:") for r in rows)
+
+
+def _append_tool_turn(body, provider, i):
+    """The next turn ending on a tool's result: the assistant calls a tool, and the request carries what
+    it returned."""
+    import copy
+
+    b = copy.deepcopy(body)
+    call_id, name = f"call_turn_{i}", ("grep", "read_file", "run_tests")[i % 3]
+    if provider == "anthropic":
+        b["messages"].append({"role": "assistant", "content": [
+            {"type": "tool_use", "id": call_id, "name": name, "input": {"q": f"step {i}"}}]})
+        b["messages"].append({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": call_id, "content": f"{name} output {i}. " * 20}]})
+    else:
+        b["messages"].append({"role": "assistant", "content": None, "tool_calls": [
+            {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps({"q": f"step {i}"})}}]})
+        b["messages"].append({"role": "tool", "tool_call_id": call_id, "content": f"{name} output {i}. " * 20})
+    return b
+
+
+def _traffic(seed, n_turns=10):
+    """Two sessions interleaved, as tests/test_gateway_import.py makes them (a random change or plain growth
+    each turn, random reads and gaps), with about half the turns, the first two always, ending on a tool's
+    result rather than a user's message."""
+    rng = random.Random(seed)
+    provider = rng.choice(["anthropic", "openai"])
+    traffic, t = [], T0
+    bodies = {s: _body(rng, provider, rng.randint(2, 4), 2, "2026-11-12T09:00:00Z") for s in ("conv-a", "conv-b")}
+    prompts = {s: 20_000 for s in bodies}
+    for i in range(n_turns):
+        s = rng.choice(list(bodies))
+        tool = i < 2 or rng.random() < 0.5
+        nxt = _append_tool_turn(bodies[s], provider, i) if tool else _append_turn(bodies[s])
+        if rng.random() < 0.5:
+            changed = rng.choice(MUTATIONS)(rng, nxt, provider)
+            nxt = changed[0] if changed else nxt
+        prompts[s] += 400
+        read = rng.choice([0, prompts[s] // 2, prompts[s] - 400])
+        t += rng.choice([2, 8, 30, 400])  # 400 s outlives a 5-minute cache
+        traffic.append({"start": t, "end": t + 1.5, "provider": provider, "body": nxt,
+                        "headers": {"x-prefixwise-session-id": s},
+                        "response": _response(provider, i, prompts[s], read)})
+        bodies[s] = nxt
+        t += 1.5
+    return traffic
 
 
 def _session(e) -> str:
@@ -66,6 +131,42 @@ def via_proxy(traffic, path, engine=""):
         p.close()
 
 
+def via_collector(traffic, path):
+    """An edge (a proxy with `collector_url`) sending each turn's record over HTTP to a collector in this
+    process (`prefixwise collect`), which writes the ledger: the record's wire form, every column of it."""
+    import threading
+    import time
+
+    from prefixwise.proxy import PrefixwiseHTTPServer, make_handler
+
+    clock = _Clock()
+    with _replay_clock(clock):
+        coll = PrefixwiseProxy(ledger_path=path, mock=True, engine="", kv_events="", fixes=(), otel="", collector_url="")
+        coll.collect_only = True
+        srv = PrefixwiseHTTPServer(("127.0.0.1", 0), make_handler(coll))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        edge = PrefixwiseProxy(ledger_path=path + ".edge", mock=False, upstream_url="http://live.invalid", engine="",
+                               kv_events="", fixes=(), otel="", collector_url=f"http://127.0.0.1:{srv.server_address[1]}")
+        try:
+            for n, e in enumerate(traffic, 1):
+                clock.now = e["start"]
+
+                def fake(provider, body, request_id, session_id, client_headers, api="chat", e=e):
+                    clock.now = e["end"]
+                    return 200, e["response"]
+                edge._forward = fake
+                edge.handle(e["provider"], e["body"], _headers(e))
+                deadline = time.monotonic() + 10
+                while coll.collector.stats["records"] < n:  # each record in, before the next call
+                    assert time.monotonic() < deadline, f"record {n} never reached the collector"
+                    time.sleep(0.01)
+            edge.close()
+            assert edge.collector.stats()["dropped"] == 0
+        finally:
+            srv.shutdown()
+            coll.close()
+
+
 def via_import(traffic, path, tmp_path, engine=None):
     log = tmp_path / (path.rsplit("/", 1)[-1] + ".jsonl")
     log.write_text("".join(json.dumps({"start_time": e["start"], "end_time": e["end"], "request": e["body"],
@@ -76,8 +177,8 @@ def via_import(traffic, path, tmp_path, engine=None):
     replay(entries, path, engine=engine)
 
 
-def via_sdk(traffic, path):
-    """prefixwise.wrap records a call after it returns: at its end, with its latency."""
+def via_recorder(traffic, path):
+    """The recorder prefixwise.wrap hands a call to once it returns: at its end, with its latency."""
     clock = _Clock()
     with _replay_clock(clock):
         rec = Recorder(path, agent_id=AGENT)
@@ -101,9 +202,10 @@ def _litellm_response(e) -> dict:
             "usage": usage.model_dump()}
 
 
-def via_litellm(traffic, path):
+def via_litellm(traffic, path, stream=False):
     """The LiteLLM callback, called as LiteLLM calls it: the body LiteLLM sent (complete_input_dict),
-    LiteLLM's response object, and the call's start and end."""
+    LiteLLM's response object, and the call's start and end. On a stream LiteLLM hands the body to the
+    call's pre-call hook only, not to its success event: the callback keeps it until then."""
     pytest.importorskip("litellm")
     from prefixwise.litellm_callback import PrefixwiseCallback
 
@@ -113,15 +215,19 @@ def via_litellm(traffic, path):
         for i, e in enumerate(traffic):
             body = e["body"]
             kwargs = {"model": f"{e['provider']}/{body['model']}", "messages": body.get("messages") or [],
-                      "litellm_call_id": f"call-{i}", "call_type": "completion", "stream": False,
+                      "litellm_call_id": f"call-{i}", "call_type": "completion", "stream": stream,
                       "litellm_params": {"custom_llm_provider": e["provider"],
                                          "metadata": {"session_id": _session(e), "agent_id": AGENT}},
                       "additional_args": {"complete_input_dict": body}}
             clock.now = e["start"]
             cb.log_pre_api_call(kwargs["model"], kwargs["messages"], kwargs)
+            if stream:
+                assert f"call-{i}" in cb._stream_bodies  # kept for the success event
+                kwargs = {**kwargs, "additional_args": {}}
             clock.now = e["end"]
             start, end = (_dt.datetime.fromtimestamp(t, _dt.timezone.utc) for t in (e["start"], e["end"]))
             cb.log_success_event(kwargs, _litellm_response(e), start, end)
+            assert not cb._stream_bodies  # let go once recorded
         cb.recorder.close()
 
 
@@ -156,8 +262,8 @@ def _differences(reference: list[dict], other: list[dict], allowed: dict) -> lis
     return out + _stale(allowed, seen)
 
 
-HOSTED = {"import": lambda t, p, tmp: via_import(t, p, tmp), "sdk": lambda t, p, tmp: via_sdk(t, p),
-          "litellm": lambda t, p, tmp: via_litellm(t, p)}
+HOSTED = {"import": lambda t, p, tmp: via_import(t, p, tmp), "recorder": lambda t, p, tmp: via_recorder(t, p),
+          "litellm": lambda t, p, tmp: via_litellm(t, p), "collector": lambda t, p, tmp: via_collector(t, p)}
 
 
 @pytest.mark.parametrize("way", HOSTED)
@@ -166,7 +272,9 @@ def test_every_way_in_gives_the_proxys_rows(way, seed, tmp_path):
     traffic = _traffic(seed, n_turns=10)
     via_proxy(traffic, str(tmp_path / "proxy.db"))
     HOSTED[way](traffic, str(tmp_path / f"{way}.db"), tmp_path)
-    diffs = _differences(_rows(str(tmp_path / "proxy.db")), _rows(str(tmp_path / f"{way}.db")), ALLOWED.get(way, {}))
+    reference = _rows(str(tmp_path / "proxy.db"))
+    assert _waits_on_tools(reference)
+    diffs = _differences(reference, _rows(str(tmp_path / f"{way}.db")), ALLOWED.get(way, {}))
     assert not diffs, f"{way}, seed {seed}:\n" + "\n".join(diffs[:20])
 
 
@@ -334,8 +442,8 @@ def via_proxy_streamed(traffic, path, engine=""):
             p.close()
 
 
-def via_sdk_streamed(traffic, path):
-    """prefixwise.wrap on a stream: the call's assembled response, recorded at its end."""
+def via_recorder_streamed(traffic, path):
+    """The recorder wrap hands a stream to: the call's assembled response, recorded at its end."""
     clock = _Clock()
     with _replay_clock(clock):
         rec = Recorder(path, agent_id=AGENT)
@@ -346,8 +454,9 @@ def via_sdk_streamed(traffic, path):
         rec.close()
 
 
-STREAMED = {"import": lambda t, p, tmp: via_import(t, p, tmp), "sdk": lambda t, p, tmp: via_sdk_streamed(t, p),
-            "litellm": lambda t, p, tmp: via_litellm(t, p)}
+STREAMED = {"import": lambda t, p, tmp: via_import(t, p, tmp),
+            "recorder": lambda t, p, tmp: via_recorder_streamed(t, p),
+            "litellm": lambda t, p, tmp: via_litellm(t, p, stream=True)}
 
 
 @pytest.mark.parametrize("way", STREAMED)
@@ -456,9 +565,18 @@ def _bedrock_traffic(seed, n_turns=10):
             st["tools"] = _FUNCTIONS[:len(st["tools"]) + 1]
         elif change == "history" and st["messages"]:
             st["messages"][0] = {"role": "user", "content": f"Rewritten question {i}. " * 30}
-        if st["messages"]:
-            st["messages"].append({"role": "assistant", "content": f"Answer {i}. " * 30})
-        st["messages"].append({"role": "user", "content": f"Question {i}. " * 30})
+        if i < 2 or rng.random() < 0.4:  # this turn ends on a tool's result (a Converse toolResult)
+            name = ("bash", "read_file", "search")[i % 3]
+            if not st["messages"]:
+                st["messages"].append({"role": "user", "content": f"Question {i}. " * 30})
+            st["messages"].append({"role": "assistant", "content": None, "tool_calls": [
+                {"id": f"tooluse_{i}", "type": "function",
+                 "function": {"name": name, "arguments": json.dumps({"arg": f"step {i}"})}}]})
+            st["messages"].append({"role": "tool", "tool_call_id": f"tooluse_{i}", "content": f"{name} output {i}. " * 20})
+        else:
+            if st["messages"]:
+                st["messages"].append({"role": "assistant", "content": f"Answer {i}. " * 30})
+            st["messages"].append({"role": "user", "content": f"Question {i}. " * 30})
         system = {"role": "system", "content": [{"type": "text", "cache_control": {"type": "ephemeral"},
                                                  "text": f"Today is 2026-12-{st['day']:02d}. " + "You are careful. " * 300}]}
         prompt[s] += 400
@@ -612,20 +730,31 @@ def via_wrap_bedrock(traffic, path):
 BEDROCK_ALLOWED: dict = {
     # On LiteLLM's completion route the callback judged a body rebuilt from the caller's messages, whose
     # blocks differ a little in size from the Converse body sent: one size estimate in the evidence differs
-    # ("about 11,717 tokens" against "about 11,713"), never a verdict or a count. Fixed in #299: delete this
-    # entry once that is merged (the test then says so).
+    # ("about 11,717 tokens" against "about 11,713"; each number within `_near`), never a verdict or a
+    # count. Fixed in #299: delete this entry once that is merged (the test then says so).
     "evidence": ("LiteLLM's completion route judged the caller's messages, not the body sent",
-                 lambda a, b: re.sub(r"[0-9,]+", "N", a or "") == re.sub(r"[0-9,]+", "N", b or "")),
+                 lambda a, b: _near_numbers(a, b)),
     # The same cause (#299), in the compaction columns 0.14.0 added: estimated from the blocks' sizes, they
-    # are a few tokens apart (2 to 19 on these traffics). Only a small difference between two counts.
+    # are a few tokens apart (2 to 19 on these traffics; up to about 100 once turns end on a tool's result,
+    # whose rebuilt block differs more). Only a small difference between two counts.
     "compaction_shrink_tokens": ("estimated from the rebuilt blocks' sizes (#299)", lambda a, b: _near(a, b)),
     "rebuild_overhang_tokens": ("estimated from the rebuilt blocks' sizes (#299)", lambda a, b: _near(a, b)),
 }
 
 
-def _near(a, b, tokens: int = 32) -> bool:
+def _near(a, b, tokens: int = 128) -> bool:
     """Two token counts a few tokens apart (never one missing, never a sign apart beyond that)."""
     return isinstance(a, int) and isinstance(b, int) and abs(a - b) <= tokens
+
+
+def _near_numbers(a, b) -> bool:
+    """The same sentence, each number in it a few tokens from the other's (`_near`, number by number)."""
+    split = re.compile(r"(\d[\d,]*)")
+    pa, pb = split.split(a or ""), split.split(b or "")
+    if len(pa) != len(pb):
+        return False
+    return all(x == y if i % 2 == 0 else _near(int(x.replace(",", "")), int(y.replace(",", "")))
+               for i, (x, y) in enumerate(zip(pa, pb)))
 
 
 def test_on_bedrock_wrap_gives_litellms_rows(tmp_path):
@@ -636,7 +765,7 @@ def test_on_bedrock_wrap_gives_litellms_rows(tmp_path):
         via_litellm_bedrock(traffic, str(tmp_path / f"litellm{seed}.db"))
         via_wrap_bedrock(traffic, str(tmp_path / f"wrap{seed}.db"))
         litellm_rows, wrap = _rows(str(tmp_path / f"litellm{seed}.db")), _rows(str(tmp_path / f"wrap{seed}.db"))
-        assert len(litellm_rows) == len(traffic)
+        assert len(litellm_rows) == len(traffic) and _waits_on_tools(litellm_rows)
         diffs, found = _compare(litellm_rows, wrap, BEDROCK_ALLOWED)
         seen |= found
         problems += [f"seed {seed}: {d}" for d in diffs]
@@ -673,9 +802,17 @@ def _gemini_traffic(seed, n_turns=10):
             st["decls"] = _DECLS[:len(st["decls"]) + 1]
         elif change == "history" and st["contents"]:
             st["contents"][0] = {"role": "user", "parts": [{"text": f"Rewritten question {i}. " * 30}]}
-        if st["contents"]:
-            st["contents"].append({"role": "model", "parts": [{"text": f"Answer {i}. " * 30}]})
-        st["contents"].append({"role": "user", "parts": [{"text": f"Question {i}. " * 30}]})
+        if i < 2 or rng.random() < 0.4:  # this turn ends on a tool's result (a functionResponse)
+            name = ("bash", "read", "search")[i % 3]
+            if not st["contents"]:
+                st["contents"].append({"role": "user", "parts": [{"text": f"Question {i}. " * 30}]})
+            st["contents"].append({"role": "model", "parts": [{"functionCall": {"name": name, "args": {"arg": f"step {i}"}}}]})
+            st["contents"].append({"role": "user", "parts": [{"functionResponse": {
+                "name": name, "response": {"output": f"{name} output {i}. " * 20}}}]})
+        else:
+            if st["contents"]:
+                st["contents"].append({"role": "model", "parts": [{"text": f"Answer {i}. " * 30}]})
+            st["contents"].append({"role": "user", "parts": [{"text": f"Question {i}. " * 30}]})
         body = {"systemInstruction": {"parts": [{"text": f"Today is 2026-12-{st['day']:02d}. " + "You are careful. " * 300}]},
                 "tools": [{"functionDeclarations": list(st["decls"])}],
                 "contents": [dict(c) for c in st["contents"]], "generationConfig": {"temperature": 0.2}}
@@ -757,7 +894,7 @@ def via_proxy_gemini(traffic, path):
         google.shutdown()
 
 
-def via_sdk_gemini(traffic, path):
+def via_recorder_gemini(traffic, path):
     clock = _Clock()
     with _replay_clock(clock):
         rec = Recorder(path, agent_id=AGENT)
@@ -779,17 +916,17 @@ GEMINI_ALLOWED: dict = {
 }
 
 
-def test_on_gemini_wrap_gives_the_proxys_rows(tmp_path):
+def test_on_gemini_the_recorder_gives_the_proxys_rows(tmp_path):
     """Several traffics in one test, so an allowed difference is checked across all of them."""
     seen, problems = set(), []
     for seed in range(8):
         traffic = _gemini_traffic(seed)
         via_proxy_gemini(traffic, str(tmp_path / f"proxy{seed}.db"))
-        via_sdk_gemini(traffic, str(tmp_path / f"sdk{seed}.db"))
+        via_recorder_gemini(traffic, str(tmp_path / f"sdk{seed}.db"))
         proxy_rows, sdk = _rows(str(tmp_path / f"proxy{seed}.db")), _rows(str(tmp_path / f"sdk{seed}.db"))
-        assert len(proxy_rows) == len(traffic)
+        assert len(proxy_rows) == len(traffic) and _waits_on_tools(proxy_rows)
         diffs, found = _compare(proxy_rows, sdk, GEMINI_ALLOWED)
         seen |= found
         problems += [f"seed {seed}: {d}" for d in diffs]
     problems += _stale(GEMINI_ALLOWED, seen)
-    assert not problems, "sdk (gemini):\n" + "\n".join(problems[:20])
+    assert not problems, "recorder (gemini):\n" + "\n".join(problems[:20])
