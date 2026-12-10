@@ -856,6 +856,9 @@ class PrefixwiseProxy:
         self.fixes = parse_fixes(fixes if fixes is not None else os.environ.get("PREFIXWISE_FIXES"))
         # Set by serve() from --auth-token / PREFIXWISE_AUTH_TOKEN; None = open.
         self.auth_token: str | None = None
+        # POST /api/v1/observe also takes this one (PREFIXWISE_OBSERVE_TOKEN), so a gateway plugin can
+        # be given a token that can only post events; None = only auth_token (if any) applies.
+        self.observe_token: str | None = None
         if hmac_key is None:
             # Every edge builds this class (serve, run, the vLLM middleware, wrap, the LiteLLM callback),
             # so the key is read here: read only in `serve`, it did nothing on the others. Pass b"" for
@@ -932,6 +935,7 @@ class PrefixwiseProxy:
         # Every read and write holds self._lock: the classifier must compare
         # a turn with the turn recorded just before it, never a torn state.
         self._lock = threading.Lock()  # edge state: requests in flight, recordings pending
+        self._observer = None  # POST /api/v1/observe: made on first use (the observer property)
         self._upstream = threading.local()  # last upstream response headers, per thread
         self._recording: dict[tuple, threading.Event] = {}  # streams ended for the client, not yet recorded
         # Anthropic message threads (prefixwise.threads): each thread's conversation, by response id, so a
@@ -945,9 +949,21 @@ class PrefixwiseProxy:
         # it can be compared. Every other conversation is hashed as it always was.
         self._thread_conversations: dict[tuple, float] = _SessionMap(MAX_SESSIONS)
 
+    @property
+    def observer(self):
+        """The queue behind POST /api/v1/observe (prefixwise.observe), made on first use."""
+        with self._lock:
+            if self._observer is None:
+                from .observe import Observer
+                self._observer = Observer(self)
+            return self._observer
+
     def close(self, timeout: float = 5.0) -> None:
-        """Flush records still on their way to a remote collector; stop the log consumer and the
-        KV-event reader."""
+        """Record the observed events still waiting; flush records still on their way to a remote
+        collector; stop the log consumer and the KV-event reader."""
+        observer = getattr(self, "_observer", None)
+        if observer is not None:  # first: its records go through the collector below
+            observer.close(timeout)
         if self.log_consumer is not None:
             self.log_consumer.stop(timeout)
         if getattr(self.collector, "remote", False):
@@ -1197,17 +1213,27 @@ class PrefixwiseProxy:
     # -- shared request path ---------------------------------------------------------
 
     def prepare(self, provider: str, body: dict, headers: dict[str, str] | None = None,
-                api: str = "chat", as_received: bool = False) -> dict:
+                api: str = "chat", as_received: bool = False, at: float | None = None,
+                observed: bool = False) -> dict:
         """Read identity, strip Prefixwise fields, chain diagnostics.
 
         Returns a context dict for forward/finalize. body itself is not
         mutated; ctx["forward_body"] is what the upstream receives.
         as_received: nothing is added to the request and no fix applies (Google Cloud's rawPredict,
         whose API is Google's: only Prefixwise's own fields are removed).
+
+        at: when the request was sent, for a request that happened earlier than now (an
+        observed gateway event, POST /api/v1/observe). The TTL and in-flight checks then use it,
+        and the caller sets ctx["span_end"] before finalize; the row is recorded at that time.
+        Default: now (the live proxy).
+        observed: the request is a record of one Prefixwise did not send (a gateway event, or a log
+        line replayed by `prefixwise import gateway`). Nothing is added to it and no fix applies, no
+        engine token is taken, and no stream being recorded is waited for. The engine the proxy is
+        configured with still says how the prompt is laid out, as `import gateway --engine` does.
         """
         issued: list = []  # engine-join tokens taken while preparing: released if preparing fails
         try:
-            return self._prepare(provider, body, headers, api, issued, as_received)
+            return self._prepare(provider, body, headers, api, issued, as_received, at, observed)
         except Exception:
             if self.engine_events is not None:
                 for token in issued:
@@ -1215,7 +1241,7 @@ class PrefixwiseProxy:
             raise
 
     def _prepare(self, provider: str, body: dict, headers: dict[str, str] | None, api: str, issued: list,
-                 as_received: bool = False) -> dict:
+                 as_received: bool = False, at: float | None = None, observed: bool = False) -> dict:
         t0 = time.perf_counter()  # Prefixwise's own time starts here: reading the request is its work too
         headers = {k.lower(): v for k, v in (headers or {}).items()}
         for h in ("x-prefixwise-session-id", "x-prefixwise-agent-id", "x-prefixwise-task-id"):
@@ -1265,13 +1291,13 @@ class PrefixwiseProxy:
         thread = thread_of(provider, body)
 
         def inject(field: str, value) -> bool:
-            if thread is not None or as_received or (provider, field) in self.rejected_fields:
+            if observed or thread is not None or as_received or (provider, field) in self.rejected_fields:
                 return False
             injected.setdefault(field, forward_body.get(field, _MISSING))
             forward_body[field] = value
             return True
         engine = self.engine_for(provider)
-        if engine is None and "session_id" in body and self._takes_session_id(provider):
+        if engine is None and "session_id" in body and not observed and self._takes_session_id(provider):
             # OpenRouter routes a conversation to the provider that holds its cache by the body
             # session_id: removing it would cost the hits Prefixwise then reports as routing misses.
             forward_body["session_id"] = body["session_id"]
@@ -1300,7 +1326,7 @@ class PrefixwiseProxy:
         # session only in an x-session-id header, and SGLang reads the session from the body alone (per
         # sglang#47763 sgl-router does not forward the header either; #45620 would read it). A client that sent
         # a body session_id the server then refused is not told to send one.
-        unprotected = (engine == "sglang" and self.sglang_session_radix and client_key is not None
+        unprotected = (engine == "sglang" and not observed and self.sglang_session_radix and client_key is not None
                        and not body.get("session_id") and "session_id" not in forward_body)
         warn = False
         if unprotected:
@@ -1315,14 +1341,16 @@ class PrefixwiseProxy:
         # Responses API only (it does not exist on /v1/chat/completions). A
         # client that sets its own comparison id keeps it.
         # (No fix on a thread request, for the reasons above.)
+        fixes = () if observed else self.fixes
         forward_body, fixes_applied = ((forward_body, []) if thread is not None or as_received
-                                       else apply_fixes(forward_body, self.fixes))
+                                       else apply_fixes(forward_body, fixes))
         compaction = bool(body.get("prefixwise_compaction_event", False)) \
             or headers.get("x-prefixwise-compaction-event") in ("1", "true")
         lane = (session_id, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
         # What is judged: the request as sent, except a thread's continue request, which is judged as
         # the whole conversation it stands for (blocks, facts, parameters, its conversation and lane).
-        judge_body, thread_ctx = (None, None) if thread is None else self._thread_view(thread, forward_body, lane)
+        judge_body, thread_ctx = (None, None) if thread is None else self._thread_view(
+            thread, forward_body, lane, wait=not observed)
         judged = judge_body if judge_body is not None else forward_body
         # Only the system blocks and the opening message are fingerprinted here (cheap; a block's
         # hash does not depend on its position), to find this request's conversation.
@@ -1338,7 +1366,8 @@ class PrefixwiseProxy:
         # input: its conversation is its parent response's), and wait for that conversation's
         # previous turn if its stream ended but is still being recorded.
         thread_key = (lane, self._stitched_opening(body["previous_response_id"]) if stitched else identity[0])
-        self._await_recording(lane, thread_key, stitched)
+        if not observed:  # an observed event's previous turn was recorded, in order, by this same thread
+            self._await_recording(lane, thread_key, stitched)
         if stitched:
             thread_key = (lane, self._stitched_opening(body["previous_response_id"]))
         # Chain the provider's diagnostics to the previous turn of this request's own
@@ -1364,7 +1393,7 @@ class PrefixwiseProxy:
         # Responses API without the key mostly read nothing even for one conversation alone, and read the
         # prefix with it (fixes.py, FIX_STATUS). OpenAI's own models only (another server may refuse the
         # field); never over a key the client set; never without a conversation id.
-        if ("cache_key" in self.fixes and provider == "openai" and engine is None
+        if ("cache_key" in fixes and provider == "openai" and engine is None
                 and openai_model(str(body.get("model", ""))) and "prompt_cache_key" not in body
                 and session_id != self.default_session and not session_is_user):
             # Not on an end-user id alone: one person's parallel sessions and subagents would share one
@@ -1382,13 +1411,13 @@ class PrefixwiseProxy:
         facts = body_facts(provider, judged, model=str(body.get("model", "")), credential=credential,
                            hmac_key=hmac_key, rendered=thread_lane)
         facts.session_unprotected = unprotected
-        facts.no_prefix_cache = self.no_prefix_cache and self.engine_for(provider) == "sglang"
-        sent = time.time()
+        facts.no_prefix_cache = self.no_prefix_cache and engine == "sglang"
+        sent = time.time() if at is None else at
         unmarked = None
         # Anthropic's own cache only: a self-hosted engine caches prefixes by itself and may refuse the
         # field (and the in-process middleware has no resend to fall back on).
-        if ("auto_breakpoints" in self.fixes and provider == "anthropic" and facts.prefix_key_masked
-                and thread is None and not as_received and self.engine_for(provider) is None
+        if ("auto_breakpoints" in fixes and provider == "anthropic" and facts.prefix_key_masked
+                and thread is None and not as_received and engine is None
                 and (provider, "auto_breakpoints") not in self.rejected_fields):
             # A write pays only when read: place markers only when this edge saw the same tools and
             # system prompt (this session's previous turn, or another session's) within the cache TTL.
@@ -1427,7 +1456,7 @@ class PrefixwiseProxy:
                                                   "id" if seen[4] == facts.prefix_key_masked_id else "mixed")
         return {
             "provider": provider, "api": api, "body": body, "headers": headers,
-            "facts": facts, "sent_at": sent,
+            "facts": facts, "sent_at": sent, "event_at": at, "observed": observed,
             "forward_body": forward_body, "session_id": session_id,
             # a thread's request as judged (prefixwise.threads), and where it stands in its thread
             "judge_body": judge_body, "thread": thread_ctx, "thread_lane": thread_lane,
@@ -1466,7 +1495,8 @@ class PrefixwiseProxy:
             seen = self._thread_conversations.get(key)
         return seen is not None and now - seen <= self.threads.ttl
 
-    def _thread_view(self, thread: dict, forward_body: dict, lane: tuple) -> tuple[dict, dict]:
+    def _thread_view(self, thread: dict, forward_body: dict, lane: tuple,
+                     wait: bool = True) -> tuple[dict, dict]:
         """A thread request as it is judged, and where it stands in its thread. A create request is
         the full request it is. A continue request is the conversation stored for its previous response
         plus its own messages, under the thread's system prompt, tools and fixed fields; when that
@@ -1478,7 +1508,7 @@ class PrefixwiseProxy:
         prev = thread.get("previous_message_id")
         prev = str(prev) if prev else ""
         found = self.threads.expand(prev, forward_body) if prev else None
-        if found is None and prev:
+        if found is None and prev and wait:
             # The previous response's stream may have ended for the client and not be recorded yet:
             # wait for that recording (and no other), then look again.
             with self._lock:
@@ -1586,7 +1616,8 @@ class PrefixwiseProxy:
         rec = self._record(ctx, status, fps, usage=usage, payload=payload, engine_verdict=verdict)
         if rec.azure_model and getattr(self.collector, "remote", False):
             self._warn_azure_pricing(rec)  # (a local collector warns as it prices)
-        result, entry = self.collector.ingest(rec)
+        at = self._event_at(ctx)  # only for an observed event: live calls stay ingest(rec)
+        result, entry = self.collector.ingest(rec, at=at) if at is not None else self.collector.ingest(rec)
         with self._lock:
             self._release_prefix(ctx, done_session=ctx["session_id"])
         self._keep_thread_turn(ctx, status, payload)  # (the store has its own lock)
@@ -1697,6 +1728,14 @@ class PrefixwiseProxy:
                     "recorded": False, "response": payload}, None
 
     @staticmethod
+    def _event_at(ctx: dict) -> float | None:
+        """The row's time for a request prepared with an explicit `at` (an observed event): when
+        it ended. None (now) for live traffic."""
+        if ctx.get("event_at") is None:
+            return None
+        return ctx.get("span_end") or ctx["event_at"]
+
+    @staticmethod
     def _overhead_ms(ctx: dict) -> float | None:
         """Prefixwise's own time: everything since the request arrived, minus upstream."""
         if "t0" not in ctx or ctx.get("upstream_ms") is None:
@@ -1761,7 +1800,9 @@ class PrefixwiseProxy:
             self._release_prefix(ctx)
         entry = None
         try:
-            entry = self.collector.ingest_failure(rec)
+            at = self._event_at(ctx)
+            entry = (self.collector.ingest_failure(rec, at=at) if at is not None
+                     else self.collector.ingest_failure(rec))
         except Exception as exc:
             print(f"prefixwise: failure for {ctx['request_id']} not recorded: {type(exc).__name__}",
                   file=sys.stderr, flush=True)
@@ -2447,6 +2488,8 @@ class PrefixwiseProxy:
 
 
 MAX_BODY_BYTES = int(os.environ.get("PREFIXWISE_MAX_BODY_BYTES", str(32 * 1024 * 1024)))
+# POST /api/v1/observe: a gateway's events, up to 1,000 per post (each with its request body).
+OBSERVE_MAX_BYTES = int(os.environ.get("PREFIXWISE_OBSERVE_MAX_BYTES", str(MAX_BODY_BYTES)))
 
 
 MAX_ID_CHARS = 256  # session / agent / task ids: labels, not payloads
@@ -2781,6 +2824,43 @@ def make_handler(proxy: PrefixwiseProxy):
             self._json(401, _error(401, "missing or wrong X-Prefixwise-Token"))
             return False
 
+        def _observe_authorized(self) -> bool:
+            """POST /api/v1/observe: the proxy's X-Prefixwise-Token, or the observe token
+            (PREFIXWISE_OBSERVE_TOKEN), each in X-Prefixwise-Token or Authorization: Bearer, which
+            is what gateway plugins can usually set. Open only when neither token is set."""
+            tokens = [t for t in (getattr(proxy, "auth_token", None), getattr(proxy, "observe_token", None)) if t]
+            if not tokens:
+                return True
+            auth = self.headers.get("Authorization") or ""
+            given = [g for g in (self.headers.get("X-Prefixwise-Token") or "",
+                                 auth[7:] if auth[:7].lower() == "bearer " else "") if g]
+            # every pair compared, constant-time each: which token matched is not timed
+            if sum(hmac.compare_digest(g.encode(), t.encode()) for g in given for t in tokens):
+                return True
+            self._json(401, _error(401, "missing or wrong token: send Authorization: Bearer <token> "
+                                        "(PREFIXWISE_OBSERVE_TOKEN or the proxy's auth token)"))
+            return False
+
+        def _observe(self):
+            """POST /api/v1/observe: read, check, hand to the observer; 202 at once."""
+            if not self._observe_authorized():
+                return
+            try:
+                body = json.loads(self._read_body(OBSERVE_MAX_BYTES) or b"null")
+            except ClientError as exc:
+                code = 413 if isinstance(exc, BodyTooLarge) else 400
+                return self._json(code, _error(code, str(exc)))
+            except ValueError as exc:
+                return self._json(400, _error(400, f"invalid JSON body: {exc}"))
+            except OSError:
+                self.close_connection = True
+                return
+            try:
+                return self._json(*api.post(proxy, api.PREFIX + "/observe", body))
+            except Exception as exc:
+                print(f"prefixwise: internal error on /api/v1/observe: {type(exc).__name__}", file=sys.stderr)
+                return self._json(500, _error(500, "internal error in the Prefixwise API"))
+
         def _client_headers(self) -> dict[str, str]:
             # Our internal query carrier can never be set by the client.
             headers = {k.lower(): v for k, v in self.headers.items() if k.lower() != QUERY_KEY}
@@ -2789,26 +2869,27 @@ def make_handler(proxy: PrefixwiseProxy):
                 headers[QUERY_KEY] = query
             return headers
 
-        def _read_body(self) -> bytes:
+        def _read_body(self, limit: int | None = None) -> bytes:
             """The request body, by Content-Length or, when the client sends Transfer-Encoding: chunked
             (Envoy-based gateways do, e.g. Plano), by chunks. Reading only Content-Length there would
             forward an empty body. Raises ClientError on a malformed or oversized body; OSError when
             the client stalls or hangs up."""
+            limit = MAX_BODY_BYTES if limit is None else limit  # read now: settable at runtime
             codings = [t.strip().lower() for v in (self.headers.get_all("Transfer-Encoding") or [])
                        for t in v.split(",") if t.strip()]
             if codings:
                 if codings != ["chunked"]:  # a compressed body would reach the classifier undecoded
                     raise ClientError("unsupported Transfer-Encoding: only chunked is accepted")
                 self.close_connection = True  # the connection's framing is ours to end
-                return _read_chunked(self.rfile, MAX_BODY_BYTES)
+                return _read_chunked(self.rfile, limit)
             try:
                 length = int(self.headers.get("Content-Length", 0) or 0)
             except ValueError:
                 raise ClientError("Content-Length is not a number")
             if length < 0:
                 raise ClientError("Content-Length is negative")
-            if length > MAX_BODY_BYTES:
-                raise BodyTooLarge(f"body larger than {MAX_BODY_BYTES} bytes")
+            if length > limit:
+                raise BodyTooLarge(f"body larger than {limit} bytes")
             return self.rfile.read(length)
 
         def _passthrough(self, method: str):
@@ -2847,6 +2928,8 @@ def make_handler(proxy: PrefixwiseProxy):
                     health["ingest"] = dict(proxy.collector.stats)
                     if proxy.log_consumer is not None:
                         health["log"] = {k: v for k, v in proxy.log_consumer.snapshot().items() if k != "last_error"}
+                if proxy._observer is not None:  # counts only
+                    health["observe"] = proxy._observer.snapshot()
                 return self._json(200, health)
             if path == "/metrics":
                 if not self._authorized(bearer=True):
@@ -2917,6 +3000,8 @@ def make_handler(proxy: PrefixwiseProxy):
 
         def do_POST(self):
             path, _ = route(self.path)
+            if path.rstrip("/") == api.PREFIX + "/observe":  # its own token; served on edges too
+                return self._observe()
             if path.startswith(api.PREFIX + "/"):
                 if not self._authorized():
                     return
@@ -3174,7 +3259,7 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
           engine: str | None = None, kv_events: str | None = None, full_attention: bool | None = None,
           otel: bool | str | None = None, collector_url: str | None = None, collect_only: bool = False,
           ready=None, log_url: str | None = None, log_partitions: str | None = None,
-          sinks: list[str] | None = None):
+          sinks: list[str] | None = None, observe_token: str | None = None):
     """Run the proxy until interrupted. Settings fall back to PREFIXWISE_* env vars.
     collect_only: `prefixwise collect`, a collector with no upstream; with log_url it also reads the
     record log's partitions (log_partitions: '0-7'; default all). ready: called with the bound port
@@ -3207,6 +3292,7 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
         from .otel import install_provider
         otel_where = install_provider()
     proxy.auth_token = auth_token or os.environ.get("PREFIXWISE_AUTH_TOKEN") or None
+    proxy.observe_token = observe_token or os.environ.get("PREFIXWISE_OBSERVE_TOKEN") or None
     exposed = not _is_loopback(host)
     if exposed and collect_only and not proxy.auth_token and not allow_unauthenticated:
         # Anyone who can reach the port could write rows into the fleet's ledger.
@@ -3239,7 +3325,7 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
         else:
             print("  edges:    PREFIXWISE_COLLECTOR=http://<this host>:<port> prefixwise serve ... "
                   "(PREFIXWISE_COLLECTOR_TOKEN for the token)")
-        print("  POST /api/v1/ingest   GET /api/v1/*  GET /metrics  GET /health", flush=True)
+        print("  POST /api/v1/ingest   POST /api/v1/observe   GET /api/v1/*  GET /metrics  GET /health", flush=True)
     elif not quiet:
         target = "MOCK upstream (synthetic usage, no API calls)" if proxy.mock else proxy.upstream_url
         if proxy.mock and proxy.upstream_url:  # asked for by --mock or PREFIXWISE_MOCK_UPSTREAM=1
@@ -3281,6 +3367,8 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
             print("  note:     set PREFIXWISE_HMAC_KEY (any long random string) so hashes of short prompt blocks "
                   "cannot be guessed")
         print("  POST /v1/chat/completions  POST /v1/responses  POST /v1/messages  POST /tasks")
+        print("  POST /api/v1/observe (gateway events"
+              + (", Authorization: Bearer $PREFIXWISE_OBSERVE_TOKEN" if proxy.observe_token else "") + ")")
         print("  GET  /ledger  GET /requests/<id>  GET /metrics  GET /health  GET /api/v1")
         here = _client_url(host, server.server_address[1])
         print(f"  clients:  OPENAI_BASE_URL={here}/v1  ANTHROPIC_BASE_URL={here}", flush=True)
