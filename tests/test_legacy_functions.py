@@ -61,3 +61,40 @@ def test_canonical_tools_orders_the_functions_list():
     assert body["functions"][0] is WEATHER  # the client's body is not changed
     result, entry = _second([WEATHER, TIME], [TIME, WEATHER], fixes=("canonical_tools",))
     assert result["cause"] == "none" and entry.fixes == "canonical_tools"
+
+
+def _restart(first_functions, second_functions, key="functions"):
+    """Two sessions whose system prompts differ only in a time: the second one's first request, its cause
+    and detail. The detail `volatile_prefix_at_start` says the other session had the same model, tools and
+    system prompt except for that time, so it holds only when the function lists match too."""
+    p = PrefixwiseProxy(upstream_url="http://unused", api_key="k")
+    usages = [{"prompt_tokens": 3000, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 0}}] * 2
+
+    def fake(provider, body, request_id, session_id, client_headers, api="chat"):
+        return 200, {"id": "chatcmpl-" + request_id[:8], "usage": usages.pop(0)}
+    p._forward = fake
+
+    def req(session, stamp, functions):
+        body = {"model": "gpt-5.6-luna", key: functions,
+                "messages": [{"role": "system", "content": f"Current time: {stamp}. You are careful. " * 20},
+                             {"role": "user", "content": "hi"}]}
+        res, entry = p.handle("openai", body, {"x-prefixwise-session-id": session})
+        return res["cause"], entry.detail
+    req("s1", "2026-11-09 07:15:00", first_functions)
+    return req("s2", "2026-11-09 07:15:30", second_functions)
+
+
+def test_another_sessions_prefix_counts_its_functions():
+    assert _restart([WEATHER], [WEATHER]) == ("first_write", "volatile_prefix_at_start")
+    assert _restart([WEATHER], [TIME]) == ("first_write", None)  # different functions: a different prefix
+    # the same as when the catalogs are sent as tools
+    as_tools = [{"type": "function", "function": f} for f in (WEATHER, TIME)]
+    assert _restart(as_tools[:1], as_tools[1:], key="tools") == ("first_write", None)
+
+
+def test_a_function_result_names_the_function_it_waited_on():
+    p = PrefixwiseProxy(mock=True)
+    _, entry = p.handle("openai", {"model": "gpt-5", "session_id": "s", "functions": [WEATHER], "messages": [
+        *FIRST, {"role": "assistant", "content": None, "function_call": {"name": "get_weather", "arguments": "{}"}},
+        {"role": "function", "name": "get_weather", "content": "sunny"}]})
+    assert entry.waited_on == "tool:get_weather"
