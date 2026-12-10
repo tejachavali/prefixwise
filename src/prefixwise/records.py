@@ -18,8 +18,9 @@ does not know, so a new field is left out when it holds its default (an older co
 reads the record), and a block's unspaced hash, which every block carries, travels inside a field an
 older collector already reads (UNSPACED_TAG), as do a large block's segment digests (SEGMENTS_TAG),
 the marker on a Responses request's top-level instructions (INSTRUCTIONS_TAG), what the conversation
-waited on (WAITED_TAG), the marker of Anthropic's async wait tool (WAIT_TOOL_TAG), and the request's owner
-and the edge that saw it (ROW_TAGS: labels the gateway or the caller chose, and a name and version, never prompt text).
+waited on (WAITED_TAG), the marker of Anthropic's async wait tool (WAIT_TOOL_TAG), where a system block's first
+volatile value sits (FIRST_AT_TAG), and the request's owner and the edge that saw it (ROW_TAGS: labels the gateway
+or the caller chose, and a name and version, never prompt text).
 """
 
 from __future__ import annotations
@@ -125,9 +126,13 @@ def _take_marker(blocks: list, tag: str, at: int | None, valid, what: str) -> st
         raise RecordError(f"{what} is malformed, repeated, or not on the block it belongs on")
     blocks[i].volatile = [k for k in blocks[i].volatile if k != entry]
     return entry[len(tag):]
-# A system block's first_at travels the same way, for the same reason.
+
+
+# A system block's first_at (BlockFingerprint.first_at, after 0.17.0) travels the same way: FIRST_AT_TAG + the
+# three positions in that block's `volatile` list, never as a block key, which a collector up to 0.17.0 refuses.
+# Such a collector accepts the record and ignores the entry; a later one takes it back out. Numbers, never text.
 FIRST_AT_TAG = "first_at:"
-_FIRST_AT = re.compile(r"(?:-1|\d{1,4})(?:,(?:-1|\d{1,4})){2}")
+_FIRST_AT = re.compile(r"(?:-1|1000|\d{1,3})(?:,(?:-1|1000|\d{1,3})){2}")
 
 # Prompt-affecting request parameters the classifier compares (RequestSnapshot.params). A change
 # in one of these re-renders the prompt without changing any block.

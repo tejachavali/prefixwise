@@ -542,7 +542,7 @@ class BlockFingerprint:
     # Not part of the block's identity. On the wire it rides in `volatile` (records.HEAD_TAG).
     head: str = field(default="", compare=False, repr=False)
     # A system block: where its first volatile value sits (first_volatile), as "any,date,id". Numbers only,
-    # nothing of the text; "" elsewhere and from an edge older than this field (0.13.0 and before).
+    # nothing of the text; "" elsewhere and from an edge older than this field (0.15.0 and before).
     first_at: str = ""
 
 
