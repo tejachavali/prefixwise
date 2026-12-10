@@ -804,6 +804,71 @@ def test_claude_on_bedrock_converse_is_classified_from_the_converse_body():
     assert _marks(body) == [("system", 0), ("messages[2]", 1)]  # each cachePoint on the block before it
 
 
+def test_claude_on_bedrock_through_completion_is_classified_from_the_converse_body_sent():
+    """completion() to Bedrock: LiteLLM sends a Converse body (logged as JSON text) built from the caller's
+    messages, with any cachePoint it injected. The call is judged from that body, as on the Messages route
+    and as prefixwise.wrap judges a boto3 call, not from the caller's messages rebuilt (#275: the two
+    differed in their blocks' sizes, and the messages lack an injected point)."""
+    spy = _Spy()
+    c = PrefixwiseCallback(recorder=spy)
+    usage = {"prompt_tokens": 10, "completion_tokens": 1, "cache_read_input_tokens": 0}
+    caller = [{"role": "user", "content": "q1"}]  # no cache_control: LiteLLM's injected point is in the body only
+    c._record(_kwargs(model="bedrock/anthropic.claude-sonnet-4-5", messages=caller,
+                      additional_args={"complete_input_dict": json.dumps(_CONVERSE)},
+                      litellm_params={"custom_llm_provider": "bedrock", "metadata": {}}),
+              _response(usage), None, None)
+    provider, body, _, kw = spy.calls[0]
+    assert provider == "anthropic"
+    assert body["system"] == [{"type": "text", "text": "SYSTEM PROMPT", "cache_control": {"type": "ephemeral"}}]
+    assert [b["type"] for m in body["messages"] for b in m["content"]] == ["text", "tool_use", "tool_result", "text"]
+    assert _marks(body) == [("system", 0), ("messages[2]", 1)]
+    # The caller placed no marker: the body's cachePoints are LiteLLM's (its cache_control_injection_points).
+    assert kw.get("cache_markers_from") == "litellm"
+    # One the caller marked itself is not LiteLLM's.
+    spy.calls.clear()
+    marked = [{"role": "user", "content": [{"type": "text", "text": "q1", "cache_control": {"type": "ephemeral"}}]}]
+    c._record(_kwargs(model="bedrock/anthropic.claude-sonnet-4-5", messages=marked,
+                      additional_args={"complete_input_dict": json.dumps(_CONVERSE)},
+                      litellm_params={"custom_llm_provider": "bedrock", "metadata": {}}),
+              _response(usage), None, None)
+    assert "cache_markers_from" not in spy.calls[0][3]
+
+
+@pytest.mark.parametrize("call_type", ["completion", "anthropic_messages"])
+def test_a_changed_output_config_on_bedrock_is_a_parameter_change(call_type):
+    """LiteLLM sends `outputConfig.textFormat` to Bedrock for response_format=json_schema on Claude. It is read
+    as prefixwise.wrap reads a boto3 call (bedrock.converse_request: Anthropic's output_config), so a schema
+    changed between turns is param_rendered here too, not a routing_miss."""
+    c = PrefixwiseCallback(recorder=Recorder(":memory:"))
+    caller = [{"role": "user", "content": "q1"}]
+
+    def turn(schema, usage):
+        sent = {**_CONVERSE, "outputConfig": {"textFormat": {"type": "json_schema", "structure": {
+            "jsonSchema": {"name": "out", "schema": json.dumps(schema)}}}}}
+        c._record(_kwargs(model="bedrock/anthropic.claude-sonnet-4-5", messages=caller, call_type=call_type,
+                          additional_args={"complete_input_dict": json.dumps(sent)},
+                          litellm_params={"custom_llm_provider": "bedrock", "metadata": {"session_id": "s"}}),
+                  _response({"prompt_tokens": 2000, "completion_tokens": 1, **usage}), None, None)
+    turn({"type": "object"}, {"cache_creation_input_tokens": 1900, "cache_read_input_tokens": 0})
+    turn({"type": "object", "required": ["a"]}, {"cache_creation_input_tokens": 1900, "cache_read_input_tokens": 0})
+    assert [r[4] for r in rows(c, 2)] == ["first_write", "param_rendered"]
+
+
+def test_a_converse_shaped_body_with_no_messages_is_not_judged_as_an_empty_request():
+    """A body that has Converse's fields but no messages list is not what reached Bedrock as a request:
+    the caller's messages are judged, as before."""
+    spy = _Spy()
+    c = PrefixwiseCallback(recorder=spy)
+    caller = [{"role": "user", "content": "q1"}]
+    c._record(_kwargs(model="bedrock/anthropic.claude-sonnet-4-5", messages=caller,
+                      additional_args={"complete_input_dict": json.dumps({"system": [{"text": "s"}],
+                                                                          "inferenceConfig": {"maxTokens": 9}})},
+                      litellm_params={"custom_llm_provider": "bedrock", "metadata": {}}),
+              _response({"prompt_tokens": 10, "completion_tokens": 1}), None, None)
+    _, body, _, _ = spy.calls[0]
+    assert body["messages"] == [{"role": "user", "content": [{"type": "text", "text": "q1"}]}]  # the caller's
+
+
 def test_claude_sent_as_a_chat_completion_keeps_its_breakpoints():
     # OpenRouter: LiteLLM translated the call to a chat completion, cache_control markers included.
     spy = _Spy()
