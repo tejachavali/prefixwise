@@ -229,25 +229,63 @@ def test_who_placed_the_cache_markers_travels_only_when_known():
         TurnRecord.from_dict({**rec.to_dict(), "cache_markers_from": 1})
 
 
+# A system prompt with no number before its date, so the first value the masks replace is near the end: the
+# case where today's classifier and an older one would say different things.
+NO_EARLY_NUMBER = "Answer in the house style and cite the handbook section.\n" * 400 + "Today is 2026-12-08."
+
+
 @pytest.mark.parametrize("commit, label", [("7a5dcc8", "0_13_2"), ("b55d9a2", "0_14_0"), ("91fa353", "0_15_0")],
                          ids=["0.13.2", "0.14.0", "0.15.0"])
 def test_an_older_collector_accepts_a_record_with_first_at_and_ignores_it(commit, label):
     """A system block's first_at (#251) rides in its `volatile` list as `first_at:<any>,<date>,<id>`, never as
-    a key of its own: collectors up to 0.15.0 refuse unknown keys, and accept this one and ignore it."""
-    from prefixwise.classifier import _volatile_kinds
+    a key of its own: collectors up to 0.15.0 refuse unknown keys, and accept this one and ignore it. The
+    note is checked with that release's own classifier: it says the same with and without the entry."""
     from prefixwise.fingerprint import Fingerprinter
     from prefixwise.records import FIRST_AT_TAG
 
     fp = Fingerprinter()
-    system = fp.fingerprint_block("system", 0, LONG_SYSTEM + "\nToday is 2026-12-08.")
+    system = fp.fingerprint_block("system", 0, NO_EARLY_NUMBER)
     rec = TurnRecord(provider="anthropic", api="chat", model=MODEL, session_id="s", agent_id="a", request_id="r",
                      blocks=[system, fp.fingerprint_block("user", 1, "hi")])
     assert rec.blocks[0].first_at and not rec.blocks[1].first_at
     wire = json.loads(json.dumps(rec.to_dict()))
     assert "first_at" not in wire["blocks"][0]
-    old = _records_0_13_2(commit, label).TurnRecord.from_dict(json.loads(json.dumps(wire)))  # no RecordError
+    old_records = _records_0_13_2(commit, label)
+    old = old_records.TurnRecord.from_dict(json.loads(json.dumps(wire)))  # no RecordError
     assert [b.raw for b in old.blocks] == [b.raw for b in rec.blocks]
     assert any(k.startswith(FIRST_AT_TAG) for k in old.blocks[0].volatile)  # kept, and looked at by no one
-    assert _volatile_kinds(old.blocks, old.blocks) == _volatile_kinds(rec.blocks, rec.blocks)  # no note changes
+    plain = json.loads(json.dumps(wire))
+    for b in plain["blocks"]:
+        b["volatile"] = [k for k in b["volatile"] if not k.startswith(FIRST_AT_TAG)]
+    without = old_records.TurnRecord.from_dict(plain)
+    old_classifier = _module_0_13_2("classifier", commit, label)
+    assert (old_classifier._volatile_kinds(old.blocks, old.blocks)
+            == old_classifier._volatile_kinds(without.blocks, without.blocks))  # no note changes
     new = TurnRecord.from_dict(wire)  # today's collector takes it back out
     assert new.blocks[0].first_at == rec.blocks[0].first_at and new.blocks[0].volatile == rec.blocks[0].volatile
+
+
+@pytest.mark.parametrize("old", [False, True], ids=["today", "0.15.0"])
+def test_waited_on_and_first_at_ride_on_the_same_block(old):
+    """A request whose only block is the system prompt carries both entries on that one block: what the
+    conversation waited on (WAITED_TAG, on the last block) and the system prompt's first_at. Both come back
+    out with today's parser; 0.15.0's reads the waited-on label and ignores first_at."""
+    from prefixwise.fingerprint import Fingerprinter
+    from prefixwise.records import FIRST_AT_TAG, WAITED_TAG
+
+    rec = TurnRecord(provider="anthropic", api="chat", model=MODEL, session_id="s", agent_id="a", request_id="r",
+                     blocks=[Fingerprinter().fingerprint_block("system", 0, NO_EARLY_NUMBER)])
+    rec.facts.waited_on = "tool:Bash"
+    assert rec.blocks[0].first_at
+    wire = json.loads(json.dumps(rec.to_dict()))
+    entries = wire["blocks"][0]["volatile"]
+    assert WAITED_TAG + "tool:Bash" in entries and any(k.startswith(FIRST_AT_TAG) for k in entries)
+    parser = _records_0_13_2("91fa353", "0_15_0") if old else None
+    back = (parser.TurnRecord if old else TurnRecord).from_dict(json.loads(json.dumps(wire)))
+    assert back.facts.waited_on == "tool:Bash"
+    assert not any(k.startswith(WAITED_TAG) for k in back.blocks[0].volatile)
+    if old:
+        assert any(k.startswith(FIRST_AT_TAG) for k in back.blocks[0].volatile)  # kept, and ignored
+    else:
+        assert back.blocks[0].first_at == rec.blocks[0].first_at
+        assert back.blocks[0].volatile == rec.blocks[0].volatile

@@ -531,7 +531,7 @@ class BlockFingerprint:
     # rides in `volatile` (records.SEGMENTS_TAG), never as a key of its own.
     segments: str = field(default="", compare=False, repr=False)
     # A system block: where its first volatile value sits (first_volatile), as "any,date,id". Numbers only,
-    # nothing of the text; "" elsewhere and from an edge older than this field (0.13.0 and before).
+    # nothing of the text; "" elsewhere and from an edge older than this field (0.15.0 and before).
     first_at: str = ""
 
 

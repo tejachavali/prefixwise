@@ -113,8 +113,8 @@ flowchart LR
   prompt-affecting parameters, the provider's usage, the engine join's verdict, and a large system or
   tool block's segment digests (keyed with a salt that never leaves the edge's process), and what the
   conversation waited on (a label, or a tool's name). A system block also carries `first_at`, three
-  numbers for where its first volatile value, first date and first id sit (`docs/ALGORITHM.md`); nothing
-  of the text. Never text.
+  numbers for where its first volatile value, first date and first id sit (`docs/ALGORITHM.md`), nothing
+  of the text.
   It is versioned, and a collector refuses a version it does not read; a field added later rides
   inside one an older collector already reads (`UNSPACED_TAG`, `SEGMENTS_TAG`, `INSTRUCTIONS_TAG`,
   `WAITED_TAG`, `FIRST_AT_TAG` in a block's volatile kinds), so an edge can be upgraded before its collector.
