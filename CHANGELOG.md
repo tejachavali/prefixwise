@@ -5,6 +5,7 @@
 **New:**
 
 - **The fix advice says where `--fix` works (#184).** `prefixwise report` and `prefixwise fixes` told everyone to run `prefixwise serve --fix ...`, including people recording through `prefixwise.wrap` or the LiteLLM callback, where Prefixwise only records and cannot rewrite a request. Under any advice that names a `--fix`, one line now says it works where Prefixwise forwards the requests (`serve`, `run`, `PREFIXWISE_FIX` in the vLLM middleware) and that elsewhere the change is made in your own code. The report `prefixwise run` prints after a run leaves it out: that run was already behind the proxy.
+- **`prefixwise report --html [FILE]`: the report as one page (#274).** A self-contained HTML file to open in a browser or attach to an issue: the totals, where the money went, each avoidable cause with its fix, the expected misses, and the five costliest sessions turn by turn. It fetches nothing, runs no script and holds no prompt text; its numbers are `report --json`'s, which it also embeds. Without a file name it writes `prefixwise-report-YYYY-MM-DD-HH-MM-SS.html`, never overwriting an earlier one, owner-only (0600) as `export -o` is. `--since` and `--prices` work as for `report`.
 
 ## 0.15.0: 2026-12-09
 

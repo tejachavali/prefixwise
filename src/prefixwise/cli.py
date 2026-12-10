@@ -316,6 +316,15 @@ def cmd_report(args) -> int:
         table = PriceTable.load(getattr(args, "prices", None))
     except (OSError, ValueError) as exc:
         sys.exit(f"prefixwise: {exc}")
+    if getattr(args, "html", None) is not None:  # "" when --html is given without a file
+        clash = [flag for flag, on in (("--json", args.json), ("--share", args.share), ("--by", args.by),
+                                       ("--session", getattr(args, "session", None)),
+                                       ("--compare", getattr(args, "compare", None)),
+                                       ("--detail", args.detail)) if on]
+        if clash:
+            print(f"prefixwise: --html cannot be combined with {', '.join(clash)}", file=sys.stderr)
+            return 2
+        return _report_html(led, args.html, since, args.since, table, args.limit)
     if getattr(args, "session", None) and not getattr(args, "compare", None):
         return _report_session(led, args.session, args.json, since)
     if getattr(args, "compare", None):
@@ -383,6 +392,51 @@ def cmd_report(args) -> int:
                   for r in rows],
                  [args.by, "requests", "prompt", "cached", "avoidable", "waste reqs",
                   "tokens/success", "cost", "avoidable $"]))
+    return 0
+
+
+def _report_html_names(now: float | None = None):
+    """`--html` without a file: prefixwise-report-YYYY-MM-DD-HH-MM-SS.html (local time) in the current
+    folder, then -2, -3, ... (two reports in one second). Each is opened with O_EXCL, so an earlier
+    report is never overwritten, even by one written at the same moment."""
+    import time
+
+    stem = time.strftime("prefixwise-report-%Y-%m-%d-%H-%M-%S", time.localtime(time.time() if now is None else now))
+    yield f"{stem}.html"
+    n = 1
+    while True:
+        n += 1
+        yield f"{stem}-{n}.html"
+
+
+def _report_html(led, out: str, since, since_label, table, limit: int = 20) -> int:
+    """`report --html FILE`: the report as one HTML page (prefixwise.html_report)."""
+    from .html_report import render
+
+    page = render(led, since=since, since_label=since_label, prices=table, limit=limit)
+    if out == "-":
+        sys.stdout.write(page)
+        return 0
+    # Owner-only, as `export -o` and the ledger are: session ids and model names are in it.
+    flags = os.O_WRONLY | os.O_CREAT
+    try:
+        if out:
+            fd = os.open(out, flags | os.O_TRUNC, 0o600)
+        else:
+            for out in _report_html_names():
+                try:
+                    fd = os.open(out, flags | os.O_EXCL, 0o600)
+                    break
+                except FileExistsError:
+                    continue
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(page)
+    except OSError as exc:  # a missing folder, no permission: a sentence, not a traceback
+        print(f"prefixwise: cannot write {out}: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+    requests = led.summary(since=since)["requests"] or 0
+    print(f"Wrote {out} ({requests:,} request{'' if requests == 1 else 's'}). Open it in a browser; it holds no "
+          "prompt text and fetches nothing.")
     return 0
 
 
@@ -1238,6 +1292,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "(one long session against several short ones, say)")
     p.add_argument("--share", action="store_true",
                    help="a short block to paste into a chat or a thread: counts, dollars, the top cause and its fix; no text")
+    p.add_argument("--html", metavar="FILE", nargs="?", const="",
+                   help="write the report as one self-contained HTML page (no prompt text, nothing fetched), "
+                        "with the costliest sessions turn by turn. Without FILE: "
+                        "prefixwise-report-YYYY-MM-DD-HH-MM-SS.html here, never overwriting one; - for stdout")
     p.add_argument("--prices", metavar="FILE", help="also load this rates file (default: $PREFIXWISE_PRICES)")
     p.set_defaults(func=cmd_report)
 
