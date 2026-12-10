@@ -8,6 +8,7 @@ and measures what the proxy adds. No API keys, no network.
     python benchmarks/bench.py --quick         # about 3 minutes
     python benchmarks/bench.py                 # about 10 minutes
     python benchmarks/bench.py --soak 1800     # add a 30-minute soak
+    python benchmarks/bench.py --only profile tls fleet   # the scale parts (see benchmarks/README.md)
 
 Writes benchmarks/runs/<date>-<host>.json and .md.
 """
@@ -15,6 +16,7 @@ Writes benchmarks/runs/<date>-<host>.json and .md.
 from __future__ import annotations
 
 import argparse
+import collections
 import http.client
 import json
 import os
@@ -47,11 +49,16 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def wait_ready(port: int, path="/health", timeout=20.0):
+def wait_ready(port: int, path="/health", timeout=20.0, tls=False):
     end = time.time() + timeout
     while time.time() < end:
         try:
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            if tls:
+                import ssl
+                c = http.client.HTTPSConnection("127.0.0.1", port, timeout=2,
+                                                context=ssl._create_unverified_context())
+            else:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
             c.request("GET", path)
             c.getresponse().read()
             return
@@ -61,17 +68,56 @@ def wait_ready(port: int, path="/health", timeout=20.0):
 
 
 class Upstream:
-    def __init__(self, delay_ms=0, chunks=20, chunk_delay_ms=0, slow_s=5):
+    def __init__(self, delay_ms=0, chunks=20, chunk_delay_ms=0, slow_s=5, tls: tuple[str, str] | None = None):
+        """tls: (certificate, key) PEM files: serve HTTPS (make_certificate)."""
         self.port = free_port()
+        self.url = f"{'https' if tls else 'http'}://127.0.0.1:{self.port}"
         env = {**os.environ, "BENCH_SLOW_SECONDS": str(slow_s)}
+        if tls:
+            env.update(BENCH_TLS_CERT=tls[0], BENCH_TLS_KEY=tls[1])
         self.proc = subprocess.Popen([sys.executable, str(HERE / "upstream.py"), str(self.port), str(delay_ms),
                                       str(chunks), str(chunk_delay_ms)], stdout=subprocess.PIPE, env=env)
         self.proc.stdout.readline()
-        wait_ready(self.port, "/v1/models")
+        wait_ready(self.port, "/v1/models", tls=bool(tls))
 
     def stop(self):
         self.proc.terminate()
         self.proc.wait(5)
+
+
+def make_certificate(folder: str) -> tuple[str, str] | None:
+    """A self-signed certificate for 127.0.0.1 (the standard library cannot make one, so `openssl` does);
+    None when openssl is missing."""
+    cert, key = f"{folder}/cert.pem", f"{folder}/key.pem"
+    try:
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
+                        "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+                       check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return cert, key
+
+
+class Collector:
+    """`prefixwise collect`: the fleet's ledger, which edges send turn records to."""
+
+    def __init__(self, ledger: str):
+        self.port = free_port()
+        self.ledger = ledger
+        e = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+        self.proc = subprocess.Popen([sys.executable, "-m", "prefixwise", "collect", "--port", str(self.port),
+                                      "--ledger", ledger], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=e)
+        wait_ready(self.port)
+        self.url = f"http://127.0.0.1:{self.port}"
+
+    def stop(self) -> str:
+        self.proc.terminate()
+        try:
+            _, err = self.proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            _, err = self.proc.communicate()
+        return (err or b"").decode(errors="replace")
 
 
 class Proxy:
@@ -451,6 +497,189 @@ def faults() -> list[dict]:
 
 # ---------------------------------------------------------------- report
 
+# ---------------------------------------------------------------- scale parts (design-analysis/SCALING.md)
+
+def _fake_answer(provider: str, request_id: str) -> dict:
+    if provider == "anthropic":
+        return {"id": "msg_" + request_id[:12], "type": "message", "role": "assistant", "model": "claude-sonnet-5-5",
+                "content": [], "usage": {"input_tokens": 100, "cache_read_input_tokens": 20000,
+                                         "cache_creation_input_tokens": 500, "output_tokens": 5}}
+    return {"id": "chatcmpl-" + request_id[:12], "object": "chat.completion", "model": "gpt-5.6-terra",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 20600, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 20000}}}
+
+
+def profile(sessions: int, turns: int) -> dict:
+    """The edge's own work per request, measured in this process with an upstream that answers at once, so
+    nothing but Prefixwise's pipeline is timed: ms per request, then (under cProfile, a second run) the share
+    of that time spent encoding JSON, hashing (SHA-256) and masking volatile values, and how often each
+    block is encoded. Sessions as everywhere here (a ~12k-token system prompt and tools, +900 tokens a turn)."""
+    import cProfile
+    import pstats
+
+    from prefixwise.proxy import PrefixwiseProxy
+
+    def edge():
+        px = PrefixwiseProxy(ledger_path=":memory:", mock=False, upstream_url="http://bench.invalid", fixes=(),
+                             engine="", kv_events="", otel="", collector_url="")
+        px._forward = lambda provider, body, request_id, session_id, client_headers, api="chat": (
+            200, _fake_answer(provider, request_id))
+        return px
+
+    traffic = []  # (provider, body, session): every session's turns, interleaved turn by turn
+    ss = [Session(f"pf{i}", "openai" if i % 2 else "anthropic", 12000, 900, i) for i in range(sessions)]
+    for _ in range(turns):
+        for sess in ss:
+            traffic.append((sess.provider, sess.next_body(), sess.sid))
+    sizes = sorted(len(json.dumps(b)) for _, b, _ in traffic)
+    blocks = statistics.mean(len(b.get("tools") or []) + len(b["messages"]) + (1 if "system" in b else 0)
+                             for _, b, _ in traffic)
+
+    px = edge()
+    t0 = time.perf_counter()
+    for provider, body, sid in traffic:
+        px.handle(provider, body, {"x-prefixwise-session-id": sid})
+    per_request = (time.perf_counter() - t0) / len(traffic)
+    px.close()
+
+    px = edge()
+    pr = cProfile.Profile()
+    pr.enable()
+    for provider, body, sid in traffic:
+        px.handle(provider, body, {"x-prefixwise-session-id": sid})
+    pr.disable()
+    px.close()
+    st = pstats.Stats(pr).stats  # {(file, line, function): (calls, primitive calls, own time, cumulative, callers)}
+    total = sum(v[2] for v in st.values()) or 1.0
+
+    def share(pred) -> float:
+        return round(sum(v[2] for k, v in st.items() if pred(k)) / total, 3)
+
+    def calls(name: str) -> int:
+        return sum(v[1] for k, v in st.items() if k[2] == name)
+
+    res = {"requests": len(traffic), "sessions": sessions, "turns": turns,
+           "body_kb_min": round(sizes[0] / 1024), "body_kb_median": round(statistics.median(sizes) / 1024),
+           "body_kb_max": round(sizes[-1] / 1024), "blocks_per_request": round(blocks, 1),
+           "ms_per_request": round(per_request * 1000, 2),
+           "share_json_encode": share(lambda k: "json/encoder" in k[0] or k[2] == "dumps"),
+           "share_sha256": share(lambda k: "sha256" in k[2]),
+           "share_masking": share(lambda k: k[0] == "~" and any(m in k[2] for m in ("'sub'", "'subn'", "'search'", "findall"))),
+           "json_encodes_per_request": round(calls("dumps") / len(traffic), 1),
+           "fingerprint_passes_per_request": round(calls("fingerprint_blocks") / len(traffic), 2)}
+    res["json_encodes_per_block"] = round(res["json_encodes_per_request"] / res["blocks_per_request"], 1)
+    print(f"  profile {res['requests']} requests, {res['body_kb_min']}-{res['body_kb_max']} KB: "
+          f"{res['ms_per_request']} ms/request; JSON encoding {res['share_json_encode']:.0%}, "
+          f"SHA-256 {res['share_sha256']:.0%}, masking {res['share_masking']:.0%}; "
+          f"{res['json_encodes_per_block']} encodings per block", flush=True)
+    return res
+
+
+def tls(n: int, concurrency: int) -> list[dict]:
+    """The same proxy in front of the same fake provider over plain HTTP and over HTTPS. The proxy opens a new
+    connection to its upstream for every call, so over HTTPS each call also pays a TLS handshake: the
+    difference between the two rows. On localhost that is the handshake's CPU cost only; across a network each
+    new connection also costs round trips (TCP, then TLS), which this does not show."""
+    tmp = tempfile.mkdtemp()
+    cert = make_certificate(tmp)
+    if cert is None:
+        print("  tls: skipped (no openssl to make a certificate)", flush=True)
+        return []
+    out = []
+    for scheme in ("http", "https"):
+        up = Upstream(tls=cert if scheme == "https" else None)
+        px = Proxy(up.url, f"{tmp}/{scheme}.db", env={"SSL_CERT_FILE": cert[0]} if scheme == "https" else None)
+        seq = []
+        s = Session(f"tls-{scheme}", "openai", 12000, 900, 1)
+        for _ in range(n):
+            r = call(px.port, s.path, s.next_body(), {"X-Prefixwise-Session-Id": s.sid})
+            assert r["status"] == 200, (scheme, r.get("status"), r.get("error"))
+            seq.append(r["total"])
+        lat, errors = [], []
+
+        def worker(i, scheme=scheme):
+            w = Session(f"tls-{scheme}-{i}", "openai", 12000, 900, i)
+            for _ in range(max(1, n // 4)):
+                r = call(px.port, w.path, w.next_body(), {"X-Prefixwise-Session-Id": w.sid})
+                (lat if r["status"] == 200 else errors).append(r["total"] if r["status"] == 200 else r.get("status"))
+
+        t0 = time.perf_counter()
+        with ThreadPoolExecutor(concurrency) as pool:
+            list(pool.map(worker, range(concurrency)))
+        wall = time.perf_counter() - t0
+        px.stop(); up.stop()
+        out.append({"upstream": scheme, "n": n, "sequential_p50_ms": ms(pct(seq, .5)), "sequential_p95_ms": ms(pct(seq, .95)),
+                    "concurrency": concurrency, "req_per_s": round(len(lat) / wall, 1), "p50_ms": ms(pct(lat, .5)),
+                    "p99_ms": ms(pct(lat, .99)), "errors": len(errors)})
+        print(f"  tls upstream={scheme:5} sequential p50 {out[-1]['sequential_p50_ms']} ms; c={concurrency}: "
+              f"{out[-1]['req_per_s']} req/s, p50 {out[-1]['p50_ms']} ms, errors {len(errors)}", flush=True)
+    return out
+
+
+def _rows_by_turn(ledger: str) -> dict:
+    """{(session, prompt tokens): (cause, detail, avoidable tokens)}: a session's turns told apart by their
+    prompt size, which grows every turn, so ledgers written in a different order can be compared."""
+    with sqlite3.connect(f"file:{ledger}?mode=ro", uri=True) as c:
+        return {(r[0], r[1]): r[2:] for r in c.execute(
+            "SELECT session_id, prompt_tokens, cause, detail, avoidable_tokens FROM entries")}
+
+
+def _send_all(traffic: list, ports: list[int], route) -> float:
+    """Send every request in order, to the edge route(i, session) names. Returns when the last answer came."""
+    for i, (sid, path, body) in enumerate(traffic):
+        r = call(ports[route(i, sid)], path, body, {"X-Prefixwise-Session-Id": sid})
+        assert r["status"] == 200, (r.get("status"), r.get("error"))
+    return time.perf_counter()
+
+
+def fleet(sessions: int, turns: int) -> list[dict]:
+    """One `prefixwise collect` and two edges (`prefixwise serve --collector`), against a single proxy given the
+    same traffic: rows that differ and rows missing, with each session kept on one edge (sticky) and with
+    requests spread across both (round-robin), and how long after the last answer the collector had every row.
+    OpenAI chat requests, which the edge forwards unchanged, so the provider sees the same bytes either way."""
+    tmp = tempfile.mkdtemp()
+    ss = [Session(f"fl{i}", "openai", 12000, 900, i) for i in range(sessions)]
+    traffic = []
+    for _ in range(turns):
+        for sess in ss:
+            traffic.append((sess.sid, sess.path, sess.next_body()))
+    index = {sess.sid: i for i, sess in enumerate(ss)}
+
+    up = Upstream()  # each run gets its own provider: it remembers each conversation's last request
+    single = Proxy(up.port, f"{tmp}/single.db")
+    _send_all(traffic, [single.port], lambda i, sid: 0)
+    single.stop(); up.stop()
+    want = _rows_by_turn(f"{tmp}/single.db")
+
+    out = []
+    for mode, route in (("sticky", lambda i, sid: index[sid] % 2), ("round-robin", lambda i, sid: i % 2)):
+        up = Upstream()
+        col = Collector(f"{tmp}/collector-{mode}.db")
+        edges = [Proxy(up.port, f"{tmp}/edge{k}-{mode}.db", extra=["--collector", col.url]) for k in (1, 2)]
+        last = _send_all(traffic, [e.port for e in edges], route)
+        got, deadline = {}, time.time() + 60
+        while time.time() < deadline:
+            got = _rows_by_turn(col.ledger)
+            if len(got) >= len(want):
+                break
+            time.sleep(0.05)
+        lag = time.perf_counter() - last
+        for e in edges:
+            e.stop()
+        col.stop(); up.stop()
+        got = _rows_by_turn(col.ledger)
+        differ = {k: (want[k], got[k]) for k in want if k in got and got[k] != want[k]}
+        kinds = collections.Counter(f"{a[0]} -> {b[0]}" for a, b in differ.values())
+        out.append({"routing": mode, "sessions": sessions, "turns": turns, "requests": len(traffic),
+                    "rows_single": len(want), "rows_collector": len(got), "missing": len(set(want) - set(got)),
+                    "differ": len(differ), "differ_kinds": dict(kinds.most_common(5)),
+                    "seconds_to_last_row": round(lag, 2)})
+        print(f"  fleet {mode:11} {len(traffic)} requests: {len(got)}/{len(want)} rows at the collector, "
+              f"{len(differ)} differ from one proxy {dict(kinds.most_common(3))}, last row {out[-1]['seconds_to_last_row']} s "
+              f"after the last answer", flush=True)
+    return out
+
+
 def write_report(res: dict, path: Path):
     L = [f"# Prefixwise benchmark: {res['date']}", "",
          f"Prefixwise {res['version']}, Python {res['python']}, {res['cpus']} CPUs, {res['machine']}. "
@@ -495,6 +724,34 @@ def write_report(res: dict, path: Path):
                 continue
             L.append(f"| {c['case']} | {c['expect']} | {c['got']} | {'yes' if c['pass'] else '**NO**'} |")
         L.append("")
+    if res.get("profile"):
+        r = res["profile"]
+        L += ["## Edge cost per request (in process, upstream answers at once)", "",
+              f"{r['requests']} requests from {r['sessions']} sessions of {r['turns']} turns, {r['body_kb_min']}-"
+              f"{r['body_kb_max']} KB (median {r['body_kb_median']} KB), {r['blocks_per_request']} blocks each.", "",
+              "| ms per request | JSON encoding | SHA-256 | masking | JSON encodings per block | fingerprint passes |",
+              "|---:|---:|---:|---:|---:|---:|",
+              f"| **{r['ms_per_request']} ms** | {r['share_json_encode']:.0%} | {r['share_sha256']:.0%} | "
+              f"{r['share_masking']:.0%} | {r['json_encodes_per_block']} | {r['fingerprint_passes_per_request']} |", "",
+              "Shares are of the time under cProfile (a second run); ms per request is from the first, unprofiled.", ""]
+    if res.get("tls"):
+        L += ["## Upstream over HTTPS (a new TLS connection per call)", "",
+              "| upstream | sequential p50 | sequential p95 | concurrency | req/s | p50 | p99 | errors |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|"]
+        for r in res["tls"]:
+            L.append(f"| {r['upstream']} | {r['sequential_p50_ms']} ms | {r['sequential_p95_ms']} ms | {r['concurrency']} | "
+                     f"{r['req_per_s']} | {r['p50_ms']} ms | {r['p99_ms']} ms | {r['errors']} |")
+        L += ["", "On localhost the difference is the handshake's CPU cost; over a network each new connection "
+              "also costs its round trips.", ""]
+    if res.get("fleet"):
+        L += ["## A collector and two edges, against one proxy", "",
+              "| routing | requests | rows (one proxy) | rows (collector) | missing | differ | how | last row after the last answer |",
+              "|---|---:|---:|---:|---:|---:|---|---:|"]
+        for r in res["fleet"]:
+            how = ", ".join(f"{k}: {v}" for k, v in r["differ_kinds"].items()) or "-"
+            L.append(f"| {r['routing']} | {r['requests']} | {r['rows_single']} | {r['rows_collector']} | {r['missing']} | "
+                     f"{r['differ']} | {how} | {r['seconds_to_last_row']} s |")
+        L.append("")
     path.write_text("\n".join(L) + "\n")
 
 
@@ -502,7 +759,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--soak", type=int, help="soak seconds (default 60, quick 30)")
-    ap.add_argument("--only", nargs="*", choices=["overhead", "throughput", "memory", "soak", "faults"])
+    ap.add_argument("--only", nargs="*", choices=["overhead", "throughput", "memory", "soak", "faults",
+                                                  "profile", "tls", "fleet"])
     ap.add_argument("--out", default=str(HERE / "runs"))
     a = ap.parse_args()
     sys.path.insert(0, str(ROOT / "src"))
@@ -529,6 +787,16 @@ def main():
     if "faults" in only:
         print("faults", flush=True)
         res["faults"] = faults()
+    # The scale parts (design-analysis/SCALING.md) run only when named: --only profile tls fleet
+    if "profile" in only:
+        print("profile", flush=True)
+        res["profile"] = profile(8 if a.quick else 16, 8 if a.quick else 15)
+    if "tls" in only:
+        print("tls", flush=True)
+        res["tls"] = tls(20 if a.quick else 60, 16 if a.quick else 32)
+    if "fleet" in only:
+        print("fleet", flush=True)
+        res["fleet"] = fleet(10 if a.quick else 20, 5 if a.quick else 10)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     stem = f"{res['date']}-{platform.node() or 'host'}{'-quick' if a.quick else ''}"
@@ -536,7 +804,8 @@ def main():
     write_report(res, out / f"{stem}.md")
     print(f"\nwrote {out / stem}.md and .json")
     failed = [c["case"] for c in res.get("faults", []) if not c["pass"]]
-    errors = sum(r["errors"] for r in res.get("throughput", [])) + res.get("soak", {}).get("errors", 0)
+    errors = (sum(r["errors"] for r in res.get("throughput", [])) + res.get("soak", {}).get("errors", 0)
+              + sum(r["errors"] for r in res.get("tls", [])))
     if failed or errors:
         print(f"PROBLEMS: failed fault cases {failed}; request errors {errors}")
         return 1
