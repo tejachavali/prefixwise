@@ -326,3 +326,59 @@ def test_copies_through_the_intake_get_the_causes_the_proxy_gave(tmp_path):
     # The #313 case: the marker moved on and the gateway wrote sorted keys: a hit, not a change.
     assert causes[2] == causes[4] == "none"
     assert {"first_write", "system_edit", "tool_catalog_change", "model_switch"} <= set(causes)
+
+
+# -- review findings ----------------------------------------------------------------------------------------
+
+def _rows(proxy):
+    proxy.ledger.flush()
+    with proxy.ledger.reader() as conn:
+        return conn.execute("SELECT cause, status, error FROM entries ORDER BY id").fetchall()
+
+
+def test_closing_judges_the_copies_still_held(tmp_path):
+    proxy, server, url = _collector(tmp_path, window=60)  # held a minute: only closing judges them
+    try:
+        assert _http(url + "/api/v1/copies", json.dumps(_lines()).encode())[1]["queued"] == 2
+        proxy.intake.close()
+        assert [r[0] for r in _rows(proxy)] == ["first_write", "none"]
+        assert proxy.intake.stats()["held"] == 0
+        assert _http(url + "/api/v1/copies", json.dumps(_lines()).encode())[1] == {
+            "queued": 0, "dropped": 2, "rejected": 0}  # closed: dropped and counted, never held
+    finally:
+        server.shutdown()
+
+
+def test_a_close_that_stops_waiting_judges_nothing_after_it_returns(tmp_path):
+    proxy, server, url = _collector(tmp_path, window=60)
+    try:
+        many = [dict(x, request_headers={"x-prefixwise-session-id": f"s{i}"}) for i in range(150) for x in _lines()]
+        assert _http(url + "/api/v1/copies", json.dumps(many).encode())[1]["queued"] == 300
+        proxy.intake.close(timeout=0)
+        after = len(_rows(proxy))
+        time.sleep(0.3)
+        assert len(_rows(proxy)) == after  # the ledger can be closed now: nothing more is written
+    finally:
+        server.shutdown()
+
+
+def test_a_failed_call_with_a_text_error_body_is_a_failure_row(tmp_path):
+    proxy, server, url = _collector(tmp_path, window=0.05)
+    try:
+        failed = dict(_lines()[0], status=502, response="Bad Gateway")
+        assert _http(url + "/api/v1/copies", json.dumps([failed]).encode())[1]["queued"] == 1
+        assert _wait(lambda: proxy.intake.stats()["failed"] == 1)
+        assert _rows(proxy) == [(None, 502, "http_502")]
+    finally:
+        server.shutdown()
+        proxy.intake.close()
+
+
+def test_a_byte_order_mark_is_not_a_malformed_body(tmp_path):
+    proxy, server, url = _collector(tmp_path, window=0.05)
+    try:
+        status, reply = _http(url + "/api/v1/copies", b"\xef\xbb\xbf" + json.dumps(_lines()).encode())
+        assert status == 202 and reply["queued"] == 2
+    finally:
+        server.shutdown()
+        proxy.intake.close()

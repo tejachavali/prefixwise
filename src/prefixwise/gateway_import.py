@@ -154,11 +154,15 @@ def _provider(entry: dict, body: dict, response: dict) -> str:
 def entry_of(raw, where: str = "") -> dict | None:
     """One logged request, or one copy a gateway sent (the field names in this module's docstring), as the replay
     takes it: start, end, first (when the answer began), provider, body, response, headers, status, timed, line
-    (`where`). None when it has no request body, no response object or no start time."""
+    (`where`). None when it has no request body, no start time, or no response object (a failed call, status
+    400 or more, needs none: its row is a failure's)."""
     if not isinstance(raw, dict):
         return None
     body, response = _json(_get(raw, REQUEST_KEYS)), _json(_get(raw, RESPONSE_KEYS))
     start = parse_time(_get(raw, START_KEYS))
+    status = _status(_get(raw, STATUS_KEYS))
+    if status >= 400 and not isinstance(response, dict):
+        response = {}  # a failed call's error body may be text, or absent: it is still a failed request's row
     if not isinstance(body, dict) or not isinstance(response, dict) or start is None:
         return None
     end = parse_time(_get(raw, END_KEYS))
@@ -174,7 +178,7 @@ def entry_of(raw, where: str = "") -> dict | None:
     return {"start": start, "end": max(start, end), "body": body, "response": response,
             "provider": _provider(raw, body, response),
             "headers": _headers(raw),
-            "status": _status(_get(raw, STATUS_KEYS)),
+            "status": status,
             # When the answer began: the cache entry existed from then on.
             "first": min(max(first, start), max(start, end)) if first is not None else max(start, end),
             # A log without durations says nothing about overlap: its requests are
@@ -244,9 +248,11 @@ def ended(e: dict) -> float:
 
 def pipeline(ledger_path: str | None = None, *, collector=None, engine: str | None = None,
              hmac_key: bytes | None = None, prices: str | None = None):
-    """The proxy a replay runs calls through: its prepare / finalize with no network. Every setting explicit
-    (empty, not None), so no PREFIXWISE_* variable of a live deployment (a remote collector, an engine, KV events,
-    fixes) leaks in. With `collector`, rows go to that collector's ledger (the copy intake, on collect's)."""
+    """The proxy a replay runs calls through: its prepare / finalize with no network. No PREFIXWISE_* variable of
+    a live deployment (a remote collector, an engine, KV events, fixes, Azure deployments) leaks in: those are
+    set empty. hmac_key None reads PREFIXWISE_HMAC_KEY, as every edge does (b"": no key); prices None, the
+    built-in table and PREFIXWISE_PRICES. With `collector`, rows go to that collector's ledger (the copy intake,
+    on collect's) and ledger_path is not used."""
     from .proxy import PrefixwiseProxy
     proxy = PrefixwiseProxy(ledger_path=ledger_path or ":memory:", mock=False, upstream_url="http://gateway-log.invalid",
                             hmac_key=hmac_key, engine=engine or "", kv_events="", fixes=(), otel="",
@@ -313,9 +319,10 @@ class Replay:
         heapq.heappush(self._events, (first, 0 if first > start else 1, n, 1))
         heapq.heappush(self._events, (end, 0 if end > start else 1, n, 2))
 
-    def run(self, until: float | None = None) -> None:
-        """Take the ready events in time order: all of them when until is None."""
-        while self._events:
+    def run(self, until: float | None = None, stop=None) -> None:
+        """Take the ready events in time order: all of them when until is None. `stop`: asked before each event;
+        True ends the run there."""
+        while self._events and not (stop is not None and stop()):
             t, _order, n, step = self._events[0]
             if until is not None and self._hold.get(n, until) > until:
                 return

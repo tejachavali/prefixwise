@@ -26,7 +26,9 @@ once with {"queued", "dropped", "rejected"}. The sender never waits on the judgi
   in-flight checks then cannot see that it overlapped the calls judged before it arrived;
 - a copy's request body and response are in this process's memory from when it arrives until its response is
   recorded (the window, plus the time to judge what is ahead of it), never written, logged or sent anywhere.
-  Anthropic message threads are kept as on any edge (SECURITY.md).
+  Anthropic message threads are kept as on any edge (SECURITY.md). On shutdown the copies held are judged for at
+  most 5 seconds (PrefixwiseProxy.close); the rest are let go unjudged;
+- a copy with an error status (400 or more) is a failed request's row, whatever its response body.
 
 The same X-Prefixwise-Token as the rest of the API. Copies sent twice are judged twice: unlike a log file, nothing
 here can tell a retry from a second identical call.
@@ -54,7 +56,7 @@ POLL_SECONDS = 0.05
 
 def parse_copies(data: bytes) -> list:
     """The copies in a request body: a JSON array, one JSON object, or NDJSON. Raises ValueError."""
-    text = data.decode("utf-8").strip()
+    text = data.decode("utf-8-sig").strip()  # (a byte order mark, as some writers add, is not JSON)
     if not text:
         return []
     try:
@@ -75,13 +77,15 @@ class Intake:
         self.window, self.queue_size, self.max_bytes = max(0.0, window), max(1, queue_size), max(1, max_bytes)
         proxy = pipeline(collector=collector, hmac_key=hmac_key, prices=prices)
         proxy.edge = EDGE
-        self._replay = Replay(proxy, shared=True)
+        self._replay = Replay(proxy, shared=True)  # the judging thread's alone
         self._queue: queue.SimpleQueue = queue.SimpleQueue()
-        self._lock = threading.Lock()
-        # held: copies taken in and not yet recorded (queued, or in the window); their bytes likewise
-        self._counts = {"received": 0, "rejected": 0, "dropped": 0, "held": 0, "held_bytes": 0}
-        self._stop = threading.Event()
-        self._warned = False
+        self._lock = threading.Lock()  # guards everything below; a copy is queued under it
+        # waiting: copies queued, not yet taken by the judging thread (and their bytes)
+        self._counts = {"received": 0, "rejected": 0, "dropped": 0, "waiting": 0, "waiting_bytes": 0}
+        self._judging = dict(self._replay.stats)  # the replay's counts, as the judging thread last left them
+        self._stop = threading.Event()  # no more copies taken; those held are judged
+        self._abandon = threading.Event()  # close() stopped waiting: judge nothing more
+        self._warned: set[str] = set()
         self._thread = threading.Thread(target=self._run, name="prefixwise-intake", daemon=True)
         self._thread.start()
 
@@ -89,76 +93,80 @@ class Intake:
 
     def offer(self, copies: list, size: int = 0) -> dict:
         """Queue each copy that is one and fits; drop and count the rest. `size`: the request's bytes, shared
-        among its copies for the byte bound. Returns {"queued", "dropped", "rejected"}. Never blocks."""
-        each = size // len(copies) if copies else 0
-        out = {"queued": 0, "dropped": 0, "rejected": 0}
-        arrived = time.monotonic()
-        for raw in copies:
-            entry = entry_of(raw, "copy")
-            if entry is None:
-                out["rejected"] += 1
-                continue
-            entry["size"] = each
-            with self._lock:
-                c = self._counts
-                fits = (not self._stop.is_set() and c["held"] < self.queue_size
-                        and c["held_bytes"] + each <= self.max_bytes)
-                if fits:
-                    c["held"] += 1
-                    c["held_bytes"] += each
-            if not fits:
-                out["dropped"] += 1
-                continue
-            self._queue.put((entry, arrived + self.window))
-            out["queued"] += 1
+        evenly among its copies for the byte bound. Returns {"queued", "dropped", "rejected"}. Never blocks."""
+        entries = [entry_of(raw, "copy") for raw in copies]
+        valid = [e for e in entries if e is not None]
+        each = size // len(valid) if valid else 0
+        out = {"queued": 0, "dropped": 0, "rejected": len(entries) - len(valid)}
+        hold_until = time.monotonic() + self.window
         with self._lock:
-            self._counts["received"] += len(copies)
-            self._counts["rejected"] += out["rejected"]
-            self._counts["dropped"] += out["dropped"]
-        if out["dropped"] and not self._warned:
-            self._warned = True
-            print("prefixwise: the copy intake is full: copies are being dropped (counted in /health)",
-                  file=sys.stderr, flush=True)
+            c = self._counts
+            for entry in valid:
+                entry["size"] = each
+                if (self._stop.is_set() or c["waiting"] + self._judging["held"] >= self.queue_size
+                        or c["waiting_bytes"] + self._judging["held_bytes"] + each > self.max_bytes):
+                    out["dropped"] += 1
+                    continue
+                c["waiting"] += 1
+                c["waiting_bytes"] += each
+                self._queue.put((entry, hold_until))  # under the lock: the judging thread ends only when, under
+                out["queued"] += 1                     # it, it finds nothing queued and no more coming
+            c["received"] += len(copies)
+            c["rejected"] += out["rejected"]
+            c["dropped"] += out["dropped"]
+        if out["dropped"]:
+            self._warn("full", "the copy intake is full: copies are being dropped (counted in /health)")
         return out
 
     def stats(self) -> dict:
-        """received, rejected, dropped, held (copies not yet recorded), held_bytes, judged (rows written with a
-        verdict), failed (a body the pipeline could not read, an error status, a row not written: error
-        statuses are rows too), late (judged after a later call: arrived after the window)."""
-        r = self._replay.stats
+        """received, rejected, dropped, held (copies taken in, not yet recorded: queued or in the window),
+        held_bytes, judged (rows written with a verdict), failed (a body the pipeline could not read, an error
+        status, a row not written: error statuses are rows too), late (judged after a later call: arrived
+        after the window), window_seconds."""
         with self._lock:
-            return {**self._counts, "judged": r["imported"], "failed": r["failed"], "late": r["late"],
-                    "window_seconds": self.window}
+            c, j = self._counts, self._judging
+            return {"received": c["received"], "rejected": c["rejected"], "dropped": c["dropped"],
+                    "held": c["waiting"] + j["held"], "held_bytes": c["waiting_bytes"] + j["held_bytes"],
+                    "judged": j["imported"], "failed": j["failed"], "late": j["late"], "window_seconds": self.window}
 
     def close(self, timeout: float = 5.0) -> None:
-        """Stop taking copies; judge those held (for at most `timeout` seconds), then stop."""
+        """Stop taking copies and judge those held, for at most `timeout` seconds; then judge nothing more (the
+        call being judged finishes), let the rest go and return, so the ledger can be closed after."""
         self._stop.set()
         self._thread.join(timeout)
+        if self._thread.is_alive():
+            self._abandon.set()
+            self._thread.join()
+
+    def _warn(self, kind: str, message: str) -> None:
+        if kind not in self._warned:
+            self._warned.add(kind)
+            print(f"prefixwise: {message}", file=sys.stderr, flush=True)
 
     # -- the judging thread ---------------------------------------------------------------------------------
 
     def _run(self) -> None:
         replay = self._replay
         try:
-            while True:
+            while not self._abandon.is_set():
                 stopping = self._stop.is_set()
-                try:  # every copy waiting: the first waited for a moment, the rest taken as they are
-                    item = self._queue.get_nowait() if stopping else self._queue.get(timeout=POLL_SECONDS)
-                    while True:
-                        replay.add(item[0], hold_until=item[1])
-                        item = self._queue.get_nowait()
-                except queue.Empty:
-                    pass
-                before = (replay.stats["held"], replay.stats["held_bytes"])
                 try:
-                    replay.run(until=None if stopping else time.monotonic())
+                    try:  # every copy waiting: the first waited for a moment, the rest taken as they are
+                        item = self._queue.get_nowait() if stopping else self._queue.get(timeout=POLL_SECONDS)
+                        while True:
+                            with self._lock:
+                                self._counts["waiting"] -= 1
+                                self._counts["waiting_bytes"] -= item[0]["size"]
+                            replay.add(item[0], hold_until=item[1])
+                            item = self._queue.get_nowait()
+                    except queue.Empty:
+                        pass
+                    replay.run(until=None if stopping else time.monotonic(), stop=self._abandon.is_set)
                 except Exception as exc:  # noqa: BLE001 - never let one copy stop the intake
-                    print(f"prefixwise: a copy could not be judged ({type(exc).__name__})", file=sys.stderr)
-                after = (replay.stats["held"], replay.stats["held_bytes"])
+                    self._warn("error", f"a copy could not be judged ({type(exc).__name__}); later copies still are")
                 with self._lock:
-                    self._counts["held"] -= before[0] - after[0]
-                    self._counts["held_bytes"] -= before[1] - after[1]
-                if stopping and self._queue.empty():
-                    return
+                    self._judging = dict(replay.stats)
+                    if stopping and self._queue.empty():  # (no copy is queued once stopping is seen under the lock)
+                        return
         finally:
             replay.close()
