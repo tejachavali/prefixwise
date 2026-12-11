@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**New:**
+
+- **A copy intake for gateways in other languages.** A gateway that cannot run the LiteLLM callback or `prefixwise.wrap` (Rust, Go, ...) and should not have a proxy in its request path can now send `prefixwise collect` a copy of each call after its response: `POST /api/v1/copies`, a JSON array of copies, one copy, or NDJSON, each in the shape of an `import gateway` log line (request body as sent, response with usage, start and end time, headers with the session and owner, status, provider). The collector answers 202 at once and judges each copy through the proxy's own pipeline on the call's own times, into its own ledger, as edge `prefixwise-intake/<version>`. It holds each copy 2 seconds (`PREFIXWISE_INTAKE_WINDOW`) so copies of concurrent calls that arrive out of order are judged in the order of their own times; a copy later than that is still judged and counted `late`. At most 1,000 copies and 256 MB are held (`PREFIXWISE_INTAKE_COPIES`, `PREFIXWISE_INTAKE_BYTES`); past that a copy is dropped and counted, never waited for. `/health` (`intake`) and `/metrics` show the counts. The same `X-Prefixwise-Token` as the rest of the API. A copy's prompt and response are held in memory only until its response is judged, never written, logged or forwarded: a third in-memory case in SECURITY.md. The GUIDE has a Rust (reqwest and tokio) example of the background send and a curl one. The Rust example was compiled and run against `prefixwise collect`, not inside a live router. Checked against the proxy: the same conversation through `prefixwise serve` (mock upstream) and as copies through the intake gives the same cause, detail and tokens on every turn, including a gateway that writes sorted keys and moves its `cache_control` marker each turn (#313).
+- **`import gateway` no longer swaps the `time` module while it replays.** The replay's clock is now the pipeline proxy's own (`PrefixwiseProxy.clock`), so a replay running in a live process (the copy intake) leaves wall time to everything else. Imported rows are unchanged.
+
 ## 0.16.0: 2026-12-11
 
 For gateways run for many teams, and from running behind a real one: every request now records its owner (team, org, project) and the edge that saw it (ledger schema 15); fix advice for Anthropic's async tools; a note when LiteLLM before 1.114 re-writes the cache for Claude on Vertex AI; and a false miss fixed that a gateway writing sorted JSON keys caused (found running Nasiko's LLM Router in front of Prefixwise, on the real Anthropic API).

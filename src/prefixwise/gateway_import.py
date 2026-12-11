@@ -36,9 +36,9 @@ hashes, counts and verdicts as the proxy's.
 
 from __future__ import annotations
 
-import contextlib
 import datetime as _dt
 import hashlib
+import heapq
 import json
 import os
 import time as _time
@@ -71,8 +71,8 @@ def _headers(raw: dict) -> dict:
 
 
 class _Clock:
-    """Stands in for the `time` module inside the proxy and the ledger during a replay: time() is the
-    log's current time; everything else (perf_counter, sleep, strftime) is the real module's."""
+    """A replay's clock (PrefixwiseProxy.clock): time() is the replayed call's time; everything else
+    (perf_counter, sleep, strftime) is the real `time` module's."""
 
     def __init__(self) -> None:
         self.now = 0.0
@@ -82,18 +82,6 @@ class _Clock:
 
     def __getattr__(self, name):
         return getattr(_time, name)
-
-
-@contextlib.contextmanager
-def _replay_clock(clock: _Clock):
-    from . import ledger as ledger_mod
-    from . import proxy as proxy_mod
-    saved = proxy_mod.time, ledger_mod.time
-    proxy_mod.time = ledger_mod.time = clock
-    try:
-        yield
-    finally:
-        proxy_mod.time, ledger_mod.time = saved
 
 
 def _get(entry: dict, keys: tuple):
@@ -163,6 +151,38 @@ def _provider(entry: dict, body: dict, response: dict) -> str:
     return "openai"
 
 
+def entry_of(raw, where: str = "") -> dict | None:
+    """One logged request, or one copy a gateway sent (the field names in this module's docstring), as the replay
+    takes it: start, end, first (when the answer began), provider, body, response, headers, status, timed, line
+    (`where`). None when it has no request body, no response object or no start time."""
+    if not isinstance(raw, dict):
+        return None
+    body, response = _json(_get(raw, REQUEST_KEYS)), _json(_get(raw, RESPONSE_KEYS))
+    start = parse_time(_get(raw, START_KEYS))
+    if not isinstance(body, dict) or not isinstance(response, dict) or start is None:
+        return None
+    end = parse_time(_get(raw, END_KEYS))
+    if end is None:
+        ms = _get(raw, LATENCY_MS_KEYS)
+        s = _get(raw, LATENCY_S_KEYS)
+        end = start + (float(ms) / 1000.0 if isinstance(ms, (int, float)) else
+                       float(s) if isinstance(s, (int, float)) else 0.0)
+    ttft = _get(raw, TTFT_MS_KEYS)
+    first = parse_time(_get(raw, FIRST_BYTE_KEYS))
+    if first is None and isinstance(ttft, (int, float)) and not isinstance(ttft, bool):
+        first = start + float(ttft) / 1000.0
+    return {"start": start, "end": max(start, end), "body": body, "response": response,
+            "provider": _provider(raw, body, response),
+            "headers": _headers(raw),
+            "status": _status(_get(raw, STATUS_KEYS)),
+            # When the answer began: the cache entry existed from then on.
+            "first": min(max(first, start), max(start, end)) if first is not None else max(start, end),
+            # A log without durations says nothing about overlap: its requests are
+            # replayed one after another, never as in flight together.
+            "timed": _get(raw, END_KEYS + LATENCY_MS_KEYS + LATENCY_S_KEYS) is not None,
+            "line": where}
+
+
 def read_log(path: str | os.PathLike) -> tuple[list[dict], int]:
     """(entries, lines that could not be used). See read_log_counts."""
     entries, bad, _ = read_log_counts(path)
@@ -193,46 +213,22 @@ def read_log_counts(path: str | os.PathLike) -> tuple[list[dict], int, list[int]
                 except ValueError:
                     bad += 1
                     continue
-                body = _json(_get(raw, REQUEST_KEYS)) if isinstance(raw, dict) else None
-                response = _json(_get(raw, RESPONSE_KEYS)) if isinstance(raw, dict) else None
-                start = parse_time(_get(raw, START_KEYS)) if isinstance(raw, dict) else None
-                if not isinstance(body, dict) or not isinstance(response, dict) or start is None:
+                entry = entry_of(raw, f"{f.name}:{n}")
+                if entry is None:
                     bad += 1
                     continue
-                rid = response.get("id")
+                rid = entry["response"].get("id")
                 again = None
                 if isinstance(rid, str) and rid:
-                    same = (rid, start, hashlib.sha256(
-                        json.dumps(body, sort_keys=True, default=str).encode("utf-8", "surrogatepass")).digest())
+                    same = (rid, entry["start"], hashlib.sha256(
+                        json.dumps(entry["body"], sort_keys=True, default=str).encode("utf-8", "surrogatepass")).digest())
                     again = seen.get(same)
                     if again is not None:
                         repeated.append(again)
-                        if entries[again]["response"].get("usage") or not response.get("usage"):
+                        if entries[again]["response"].get("usage") or not entry["response"].get("usage"):
                             continue  # the line already kept says as much or more
                     else:
                         seen[same] = len(entries)
-                end = parse_time(_get(raw, END_KEYS))
-                if end is None:
-                    ms = _get(raw, LATENCY_MS_KEYS)
-                    s = _get(raw, LATENCY_S_KEYS)
-                    end = start + (float(ms) / 1000.0 if isinstance(ms, (int, float)) else
-                                   float(s) if isinstance(s, (int, float)) else 0.0)
-                status = _status(_get(raw, STATUS_KEYS))
-                ttft = _get(raw, TTFT_MS_KEYS)
-                first = parse_time(_get(raw, FIRST_BYTE_KEYS))
-                if first is None and isinstance(ttft, (int, float)) and not isinstance(ttft, bool):
-                    first = start + float(ttft) / 1000.0
-                timed = _get(raw, END_KEYS + LATENCY_MS_KEYS + LATENCY_S_KEYS) is not None
-                entry = {"start": start, "end": max(start, end), "body": body, "response": response,
-                         "provider": _provider(raw, body, response),
-                         "headers": _headers(raw),
-                         "status": status,
-                         # When the answer began: the cache entry existed from then on.
-                         "first": min(max(first, start), max(start, end)) if first is not None else max(start, end),
-                         # A log without durations says nothing about overlap: its requests are
-                         # replayed one after another, never as in flight together.
-                         "timed": timed,
-                         "line": f"{f.name}:{n}"}
                 if again is not None:
                     entries[again] = entry  # the same request, this time with its usage
                 else:
@@ -246,77 +242,164 @@ def ended(e: dict) -> float:
     return e["end"] if e.get("timed", True) else e["start"]
 
 
+def pipeline(ledger_path: str | None = None, *, collector=None, engine: str | None = None,
+             hmac_key: bytes | None = None, prices: str | None = None):
+    """The proxy a replay runs calls through: its prepare / finalize with no network. Every setting explicit
+    (empty, not None), so no PREFIXWISE_* variable of a live deployment (a remote collector, an engine, KV events,
+    fixes) leaks in. With `collector`, rows go to that collector's ledger (the copy intake, on collect's)."""
+    from .proxy import PrefixwiseProxy
+    proxy = PrefixwiseProxy(ledger_path=ledger_path or ":memory:", mock=False, upstream_url="http://gateway-log.invalid",
+                            hmac_key=hmac_key, engine=engine or "", kv_events="", fixes=(), otel="",
+                            collector_url="", prices=prices, azure_deployments="", collector=collector)
+    proxy.edge = EDGE
+    return proxy
+
+
+class Replay:
+    """Logged or copied calls through the proxy's pipeline, in the order of their own times, on their own clock.
+
+    The one path `import gateway` and the copy intake share. Each entry (entry_of) is three events: its request
+    reaches the proxy (prepare), its answer begins (the cache entry exists), its response is recorded
+    (finalize), at its own start, first-byte and end times. Events are taken in time order, so calls that
+    overlapped overlap here and the in-flight checks see what they saw live; the proxy's clock is the event's
+    time, so gaps, TTLs and the rows' times are the calls' own.
+
+        r = Replay(pipeline(path)); r.add(entry); r.run(); r.close()     # import gateway: all, then run
+        r.add(entry, hold_until=now + window); r.run(until=now)          # the intake: each held a while first
+
+    `add(entry, hold_until)`: an entry's events wait until `run(until)` is called with until >= hold_until
+    (none: they are ready at once). `run` takes events in time order while the earliest is ready, so an entry
+    still held holds back every later event: entries added within each other's hold are taken in the order of
+    their own times, whatever order they were added in. An event earlier than one already taken (its entry came
+    after its hold could cover) is still taken, at its own time, and its entry counted `late`.
+
+    `stats`: imported, failed (a malformed body, an error status, a row not written), late, held (entries
+    added, not yet recorded) and held_bytes (the sum of their `size`, where the caller set one), first and last (the earliest start and latest end imported). Not thread-safe:
+    one thread adds and runs. The entries' bodies are let go once their response is recorded."""
+
+    def __init__(self, proxy, *, count_since: float | None = None, shared: bool = False):
+        """proxy: pipeline(). count_since: count only the entries that ended at or after it (all are run).
+        shared: the proxy writes to a collector it does not own (close() leaves that collector's ledger open)."""
+        from .proxy import is_responses_body
+        self.proxy, self.count_since, self.shared = proxy, count_since, shared
+        self._responses = is_responses_body
+        self.clock = _Clock()
+        proxy.clock = self.clock
+        self.stats = {"imported": 0, "failed": 0, "late": 0, "held": 0, "held_bytes": 0, "first": None, "last": None}
+        self._events: list = []  # heap of (time, order, n, step)
+        self._entries: dict[int, dict] = {}  # n -> entry, until its response is recorded
+        self._hold: dict[int, float] = {}  # n -> hold_until
+        self._ctxs: dict[int, dict] = {}  # n -> the request's context, between prepare and finalize
+        self._late: set[int] = set()
+        self._n = 0
+        self._taken = None  # the time of the latest event taken
+
+    def add(self, entry: dict, hold_until: float | None = None) -> None:
+        n, self._n = self._n, self._n + 1
+        self._entries[n] = entry
+        self.stats["held"] += 1
+        self.stats["held_bytes"] += entry.get("size", 0)
+        if hold_until is not None:
+            self._hold[n] = hold_until
+        start = entry["start"]
+        if not entry.get("timed", True):  # no durations: start, first byte, end at once, one after another
+            for step in (0, 1, 2):
+                heapq.heappush(self._events, (start, 1, n, step))
+            return
+        # At equal times a response lands before the next request starts, except a request's own,
+        # which comes after its start.
+        first, end = entry.get("first", entry["end"]), entry["end"]
+        heapq.heappush(self._events, (start, 1, n, 0))
+        heapq.heappush(self._events, (first, 0 if first > start else 1, n, 1))
+        heapq.heappush(self._events, (end, 0 if end > start else 1, n, 2))
+
+    def run(self, until: float | None = None) -> None:
+        """Take the ready events in time order: all of them when until is None."""
+        while self._events:
+            t, _order, n, step = self._events[0]
+            if until is not None and self._hold.get(n, until) > until:
+                return
+            heapq.heappop(self._events)
+            if self._taken is not None and t < self._taken and n not in self._late:
+                self._late.add(n)
+                self.stats["late"] += 1
+            self._taken = t if self._taken is None else max(self._taken, t)
+            self.clock.now = t
+            self._step(n, step, t)
+
+    def _counted(self, e: dict) -> int:
+        return int(self.count_since is None or ended(e) >= self.count_since)
+
+    def _done(self, n: int) -> dict:
+        self._hold.pop(n, None)
+        self._late.discard(n)
+        e = self._entries.pop(n)
+        self.stats["held"] -= 1
+        self.stats["held_bytes"] -= e.get("size", 0)
+        return e
+
+    def _step(self, n: int, step: int, t: float) -> None:
+        proxy, e, stats = self.proxy, self._entries[n], self.stats
+        if step == 1:  # the answer began: the request's cache entry exists
+            if n in self._ctxs:
+                proxy.response_started(self._ctxs[n])
+            return
+        if step == 0:  # the request reaches the proxy
+            body = {k: v for k, v in e["body"].items() if k not in ("stream", "stream_options")}
+            api = "responses" if e["provider"] == "openai" and self._responses(body) else "chat"
+            try:
+                ctx = proxy.prepare(e["provider"], body, e["headers"], api=api)
+            except Exception:  # noqa: BLE001 - a malformed body: skip it, like the proxy's 400
+                stats["failed"] += self._counted(e)
+                self._failed_at_start(n)
+                return
+            ctx["span_start"] = t
+            self._ctxs[n] = ctx
+            return
+        e = self._done(n)
+        ctx = self._ctxs.pop(n, None)
+        if ctx is None:
+            return
+        ctx["span_end"] = t
+        if e["status"] >= 400:
+            proxy.record_failure(ctx, e["status"], e["response"])
+            stats["failed"] += self._counted(e)
+            return
+        _, entry = proxy.finalize_safely(ctx, e["status"], e["response"])
+        if entry is None:
+            stats["failed"] += self._counted(e)
+            return
+        if not self._counted(e):
+            return
+        stats["imported"] += 1
+        stats["first"] = e["start"] if stats["first"] is None else min(stats["first"], e["start"])
+        stats["last"] = t if stats["last"] is None else max(stats["last"], t)
+
+    def _failed_at_start(self, n: int) -> None:
+        """A request that could not be prepared has nothing to record: its later events are dropped with it."""
+        self._events = [ev for ev in self._events if ev[2] != n]
+        heapq.heapify(self._events)
+        self._done(n)
+
+    def close(self) -> None:
+        """Stop the pipeline. Its own ledger is closed (its writer's lock goes now, not when it is freed); a
+        shared collector's is left to its owner."""
+        if self.shared:
+            self.proxy.threads.close()
+            return
+        self.proxy.close()
+        self.proxy.ledger.close()
+
+
 def replay(entries: list[dict], ledger_path: str, *, engine: str | None = None, hmac_key: bytes | None = None,
            prices: str | None = None, count_since: float | None = None) -> dict:
     """Run the entries through the proxy pipeline on the log's clock. Returns import counts, of the
     requests that ended at or after count_since when it is given (all are replayed either way)."""
-    from .proxy import PrefixwiseProxy, is_responses_body
-
-    clock = _Clock()
-    stats = {"imported": 0, "failed": 0, "first": None, "last": None}
-    events = []
-    for i, e in enumerate(entries):
-        if not e.get("timed", True):  # no durations: start, first byte, end at once, one after another
-            events += [(e["start"], 1, i, 0), (e["start"], 1, i, 1), (e["start"], 1, i, 2)]
-            continue
-        # At equal times a response lands before the next request starts, except a request's own,
-        # which comes after its start.
-        events.append((e["start"], 1, i, 0))
-        events.append((e.get("first", e["end"]), 0 if e.get("first", e["end"]) > e["start"] else 1, i, 1))
-        events.append((e["end"], 0 if e["end"] > e["start"] else 1, i, 2))
-    events.sort()
-    with _replay_clock(clock):
-        # Every setting explicit (empty, not None), so no PREFIXWISE_* variable of a live deployment
-        # (a remote collector, an engine, KV events, fixes) leaks into the replay.
-        proxy = PrefixwiseProxy(ledger_path=ledger_path, mock=False, upstream_url="http://gateway-log.invalid",
-                                hmac_key=hmac_key or b"", engine=engine or "", kv_events="", fixes=(), otel="",
-                                collector_url="", prices=prices, azure_deployments="")
-        proxy.edge = EDGE
-        ctxs: dict[int, dict] = {}
-        try:
-            _run(events, entries, proxy, clock, ctxs, stats, is_responses_body, count_since)
-        finally:
-            proxy.close()
-            proxy.ledger.close()  # its writer's lock goes now, not when the ledger is freed
-    return stats
-
-
-def _run(events, entries, proxy, clock, ctxs, stats, is_responses_body, count_since=None) -> None:
-    def counted(e: dict) -> int:
-        return int(count_since is None or ended(e) >= count_since)
-
-    for t, _order, i, step in events:
-        clock.now = t
-        e = entries[i]
-        if step == 1:  # the answer began: the request's cache entry exists
-            if i in ctxs:
-                proxy.response_started(ctxs[i])
-            continue
-        if step == 0:  # the request reaches the proxy
-            body = {k: v for k, v in e["body"].items() if k not in ("stream", "stream_options")}
-            api = "responses" if e["provider"] == "openai" and is_responses_body(body) else "chat"
-            try:
-                ctx = proxy.prepare(e["provider"], body, e["headers"], api=api)
-            except Exception:  # noqa: BLE001 - a malformed logged body: skip it, like the proxy's 400
-                stats["failed"] += counted(e)
-                continue
-            ctx["span_start"] = t
-            ctxs[i] = ctx
-            continue
-        ctx = ctxs.pop(i, None)
-        if ctx is None:
-            continue
-        ctx["span_end"] = t
-        if e["status"] >= 400:
-            proxy.record_failure(ctx, e["status"], e["response"])
-            stats["failed"] += counted(e)
-            continue
-        _, entry = proxy.finalize_safely(ctx, e["status"], e["response"])
-        if entry is None:
-            stats["failed"] += counted(e)
-            continue
-        if not counted(e):
-            continue
-        stats["imported"] += 1
-        stats["first"] = e["start"] if stats["first"] is None else min(stats["first"], e["start"])
-        stats["last"] = t if stats["last"] is None else max(stats["last"], t)
+    r = Replay(pipeline(ledger_path, engine=engine, hmac_key=hmac_key or b"", prices=prices), count_since=count_since)
+    try:
+        for e in entries:
+            r.add(e)
+        r.run()
+    finally:
+        r.close()
+    return {k: r.stats[k] for k in ("imported", "failed", "first", "last")}

@@ -363,6 +363,78 @@ Both of LiteLLM's APIs are recorded: chat completions, and its Anthropic Message
 - **Not recorded:** a stream that ended without Google's usage (LiteLLM then leaves its counts at 0, 1.108, or counts the prompt itself, 1.111: neither is Google's); an answer LiteLLM continued over several requests (its "long decode" of a `CONTINUATION` finish), streamed or not, whose usage LiteLLM reports summed; a Gemini call whose request body LiteLLM passed on to no callback; and a stream that reports a tools' prompt (`toolUsePromptTokenCount`) and may have been grounded with Google Search or Maps, that is, whose usage counts grounding requests, whose request offered any tool but function declarations, code execution or URL context, or whose request used an explicit cache (`cachedContent`), since the cache's tools are not in the request (with `cache_control`, LiteLLM moves the request's tools into the cache it creates). LiteLLM leaves a grounded answer's tools' prompt out of `prompt_tokens`, but decides it chunk by chunk from each chunk's candidates, and the stream it assembles does not say which chunk its count came from: in tests with both LiteLLM versions against a local server, the same usage came out as the prompt, the prompt plus the tools' prompt, or the prompt less it, by where the grounding sat in the stream. A wrong prompt would misjudge the cache as well as the price, so such a stream is left out. A grounded stream with no tools' prompt, and any call that was not streamed (Search and Maps grounding alike), are recorded. Each of these prints one warning, the first time.
 - **Explicit caching:** with `cache_control` on a Gemini call, LiteLLM creates a `cachedContents` cache of the marked messages (a request of its own, which is no row), then sends `cachedContent` with the messages left. That second request is what is recorded and judged; the cache's creation is not priced (LiteLLM adds its tokens to `prompt_tokens`; Google's usage, recorded, does not count them), as the proxy, which passes a `cachedContents` create through unrecorded, does not.
 
+### Gateways in other languages: send a copy of each call
+
+A gateway written in Rust, Go or anything else cannot load the LiteLLM callback or `prefixwise.wrap`, and you may not want a proxy in its request path. Instead, after each response has gone back to the client, the gateway sends Prefixwise a **copy** of the call: the body it sent upstream, the response it got back (with its usage), when the call started and ended, its headers and its status. It sends the copy in the background and never waits for it. The collector judges each copy through the proxy's own pipeline, on the call's own times, so it gets the verdict the proxy would have given.
+
+```bash
+prefixwise collect --port 8081          # the intake is POST /api/v1/copies; beyond localhost set PREFIXWISE_AUTH_TOKEN
+```
+
+A copy has the shape of a line of `prefixwise import gateway`'s log (the same field names are accepted):
+
+```bash
+curl -X POST http://127.0.0.1:8081/api/v1/copies -H 'Content-Type: application/json' -d '[{
+  "provider": "anthropic",
+  "start_time": 1765497600.120, "end_time": 1765497601.870, "status": 200,
+  "request": {"model": "claude-haiku-5-5", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]},
+  "response": {"id": "msg_1", "type": "message", "content": [{"type": "text", "text": "hello"}],
+               "usage": {"input_tokens": 9, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 2}},
+  "request_headers": {"x-prefixwise-session-id": "conversation-42", "x-prefixwise-team": "search"}
+}]'
+# 202 {"queued": 1, "dropped": 0, "rejected": 0}
+```
+
+- **The body:** a JSON array of copies, one copy, or NDJSON (one copy per line). Send several at once if you batch.
+- **Each copy:** `request` (the body exactly as sent upstream), `response` (as it came back, with `usage`; for a streamed call, the message the stream added up to, with its id and usage), `start_time` and `end_time` (unix seconds, milliseconds or ISO 8601), `request_headers` (the session id, `X-Prefixwise-Session-Id` or `x-session-id`, and the owner, `X-Prefixwise-Team`, `-Org`, `-Project`), `status` (an error status is recorded as a failed request) and `provider` (`anthropic` or `openai`; otherwise inferred from the body). A copy without a request body, a response object or a start time is rejected and counted.
+- **It never makes the gateway wait.** The collector answers 202 at once. It holds at most 1,000 copies (`PREFIXWISE_INTAKE_COPIES`) and 256 MB of them (`PREFIXWISE_INTAKE_BYTES`); past that, copies are dropped and counted, never waited for. `GET /health` shows `intake`: received, dropped, rejected, held, judged, failed, late.
+- **Order:** copies of calls made at the same time can arrive in a different order. Each copy is held 2 seconds after it arrives (`PREFIXWISE_INTAKE_WINDOW`), then the held copies are judged in the order of their own start and end times. A copy that arrives later than that, after a call that started after it was already judged, is still judged at its own times and counted `late`. This happens to a long call that overlapped short ones by more than the window. For such a call, the check for a request sent while another of its conversation was in flight cannot see the overlap.
+- **Sent twice, judged twice:** unlike a log file, nothing tells a retried copy from a second identical call, so do not retry a copy.
+- **Privacy:** a copy's prompt and response are in the collector's memory only until its response is judged (the window, plus whatever is ahead of it), never written, logged or forwarded ([SECURITY.md](../SECURITY.md)).
+- Rows are recorded as edge `prefixwise-intake/<version>`, in the collector's ledger beside its edges' records.
+
+The background send from a Rust gateway (axum and tokio, with `reqwest` and `serde_json`). This snippet was compiled with reqwest 0.12 and tokio 1 and run against `prefixwise collect`, but not inside a live router:
+
+```rust
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use serde_json::{json, Value};
+
+/// Send Prefixwise a copy of one finished call, in the background. The caller never waits for it,
+/// and a collector that is slow, down or full costs the call nothing: errors are ignored.
+pub fn send_copy(http: &reqwest::Client, collector: &str, token: Option<&str>, copy: Value) {
+    let req = http
+        .post(format!("{collector}/api/v1/copies"))
+        .timeout(Duration::from_secs(2))
+        .json(&[copy]);
+    let req = match token {
+        Some(t) => req.header("X-Prefixwise-Token", t),
+        None => req,
+    };
+    tokio::spawn(async move {
+        let _ = req.send().await;
+    });
+}
+
+fn unix_seconds(t: SystemTime) -> f64 {
+    t.duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+// In the handler: `started = SystemTime::now()` before sending upstream; then, after the response
+// has gone back to the client (beside any usage row the gateway already sends):
+let copy = json!({
+    "provider": "anthropic",
+    "start_time": unix_seconds(started),
+    "end_time": unix_seconds(SystemTime::now()),
+    "status": status.as_u16(),
+    "request": sent_body,          // the body exactly as it was sent upstream
+    "response": response_body,     // with its usage
+    "request_headers": {"x-prefixwise-session-id": session_id},
+});
+send_copy(&state.http, &state.prefixwise_url, state.prefixwise_token.as_deref(), copy);
+```
+
+Checked against the proxy: the same conversation through `prefixwise serve` and as copies through the intake gets the same cause, detail and tokens on every turn, including a gateway that writes JSON with sorted keys and moves its `cache_control` marker each turn (`tests/test_intake.py`).
+
 **More: [docs/USE_CASES.md](USE_CASES.md)** walks through eight concrete scenarios: a bill that jumped, a CI gate on prompt changes, A/B-testing prompt versions per successful task, Anthropic TTL choice, self-hosted vLLM, and more.
 
 ## How it works

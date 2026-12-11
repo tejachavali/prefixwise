@@ -25,10 +25,12 @@ or many.
   <img alt="How a request flows through Prefixwise: four ways in (the proxy, prefixwise.wrap, LiteLLM, agent logs); an edge reads, forwards and fingerprints the request where it is and joins the engine's KV-cache events; a turn record of hashes and counts crosses to a collector, in one process or over HTTP or a Redis Stream partitioned by session, which names one cause and writes one SQLite ledger row; six ways out (Prometheus from the collector, OpenTelemetry from the edge, report, API, export, sinks)" src="figures/architecture-light.svg">
 </picture>
 
-The chart shows the proxy, `prefixwise.wrap`, LiteLLM and agent logs. Three more ways in are not drawn there:
+The chart shows the proxy, `prefixwise.wrap`, LiteLLM and agent logs. Four more ways in are not drawn there:
 
 - the vLLM/ASGI middleware;
 - a gateway's request log (`prefixwise import gateway`), replayed through the proxy's own pipeline;
+- a gateway's copies of its calls, sent after each response to the copy intake (`POST /api/v1/copies` on
+  `prefixwise collect`) and judged live through the same replay;
 - `prefixwise explain`, which runs the same classifier offline on saved requests.
 
 Prefixwise is two halves with one boundary: an **edge**, where the request is, and a
@@ -43,6 +45,7 @@ flowchart LR
     L["LiteLLM callback"]
     I["Log import<br/>Claude Code, Codex"]
     G["import gateway<br/>gateway_import.py"]
+    CI["copy intake<br/>intake.py, on collect"]
     X["prefixwise explain<br/>(offline)"]
   end
   subgraph edge[Edge: proxy.py, sdk.py]
@@ -76,6 +79,7 @@ flowchart LR
   W -->|Recorder| PR
   MW --> PR
   G -->|replayed on the log's clock| PR
+  CI -->|replayed on the copies' clock| PR
   L -->|Recorder| PR
   I --> LED
   X --> C
@@ -131,7 +135,14 @@ flowchart LR
   rest `unknown`. It writes the same ledger rows, to its own ledger file.
 - **Gateway log import** (`gateway_import.py`) is different: a gateway's log has the request bodies, so
   its lines are replayed through the proxy's own `prepare` / `finalize` on the log's clock and get the
-  verdicts the live proxy would have given, in a ledger file of their own.
+  verdicts the live proxy would have given, in a ledger file of their own. Both go through
+  `gateway_import.Replay`, which takes each call's start, first-byte and end events in the order of their own
+  times and sets the pipeline proxy's clock (`PrefixwiseProxy.clock`) to them.
+- **The copy intake** (`intake.py`, `POST /api/v1/copies` on `prefixwise collect`) is the same replay, live: a
+  gateway in another language sends a copy of each call (the log line's shape) after its response, in the
+  background; the collector answers 202 at once, holds each copy a short window (2 s) so copies of concurrent
+  calls are taken in the order of their own times, and writes the rows to its own ledger. Bounded: copies past
+  its limits are dropped and counted (`/health`).
 - **Sinks** (`sinks.py`) get a copy of every committed row (JSONL, ClickHouse), never on the ledger's
   write path.
 - **`prefixwise explain`** (`explain.py`) runs the fingerprinting and classifier on saved
@@ -217,7 +228,8 @@ sequenceDiagram
 | `gemini.py` | Gemini's `generateContent`: blocks, parameters, usage |
 | `asgi.py` | `PrefixwiseMiddleware`: the edge as ASGI middleware inside vLLM (`--middleware`) or any Starlette app |
 | `litellm_callback.py` | `PrefixwiseCallback`: classifies the body LiteLLM actually sent |
-| `importers.py`, `gateway_import.py` | Claude Code and Codex log import; a gateway's request log replayed through the pipeline |
+| `importers.py`, `gateway_import.py` | Claude Code and Codex log import; a gateway's request log replayed through the pipeline (`Replay`: calls in the order of their own times, on their own clock) |
+| `intake.py` | the copy intake on `prefixwise collect`: a gateway's copies of its calls, queued (bounded), held a short window, judged through `Replay` |
 | `check.py`, `pytest_plugin.py` | `prefixwise check`: the CI gate (findings, allow-list, baseline, projection); the plugin that names each test as a scenario |
 | `demo.py` | `prefixwise demo`: a scripted agent against the built-in mock |
 | `cli.py` (`__main__.py` runs it) | `demo`, `serve`, `collect`, `run`, `check`, `report`, `import`, `explain`, `export`, `task`, `fixes`, `prices`, `prune`, `request` |
@@ -365,7 +377,8 @@ design and limits: [ENGINES.md](ENGINES.md).
   exception, in memory on the edge only: an Anthropic message thread's conversation (system prompt,
   tools, messages, replies; not `mcp_servers` or `container`), held as compact JSON so a continue
   request can be judged as the conversation it stands for, and for two minutes the turn of a continue
-  whose thread is not known yet. Dropped an hour after the thread's last use (one background sweep), and bounded at 256 threads and 256 MB (`PREFIXWISE_THREAD_SECONDS`,
+  whose thread is not known yet. Also in memory only: a copy a gateway sends the copy intake, from when it arrives
+  until its response is judged (at most 1,000 copies and 256 MB). A thread is dropped an hour after its last use (one background sweep), and bounded at 256 threads and 256 MB (`PREFIXWISE_THREAD_SECONDS`,
   `PREFIXWISE_THREADS`, `PREFIXWISE_THREAD_BYTES`). Never in the ledger, a record, a sink, a span or
   a log.
 - **Bounded memory.** Per-session state, block indexes and in-flight checks all have caps.
