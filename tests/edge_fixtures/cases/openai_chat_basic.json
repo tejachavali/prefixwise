@@ -1,0 +1,255 @@
+{
+ "name": "openai_chat_basic",
+ "about": "system message then user: tools before system",
+ "input": {
+  "provider": "openai",
+  "api": "chat",
+  "body": {
+   "model": "gpt-5.5",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are helpful."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ]
+  },
+  "headers": {
+   "authorization": "Bearer sk-test-0002",
+   "x-prefixwise-session-id": "conformance-session"
+  },
+  "status": 200,
+  "payload": {
+   "id": "chatcmpl-1",
+   "object": "chat.completion",
+   "model": "gpt-5.5",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "ok"
+     },
+     "finish_reason": "stop"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 2000,
+    "completion_tokens": 30,
+    "total_tokens": 2030,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   }
+  },
+  "hmac_key": "prefixwise-conformance-key",
+  "segment_salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "segment_salt_id": "c0ffee00c0ffee00",
+  "edge": "prefixwise-conformance/1.0",
+  "request_id": "00000000-0000-4000-8000-000000000001",
+  "sent_at": 1765432100.125,
+  "done_at": 1765432103.5,
+  "latency_ms": 3375.0
+ },
+ "expected": {
+  "blocks": [
+   [
+    "system",
+    "You are helpful."
+   ],
+   [
+    "messages",
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ]
+  ],
+  "fingerprints": [
+   {
+    "role": "system",
+    "index": 0,
+    "raw": "8a4a420692bf5f1c376e1032dce18f0cb0daef7b7d85df065cda0b698d659fa9",
+    "canonical": "98881c64d552dc1a882a0c0e9c8631c399e069a9da02662e5cbc45e58aa38392",
+    "masked": "98881c64d552dc1a882a0c0e9c8631c399e069a9da02662e5cbc45e58aa38392",
+    "byte_length": 16,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "3d85051a4d47d11766f13a610e0e744399d9d1bea7fc3ef7d3243fd3e96e4633",
+    "segments": ""
+   },
+   {
+    "role": "messages",
+    "index": 1,
+    "raw": "6c1de83e95c4e3cec63b7e009d4bad536c7f5fca45853dfc0a03d2d1a509101b",
+    "canonical": "3c8ad79522ca6b983d755014f107e23229d689b0d8992db7d6906654ecdde901",
+    "masked": "3c8ad79522ca6b983d755014f107e23229d689b0d8992db7d6906654ecdde901",
+    "byte_length": 33,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "3c8ad79522ca6b983d755014f107e23229d689b0d8992db7d6906654ecdde901",
+    "segments": ""
+   }
+  ],
+  "facts": {
+   "provider": "openai",
+   "model": "gpt-5.5",
+   "prefix_key": "3a1be3fab43795bc",
+   "prefix_key_canonical": "28ac228dadccce45",
+   "prefix_key_masked": "28ac228dadccce45",
+   "prefix_key_masked_time": "28ac228dadccce45",
+   "prefix_key_masked_id": "28ac228dadccce45",
+   "sys_end": 0,
+   "breakpoints": [],
+   "n_pos": 2,
+   "msgs": [
+    "ddd5af9cd9ed5a0c",
+    "6c1de83e95c4e3ce"
+   ],
+   "nothink": [
+    "f72fcb9c34056f1b",
+    "334cbeadf65056e0"
+   ],
+   "had_thinking": false,
+   "all_1h": false,
+   "server_tools": false,
+   "cache_key": null,
+   "sent_at": 1765432100.125,
+   "done_at": 1765432103.5,
+   "write_5m": 0,
+   "write_1h": 0,
+   "cache_write": 0,
+   "prompt_tokens": 2000,
+   "completion_tokens": 30,
+   "fanout_age": null,
+   "shared_age": null,
+   "shared_write_pos": null,
+   "volatile_shared_age": null,
+   "volatile_shared_wrote": false,
+   "volatile_shared_kind": null,
+   "session_unprotected": false,
+   "no_prefix_cache": false,
+   "continuation": false,
+   "instructions": false,
+   "waited_on": "message",
+   "wait_tool": null
+  },
+  "record": {
+   "provider": "openai",
+   "api": "chat",
+   "model": "gpt-5.5",
+   "session_id": "conformance-session",
+   "agent_id": "proxy",
+   "request_id": "00000000-0000-4000-8000-000000000001",
+   "task_id": null,
+   "session_is_user": false,
+   "fork_of": null,
+   "compaction_event": false,
+   "stream": false,
+   "previous_response_id": null,
+   "blocks": [
+    {
+     "role": "system",
+     "index": 0,
+     "raw": "8a4a420692bf5f1c376e1032dce18f0cb0daef7b7d85df065cda0b698d659fa9",
+     "canonical": "98881c64d552dc1a882a0c0e9c8631c399e069a9da02662e5cbc45e58aa38392",
+     "masked": "98881c64d552dc1a882a0c0e9c8631c399e069a9da02662e5cbc45e58aa38392",
+     "byte_length": 16,
+     "hmac": true,
+     "volatile": [
+      "unspaced:3d85051a4d47d11766f13a610e0e744399d9d1bea7fc3ef7d3243fd3e96e4633",
+      "edge:prefixwise-conformance/1.0"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "messages",
+     "index": 1,
+     "raw": "6c1de83e95c4e3cec63b7e009d4bad536c7f5fca45853dfc0a03d2d1a509101b",
+     "canonical": "3c8ad79522ca6b983d755014f107e23229d689b0d8992db7d6906654ecdde901",
+     "masked": "3c8ad79522ca6b983d755014f107e23229d689b0d8992db7d6906654ecdde901",
+     "byte_length": 33,
+     "hmac": true,
+     "volatile": [
+      "unspaced:3c8ad79522ca6b983d755014f107e23229d689b0d8992db7d6906654ecdde901",
+      "waited:message"
+     ],
+     "token_estimate": null
+    }
+   ],
+   "params": {},
+   "has_breakpoint": false,
+   "ttl_seconds": null,
+   "facts": {
+    "provider": "openai",
+    "model": "gpt-5.5",
+    "prefix_key": "3a1be3fab43795bc",
+    "prefix_key_canonical": "28ac228dadccce45",
+    "prefix_key_masked": "28ac228dadccce45",
+    "prefix_key_masked_time": "28ac228dadccce45",
+    "prefix_key_masked_id": "28ac228dadccce45",
+    "sys_end": 0,
+    "breakpoints": [],
+    "n_pos": 2,
+    "msgs": [
+     "ddd5af9cd9ed5a0c",
+     "6c1de83e95c4e3ce"
+    ],
+    "nothink": [
+     "f72fcb9c34056f1b",
+     "334cbeadf65056e0"
+    ],
+    "had_thinking": false,
+    "all_1h": false,
+    "server_tools": false,
+    "cache_key": null,
+    "sent_at": 1765432100.125,
+    "done_at": 1765432103.5,
+    "write_5m": 0,
+    "write_1h": 0,
+    "cache_write": 0,
+    "prompt_tokens": 2000,
+    "completion_tokens": 30,
+    "fanout_age": null,
+    "shared_age": null,
+    "shared_write_pos": null,
+    "volatile_shared_age": null,
+    "volatile_shared_wrote": false,
+    "volatile_shared_kind": null
+   },
+   "fixes_applied": [],
+   "sent_at": 1765432100.125,
+   "engine": null,
+   "engine_caches": 1,
+   "engine_verdict": null,
+   "engine_block": null,
+   "status": 200,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 2000,
+    "completion_tokens": 30,
+    "total_tokens": 2030,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "response_model": "gpt-5.5",
+   "response_id": "chatcmpl-1",
+   "native_reason": null,
+   "latency_ms": 3375.0,
+   "overhead_ms": null,
+   "done_at": 1765432103.5,
+   "version": 1
+  },
+  "wire": "{\"provider\": \"openai\", \"api\": \"chat\", \"model\": \"gpt-5.5\", \"session_id\": \"conformance-session\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000001\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"system\", \"index\": 0, \"raw\": \"8a4a420692bf5f1c376e1032dce18f0cb0daef7b7d85df065cda0b698d659fa9\", \"canonical\": \"98881c64d552dc1a882a0c0e9c8631c399e069a9da02662e5cbc45e58aa38392\", \"masked\": \"98881c64d552dc1a882a0c0e9c8631c399e069a9da02662e5cbc45e58aa38392\", \"byte_length\": 16, \"hmac\": true, \"volatile\": [\"unspaced:3d85051a4d47d11766f13a610e0e744399d9d1bea7fc3ef7d3243fd3e96e4633\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 1, \"raw\": \"6c1de83e95c4e3cec63b7e009d4bad536c7f5fca45853dfc0a03d2d1a509101b\", \"canonical\": \"3c8ad79522ca6b983d755014f107e23229d689b0d8992db7d6906654ecdde901\", \"masked\": \"3c8ad79522ca6b983d755014f107e23229d689b0d8992db7d6906654ecdde901\", \"byte_length\": 33, \"hmac\": true, \"volatile\": [\"unspaced:3c8ad79522ca6b983d755014f107e23229d689b0d8992db7d6906654ecdde901\", \"waited:message\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": false, \"ttl_seconds\": null, \"facts\": {\"provider\": \"openai\", \"model\": \"gpt-5.5\", \"prefix_key\": \"3a1be3fab43795bc\", \"prefix_key_canonical\": \"28ac228dadccce45\", \"prefix_key_masked\": \"28ac228dadccce45\", \"prefix_key_masked_time\": \"28ac228dadccce45\", \"prefix_key_masked_id\": \"28ac228dadccce45\", \"sys_end\": 0, \"breakpoints\": [], \"n_pos\": 2, \"msgs\": [\"ddd5af9cd9ed5a0c\", \"6c1de83e95c4e3ce\"], \"nothink\": [\"f72fcb9c34056f1b\", \"334cbeadf65056e0\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432100.125, \"done_at\": 1765432103.5, \"write_5m\": 0, \"write_1h\": 0, \"cache_write\": 0, \"prompt_tokens\": 2000, \"completion_tokens\": 30, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432100.125, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"prompt_tokens\": 2000, \"completion_tokens\": 30, \"total_tokens\": 2030, \"prompt_tokens_details\": {\"cached_tokens\": 0}}, \"response_model\": \"gpt-5.5\", \"response_id\": \"chatcmpl-1\", \"native_reason\": null, \"latency_ms\": 3375.0, \"overhead_ms\": null, \"done_at\": 1765432103.5, \"version\": 1}"
+ }
+}

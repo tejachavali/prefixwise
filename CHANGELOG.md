@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**New:**
+
+- **Edge conformance fixtures** (`tools/edge_fixtures.py`, `tests/edge_fixtures/`): 53 turns (Anthropic Messages, OpenAI Chat Completions and Responses) run through the Python edge with a fixed key, salt and clock, saved as the request, the response and the exact record the edge builds, byte for byte. Another edge (the Rust crate that follows) is tested against them; `tests/test_edge_fixtures.py` fails when a change to the Python edge changes a record and the fixtures were not regenerated in the same pull request.
+
 ## 0.16.0: 2026-12-11
 
 For gateways run for many teams, and from running behind a real one: every request now records its owner (team, org, project) and the edge that saw it (ledger schema 15); fix advice for Anthropic's async tools; a note when LiteLLM before 1.114 re-writes the cache for Claude on Vertex AI; and a false miss fixed that a gateway writing sorted JSON keys caused (found running Nasiko's LLM Router in front of Prefixwise, on the real Anthropic API).

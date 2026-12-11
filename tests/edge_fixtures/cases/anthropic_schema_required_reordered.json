@@ -1,0 +1,293 @@
+{
+ "name": "anthropic_schema_required_reordered",
+ "about": "a tool's required list in another order (a set)",
+ "input": {
+  "provider": "anthropic",
+  "api": "chat",
+  "body": {
+   "model": "claude-sonnet-5-5",
+   "max_tokens": 1024,
+   "tools": [
+    {
+     "name": "read_file",
+     "description": "Read a file from the workspace.",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "limit": {
+        "type": [
+         "integer",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "limit",
+       "path"
+      ]
+     }
+    }
+   ],
+   "messages": [
+    {
+     "role": "user",
+     "content": "go"
+    }
+   ]
+  },
+  "headers": {
+   "x-api-key": "sk-ant-test-0001",
+   "anthropic-version": "2023-06-01",
+   "x-prefixwise-session-id": "conformance-session"
+  },
+  "status": 200,
+  "payload": {
+   "id": "msg_01",
+   "type": "message",
+   "role": "assistant",
+   "model": "claude-sonnet-5-5",
+   "content": [
+    {
+     "type": "text",
+     "text": "ok"
+    }
+   ],
+   "stop_reason": "end_turn",
+   "usage": {
+    "input_tokens": 12,
+    "cache_creation_input_tokens": 2000,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 40
+   }
+  },
+  "hmac_key": "prefixwise-conformance-key",
+  "segment_salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "segment_salt_id": "c0ffee00c0ffee00",
+  "edge": "prefixwise-conformance/1.0",
+  "request_id": "00000000-0000-4000-8000-000000000001",
+  "sent_at": 1765432100.125,
+  "done_at": 1765432103.5,
+  "latency_ms": 3375.0
+ },
+ "expected": {
+  "blocks": [
+   [
+    "tools",
+    {
+     "name": "read_file",
+     "description": "Read a file from the workspace.",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "limit": {
+        "type": [
+         "integer",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "limit",
+       "path"
+      ]
+     }
+    }
+   ],
+   [
+    "messages",
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "go"
+      }
+     ]
+    }
+   ]
+  ],
+  "fingerprints": [
+   {
+    "role": "tools",
+    "index": 0,
+    "raw": "dae90c83bad8fc947bf54dc16ea4d090cbff7ea7fedc716747c4da64474a396f",
+    "canonical": "f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a",
+    "masked": "f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a",
+    "byte_length": 222,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "cc0d2eec9b542839ddd8a7169bf75c11162e60955b0a5e00ba7ed11975369e02",
+    "segments": ""
+   },
+   {
+    "role": "messages",
+    "index": 1,
+    "raw": "cfccac90f5023a360c791b71985aa7ab2cddf16eee198bb19bf7459ef15297fb",
+    "canonical": "5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3",
+    "masked": "5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3",
+    "byte_length": 61,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3",
+    "segments": ""
+   }
+  ],
+  "facts": {
+   "provider": "anthropic",
+   "model": "claude-sonnet-5-5",
+   "prefix_key": "f6be517a621d8b7d",
+   "prefix_key_canonical": "2098ae0bcad82a08",
+   "prefix_key_masked": "2098ae0bcad82a08",
+   "prefix_key_masked_time": "2098ae0bcad82a08",
+   "prefix_key_masked_id": "2098ae0bcad82a08",
+   "sys_end": 1,
+   "breakpoints": [],
+   "n_pos": 2,
+   "msgs": [
+    "158bd22b4f7a2cde"
+   ],
+   "nothink": [
+    "4c5d169e31efb0bf"
+   ],
+   "had_thinking": false,
+   "all_1h": false,
+   "server_tools": false,
+   "cache_key": null,
+   "sent_at": 1765432100.125,
+   "done_at": 1765432103.5,
+   "write_5m": 2000,
+   "write_1h": 0,
+   "cache_write": 2000,
+   "prompt_tokens": 2012,
+   "completion_tokens": 40,
+   "fanout_age": null,
+   "shared_age": null,
+   "shared_write_pos": null,
+   "volatile_shared_age": null,
+   "volatile_shared_wrote": false,
+   "volatile_shared_kind": null,
+   "session_unprotected": false,
+   "no_prefix_cache": false,
+   "continuation": false,
+   "instructions": false,
+   "waited_on": "message",
+   "wait_tool": null
+  },
+  "record": {
+   "provider": "anthropic",
+   "api": "chat",
+   "model": "claude-sonnet-5-5",
+   "session_id": "conformance-session",
+   "agent_id": "proxy",
+   "request_id": "00000000-0000-4000-8000-000000000001",
+   "task_id": null,
+   "session_is_user": false,
+   "fork_of": null,
+   "compaction_event": false,
+   "stream": false,
+   "previous_response_id": null,
+   "blocks": [
+    {
+     "role": "tools",
+     "index": 0,
+     "raw": "dae90c83bad8fc947bf54dc16ea4d090cbff7ea7fedc716747c4da64474a396f",
+     "canonical": "f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a",
+     "masked": "f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a",
+     "byte_length": 222,
+     "hmac": true,
+     "volatile": [
+      "unspaced:cc0d2eec9b542839ddd8a7169bf75c11162e60955b0a5e00ba7ed11975369e02",
+      "edge:prefixwise-conformance/1.0"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "messages",
+     "index": 1,
+     "raw": "cfccac90f5023a360c791b71985aa7ab2cddf16eee198bb19bf7459ef15297fb",
+     "canonical": "5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3",
+     "masked": "5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3",
+     "byte_length": 61,
+     "hmac": true,
+     "volatile": [
+      "unspaced:5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3",
+      "waited:message"
+     ],
+     "token_estimate": null
+    }
+   ],
+   "params": {},
+   "has_breakpoint": false,
+   "ttl_seconds": 300.0,
+   "facts": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "prefix_key": "f6be517a621d8b7d",
+    "prefix_key_canonical": "2098ae0bcad82a08",
+    "prefix_key_masked": "2098ae0bcad82a08",
+    "prefix_key_masked_time": "2098ae0bcad82a08",
+    "prefix_key_masked_id": "2098ae0bcad82a08",
+    "sys_end": 1,
+    "breakpoints": [],
+    "n_pos": 2,
+    "msgs": [
+     "158bd22b4f7a2cde"
+    ],
+    "nothink": [
+     "4c5d169e31efb0bf"
+    ],
+    "had_thinking": false,
+    "all_1h": false,
+    "server_tools": false,
+    "cache_key": null,
+    "sent_at": 1765432100.125,
+    "done_at": 1765432103.5,
+    "write_5m": 2000,
+    "write_1h": 0,
+    "cache_write": 2000,
+    "prompt_tokens": 2012,
+    "completion_tokens": 40,
+    "fanout_age": null,
+    "shared_age": null,
+    "shared_write_pos": null,
+    "volatile_shared_age": null,
+    "volatile_shared_wrote": false,
+    "volatile_shared_kind": null
+   },
+   "fixes_applied": [],
+   "sent_at": 1765432100.125,
+   "engine": null,
+   "engine_caches": 1,
+   "engine_verdict": null,
+   "engine_block": null,
+   "status": 200,
+   "error": null,
+   "usage": {
+    "input_tokens": 12,
+    "cache_creation_input_tokens": 2000,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 40
+   },
+   "response_model": "claude-sonnet-5-5",
+   "response_id": "msg_01",
+   "native_reason": null,
+   "latency_ms": 3375.0,
+   "overhead_ms": null,
+   "done_at": 1765432103.5,
+   "version": 1
+  },
+  "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"conformance-session\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000001\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"tools\", \"index\": 0, \"raw\": \"dae90c83bad8fc947bf54dc16ea4d090cbff7ea7fedc716747c4da64474a396f\", \"canonical\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"masked\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"byte_length\": 222, \"hmac\": true, \"volatile\": [\"unspaced:cc0d2eec9b542839ddd8a7169bf75c11162e60955b0a5e00ba7ed11975369e02\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 1, \"raw\": \"cfccac90f5023a360c791b71985aa7ab2cddf16eee198bb19bf7459ef15297fb\", \"canonical\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"masked\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"byte_length\": 61, \"hmac\": true, \"volatile\": [\"unspaced:5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"waited:message\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": false, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": \"f6be517a621d8b7d\", \"prefix_key_canonical\": \"2098ae0bcad82a08\", \"prefix_key_masked\": \"2098ae0bcad82a08\", \"prefix_key_masked_time\": \"2098ae0bcad82a08\", \"prefix_key_masked_id\": \"2098ae0bcad82a08\", \"sys_end\": 1, \"breakpoints\": [], \"n_pos\": 2, \"msgs\": [\"158bd22b4f7a2cde\"], \"nothink\": [\"4c5d169e31efb0bf\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432100.125, \"done_at\": 1765432103.5, \"write_5m\": 2000, \"write_1h\": 0, \"cache_write\": 2000, \"prompt_tokens\": 2012, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432100.125, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 12, \"cache_creation_input_tokens\": 2000, \"cache_read_input_tokens\": 0, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_01\", \"native_reason\": null, \"latency_ms\": 3375.0, \"overhead_ms\": null, \"done_at\": 1765432103.5, \"version\": 1}"
+ }
+}

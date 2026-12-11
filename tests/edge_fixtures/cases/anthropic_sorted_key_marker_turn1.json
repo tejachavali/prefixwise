@@ -1,0 +1,280 @@
+{
+ "name": "anthropic_sorted_key_marker_turn1",
+ "about": "#313: a gateway writing sorted keys, marker on the message",
+ "input": {
+  "provider": "anthropic",
+  "api": "chat",
+  "body": {
+   "model": "claude-haiku-5-5",
+   "max_tokens": 8,
+   "messages": [
+    {
+     "content": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "q1",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "system": [
+    {
+     "cache_control": {
+      "type": "ephemeral"
+     },
+     "text": "You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. ",
+     "type": "text"
+    }
+   ]
+  },
+  "headers": {
+   "x-api-key": "sk-ant-test-0001",
+   "anthropic-version": "2023-06-01",
+   "x-prefixwise-session-id": "conformance-session"
+  },
+  "status": 200,
+  "payload": {
+   "id": "msg_01",
+   "type": "message",
+   "role": "assistant",
+   "model": "claude-haiku-5-5",
+   "content": [
+    {
+     "type": "text",
+     "text": "ok"
+    }
+   ],
+   "stop_reason": "end_turn",
+   "usage": {
+    "input_tokens": 10,
+    "cache_creation_input_tokens": 2000,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 40
+   }
+  },
+  "hmac_key": "prefixwise-conformance-key",
+  "segment_salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "segment_salt_id": "c0ffee00c0ffee00",
+  "edge": "prefixwise-conformance/1.0",
+  "request_id": "00000000-0000-4000-8000-000000000001",
+  "sent_at": 1765432100.125,
+  "done_at": 1765432103.5,
+  "latency_ms": 3375.0
+ },
+ "expected": {
+  "blocks": [
+   [
+    "system",
+    [
+     {
+      "type": "text",
+      "text": "You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. You are helpful. "
+     }
+    ]
+   ],
+   [
+    "messages",
+    {
+     "content": [
+      {
+       "type": "text",
+       "text": "q1"
+      }
+     ],
+     "role": "user"
+    }
+   ]
+  ],
+  "fingerprints": [
+   {
+    "role": "system",
+    "index": 0,
+    "raw": "46667c278d5ef77f2e7a721c5273d26946ab587f5654fc958f8be9047cca3d40",
+    "canonical": "51ca5835f716d567c2acb80f60492abb9401a2c6d35855c3caa4c1af3be3875b",
+    "masked": "51ca5835f716d567c2acb80f60492abb9401a2c6d35855c3caa4c1af3be3875b",
+    "byte_length": 3430,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "f4228eb46001611651ebf95bc058cabd73a9491dbee48e5988873204a7f26391",
+    "segments": "c0ffee00c0ffee00/64/64.a09506d9b5b6,128.a8074ba6c506,192.f2f710405a40,256.7e778f6e65d3,320.359d27d17d16,384.894ea3f1fe12,448.464a19448889,512.b8f0d73906d1,576.cab9edc9750a,640.5282167e5116,704.e636f5cc35a0,768.7590e08366aa,832.29ba2eea057d,896.fff476d15043,960.5a6a24911b7b,1024.3b0ac3136f75,1088.5364d0304c67,1152.372eb4e1893d,1216.a8074ba6c506,1280.f2f710405a40,1344.7e778f6e65d3,1408.359d27d17d16,1472.894ea3f1fe12,1536.464a19448889,1600.b8f0d73906d1,1664.cab9edc9750a,1728.5282167e5116,1792.e636f5cc35a0,1856.7590e08366aa,1920.29ba2eea057d,1984.fff476d15043,2048.5a6a24911b7b,2112.3b0ac3136f75,2176.5364d0304c67,2240.372eb4e1893d,2304.a8074ba6c506,2368.f2f710405a40,2432.7e778f6e65d3,2496.359d27d17d16,2560.894ea3f1fe12,2624.464a19448889,2688.b8f0d73906d1,2752.cab9edc9750a,2816.5282167e5116,2880.e636f5cc35a0,2944.7590e08366aa,3008.29ba2eea057d,3072.fff476d15043,3136.5a6a24911b7b,3200.3b0ac3136f75,3264.5364d0304c67,3328.372eb4e1893d,3392.a8074ba6c506,3427.a0ae302f7906"
+   },
+   {
+    "role": "messages",
+    "index": 1,
+    "raw": "afe4decb6d080aff2ea6713f9fa5ebcc21ee8ccbae44688a0579251822d2dfb8",
+    "canonical": "84985c529ae3acf3051137a8a1acca5018f2831e66ff025532a8a1748c3136e9",
+    "masked": "f413b2c01a2ab785b05dbad04ff15f8ead0e086b70e19263397d916b0f30964a",
+    "byte_length": 61,
+    "hmac": true,
+    "volatile": [
+     "id"
+    ],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "84985c529ae3acf3051137a8a1acca5018f2831e66ff025532a8a1748c3136e9",
+    "segments": ""
+   }
+  ],
+  "facts": {
+   "provider": "anthropic",
+   "model": "claude-haiku-5-5",
+   "prefix_key": "721d51abc470e920",
+   "prefix_key_canonical": "49f6babc178714d9",
+   "prefix_key_masked": "49f6babc178714d9",
+   "prefix_key_masked_time": "49f6babc178714d9",
+   "prefix_key_masked_id": "49f6babc178714d9",
+   "sys_end": 1,
+   "breakpoints": [
+    0,
+    1
+   ],
+   "n_pos": 2,
+   "msgs": [
+    "2002f103e800bcaf"
+   ],
+   "nothink": [
+    "f9d78888f1e20f6a"
+   ],
+   "had_thinking": false,
+   "all_1h": false,
+   "server_tools": false,
+   "cache_key": null,
+   "sent_at": 1765432100.125,
+   "done_at": 1765432103.5,
+   "write_5m": 2000,
+   "write_1h": 0,
+   "cache_write": 2000,
+   "prompt_tokens": 2010,
+   "completion_tokens": 40,
+   "fanout_age": null,
+   "shared_age": null,
+   "shared_write_pos": null,
+   "volatile_shared_age": null,
+   "volatile_shared_wrote": false,
+   "volatile_shared_kind": null,
+   "session_unprotected": false,
+   "no_prefix_cache": false,
+   "continuation": false,
+   "instructions": false,
+   "waited_on": "message",
+   "wait_tool": null
+  },
+  "record": {
+   "provider": "anthropic",
+   "api": "chat",
+   "model": "claude-haiku-5-5",
+   "session_id": "conformance-session",
+   "agent_id": "proxy",
+   "request_id": "00000000-0000-4000-8000-000000000001",
+   "task_id": null,
+   "session_is_user": false,
+   "fork_of": null,
+   "compaction_event": false,
+   "stream": false,
+   "previous_response_id": null,
+   "blocks": [
+    {
+     "role": "system",
+     "index": 0,
+     "raw": "46667c278d5ef77f2e7a721c5273d26946ab587f5654fc958f8be9047cca3d40",
+     "canonical": "51ca5835f716d567c2acb80f60492abb9401a2c6d35855c3caa4c1af3be3875b",
+     "masked": "51ca5835f716d567c2acb80f60492abb9401a2c6d35855c3caa4c1af3be3875b",
+     "byte_length": 3430,
+     "hmac": true,
+     "volatile": [
+      "unspaced:f4228eb46001611651ebf95bc058cabd73a9491dbee48e5988873204a7f26391",
+      "segments:c0ffee00c0ffee00/64/64.a09506d9b5b6,128.a8074ba6c506,192.f2f710405a40,256.7e778f6e65d3,320.359d27d17d16,384.894ea3f1fe12,448.464a19448889,512.b8f0d73906d1,576.cab9edc9750a,640.5282167e5116,704.e636f5cc35a0,768.7590e08366aa,832.29ba2eea057d,896.fff476d15043,960.5a6a24911b7b,1024.3b0ac3136f75,1088.5364d0304c67,1152.372eb4e1893d,1216.a8074ba6c506,1280.f2f710405a40,1344.7e778f6e65d3,1408.359d27d17d16,1472.894ea3f1fe12,1536.464a19448889,1600.b8f0d73906d1,1664.cab9edc9750a,1728.5282167e5116,1792.e636f5cc35a0,1856.7590e08366aa,1920.29ba2eea057d,1984.fff476d15043,2048.5a6a24911b7b,2112.3b0ac3136f75,2176.5364d0304c67,2240.372eb4e1893d,2304.a8074ba6c506,2368.f2f710405a40,2432.7e778f6e65d3,2496.359d27d17d16,2560.894ea3f1fe12,2624.464a19448889,2688.b8f0d73906d1,2752.cab9edc9750a,2816.5282167e5116,2880.e636f5cc35a0,2944.7590e08366aa,3008.29ba2eea057d,3072.fff476d15043,3136.5a6a24911b7b,3200.3b0ac3136f75,3264.5364d0304c67,3328.372eb4e1893d,3392.a8074ba6c506,3427.a0ae302f7906",
+      "edge:prefixwise-conformance/1.0"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "messages",
+     "index": 1,
+     "raw": "afe4decb6d080aff2ea6713f9fa5ebcc21ee8ccbae44688a0579251822d2dfb8",
+     "canonical": "84985c529ae3acf3051137a8a1acca5018f2831e66ff025532a8a1748c3136e9",
+     "masked": "f413b2c01a2ab785b05dbad04ff15f8ead0e086b70e19263397d916b0f30964a",
+     "byte_length": 61,
+     "hmac": true,
+     "volatile": [
+      "id",
+      "unspaced:84985c529ae3acf3051137a8a1acca5018f2831e66ff025532a8a1748c3136e9",
+      "waited:message"
+     ],
+     "token_estimate": null
+    }
+   ],
+   "params": {},
+   "has_breakpoint": true,
+   "ttl_seconds": 300.0,
+   "facts": {
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5",
+    "prefix_key": "721d51abc470e920",
+    "prefix_key_canonical": "49f6babc178714d9",
+    "prefix_key_masked": "49f6babc178714d9",
+    "prefix_key_masked_time": "49f6babc178714d9",
+    "prefix_key_masked_id": "49f6babc178714d9",
+    "sys_end": 1,
+    "breakpoints": [
+     0,
+     1
+    ],
+    "n_pos": 2,
+    "msgs": [
+     "2002f103e800bcaf"
+    ],
+    "nothink": [
+     "f9d78888f1e20f6a"
+    ],
+    "had_thinking": false,
+    "all_1h": false,
+    "server_tools": false,
+    "cache_key": null,
+    "sent_at": 1765432100.125,
+    "done_at": 1765432103.5,
+    "write_5m": 2000,
+    "write_1h": 0,
+    "cache_write": 2000,
+    "prompt_tokens": 2010,
+    "completion_tokens": 40,
+    "fanout_age": null,
+    "shared_age": null,
+    "shared_write_pos": null,
+    "volatile_shared_age": null,
+    "volatile_shared_wrote": false,
+    "volatile_shared_kind": null
+   },
+   "fixes_applied": [],
+   "sent_at": 1765432100.125,
+   "engine": null,
+   "engine_caches": 1,
+   "engine_verdict": null,
+   "engine_block": null,
+   "status": 200,
+   "error": null,
+   "usage": {
+    "input_tokens": 10,
+    "cache_creation_input_tokens": 2000,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 40
+   },
+   "response_model": "claude-haiku-5-5",
+   "response_id": "msg_01",
+   "native_reason": null,
+   "latency_ms": 3375.0,
+   "overhead_ms": null,
+   "done_at": 1765432103.5,
+   "version": 1
+  },
+  "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-haiku-5-5\", \"session_id\": \"conformance-session\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000001\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"system\", \"index\": 0, \"raw\": \"46667c278d5ef77f2e7a721c5273d26946ab587f5654fc958f8be9047cca3d40\", \"canonical\": \"51ca5835f716d567c2acb80f60492abb9401a2c6d35855c3caa4c1af3be3875b\", \"masked\": \"51ca5835f716d567c2acb80f60492abb9401a2c6d35855c3caa4c1af3be3875b\", \"byte_length\": 3430, \"hmac\": true, \"volatile\": [\"unspaced:f4228eb46001611651ebf95bc058cabd73a9491dbee48e5988873204a7f26391\", \"segments:c0ffee00c0ffee00/64/64.a09506d9b5b6,128.a8074ba6c506,192.f2f710405a40,256.7e778f6e65d3,320.359d27d17d16,384.894ea3f1fe12,448.464a19448889,512.b8f0d73906d1,576.cab9edc9750a,640.5282167e5116,704.e636f5cc35a0,768.7590e08366aa,832.29ba2eea057d,896.fff476d15043,960.5a6a24911b7b,1024.3b0ac3136f75,1088.5364d0304c67,1152.372eb4e1893d,1216.a8074ba6c506,1280.f2f710405a40,1344.7e778f6e65d3,1408.359d27d17d16,1472.894ea3f1fe12,1536.464a19448889,1600.b8f0d73906d1,1664.cab9edc9750a,1728.5282167e5116,1792.e636f5cc35a0,1856.7590e08366aa,1920.29ba2eea057d,1984.fff476d15043,2048.5a6a24911b7b,2112.3b0ac3136f75,2176.5364d0304c67,2240.372eb4e1893d,2304.a8074ba6c506,2368.f2f710405a40,2432.7e778f6e65d3,2496.359d27d17d16,2560.894ea3f1fe12,2624.464a19448889,2688.b8f0d73906d1,2752.cab9edc9750a,2816.5282167e5116,2880.e636f5cc35a0,2944.7590e08366aa,3008.29ba2eea057d,3072.fff476d15043,3136.5a6a24911b7b,3200.3b0ac3136f75,3264.5364d0304c67,3328.372eb4e1893d,3392.a8074ba6c506,3427.a0ae302f7906\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 1, \"raw\": \"afe4decb6d080aff2ea6713f9fa5ebcc21ee8ccbae44688a0579251822d2dfb8\", \"canonical\": \"84985c529ae3acf3051137a8a1acca5018f2831e66ff025532a8a1748c3136e9\", \"masked\": \"f413b2c01a2ab785b05dbad04ff15f8ead0e086b70e19263397d916b0f30964a\", \"byte_length\": 61, \"hmac\": true, \"volatile\": [\"id\", \"unspaced:84985c529ae3acf3051137a8a1acca5018f2831e66ff025532a8a1748c3136e9\", \"waited:message\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": true, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-haiku-5-5\", \"prefix_key\": \"721d51abc470e920\", \"prefix_key_canonical\": \"49f6babc178714d9\", \"prefix_key_masked\": \"49f6babc178714d9\", \"prefix_key_masked_time\": \"49f6babc178714d9\", \"prefix_key_masked_id\": \"49f6babc178714d9\", \"sys_end\": 1, \"breakpoints\": [0, 1], \"n_pos\": 2, \"msgs\": [\"2002f103e800bcaf\"], \"nothink\": [\"f9d78888f1e20f6a\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432100.125, \"done_at\": 1765432103.5, \"write_5m\": 2000, \"write_1h\": 0, \"cache_write\": 2000, \"prompt_tokens\": 2010, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432100.125, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 10, \"cache_creation_input_tokens\": 2000, \"cache_read_input_tokens\": 0, \"output_tokens\": 40}, \"response_model\": \"claude-haiku-5-5\", \"response_id\": \"msg_01\", \"native_reason\": null, \"latency_ms\": 3375.0, \"overhead_ms\": null, \"done_at\": 1765432103.5, \"version\": 1}"
+ }
+}
