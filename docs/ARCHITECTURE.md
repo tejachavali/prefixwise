@@ -373,6 +373,19 @@ design and limits: [ENGINES.md](ENGINES.md).
   `[engines]` (pyzmq, msgspec), `[otel]` (OpenTelemetry SDK and OTLP exporter), `[log]` (redis); the SDK
   wrappers and the LiteLLM callback use whatever SDK the application already has.
 
+## An edge in Rust
+
+`rust/prefixwise-edge` is an **edge** for gateways written in Rust, in the gateway's own process. It is a port, not
+a second design: it must build what the Python edge builds, byte for byte. The seam between them is the
+**conformance fixtures** (`tests/edge_fixtures/`): `tools/edge_fixtures.py` runs request shapes through the proxy's
+own `prepare` / `finalize` with a fixed key, salt and clock and saves the result; `tests/test_edge_fixtures.py`
+fails when the Python edge changes a record and the fixtures were not regenerated; the crate's tests replay every
+fixture and compare.
+
+It ports so far: block extraction for Anthropic Messages and OpenAI Chat Completions and Responses, and the four
+hashes with their volatile kinds and segment digests. It does not port Gemini, Bedrock, the engine join or the fixes
+(the crate's README has the list).
+
 ## Extending it
 
 - **Any change to the flow or the rule order:** redraw the flowcharts
@@ -381,6 +394,9 @@ design and limits: [ENGINES.md](ENGINES.md).
 - **A provider or API shape:** block extraction in `fingerprint.py` (prefix order), usage
   normalization and diagnostics in `proxy.py` / `diagnostics.py`, prices in `prices.json` with
   source and date.
+- **A change to what an edge records** (a block, a hash, a fact, the wire form): regenerate the conformance
+  fixtures (`python tools/edge_fixtures.py`) in the same pull request, and port it to `rust/prefixwise-edge`
+  until its fixture tests pass.
 - **A cause or sub-reason:** a rule in `classifier.py` or `details.py`, with its preconditions
   stated, and tests for the scenarios that must *not* produce it.
 - **An integration:** call `sdk.Recorder.record(provider, request, response, ...)` with the

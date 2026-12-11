@@ -7,7 +7,7 @@ it uses for who sent a request and where it was seen.
 
 **Edge**:
 The program that saw a request on its way to the model and recorded it: Prefixwise's proxy, a wrapped client, the
-LiteLLM callback inside a gateway, or an import of a gateway's log. Named with its version (`litellm/1.113.2`), so a
+LiteLLM callback inside a gateway, the edge crate inside a gateway written in Rust, or an import of a gateway's log. Named with its version (`litellm/1.113.2`), so a
 change in caching can be laid beside a change of the edge.
 _Avoid_: gateway (a gateway is one kind of edge), middleware, sensor
 
@@ -15,6 +15,16 @@ _Avoid_: gateway (a gateway is one kind of edge), middleware, sensor
 The program that compares each request an **Edge** recorded with its conversation's previous turn, names the cause,
 prices it and keeps the result. One process can be both.
 _Avoid_: server, backend
+
+**Turn record**:
+What an **Edge** hands a **Collector** for one request: hashes of the prompt's blocks, positions and counts, the
+provider's usage, who the request belongs to and which edge saw it. Never prompt text.
+_Avoid_: event, span, log line
+
+**Conformance fixture**:
+One request, its response and its clock, with the **Turn record** the Python **Edge** made of it, byte for byte. Every
+other **Edge** must make the same record from the same turn.
+_Avoid_: golden file, snapshot
 
 ## Who a request belongs to
 
