@@ -68,7 +68,8 @@
   "request_id": "00000000-0000-4000-8000-000000000001",
   "sent_at": 1765432100.125,
   "done_at": 1765432103.5,
-  "latency_ms": 3375.0
+  "latency_ms": 3375.0,
+  "stream": null
  },
  "expected": {
   "blocks": [

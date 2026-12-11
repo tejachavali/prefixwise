@@ -10,20 +10,23 @@ pinned, a fixed per-install key and a fixed segment salt. The file holds the inp
 blocks it extracted, their fingerprints, the request facts, the record (`TurnRecord.to_dict()`) and its wire bytes
 (`json.dumps`, as `transport.HttpBackend` sends it).
 
-The Rust edge (rust/prefixwise-edge) replays every case and must produce the same wire bytes. tests/test_edge_fixtures.py
-runs --check, so a change to the Python edge that changes a record shows up as a fixture change in the same pull
-request. The bodies are built by hand in the shapes the tests and the providers' docs use; none is a captured prompt.
+Another edge (the Rust crate planned under rust/prefixwise-edge) is to replay every case and produce the same wire
+bytes. tests/test_edge_fixtures.py runs --check, so a change to the Python edge that changes a record shows up as a
+fixture change in the same pull request. The bodies are built by hand in the shapes the tests and the providers'
+docs use; none is a captured prompt.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import dataclasses
 import json
 import os
 import sys
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -71,37 +74,70 @@ class _Keeper:
         return self._entry(rec)
 
 
-def run_case(case: dict) -> dict:
-    """The edge's record of one case (see the module docstring)."""
-    key = case.get("hmac_key", HMAC_KEY)
-    fingerprint._SEGMENT_SALT = bytes.fromhex(SEGMENT_SALT)
-    fingerprint.SEGMENT_SALT_ID = SEGMENT_SALT_ID
-    proxy = proxy_mod.PrefixwiseProxy(hmac_key=(key or "").encode(), mock=True, fixes="", collector_url="")
-    proxy.collector = _Keeper()
-    proxy.edge = case.get("edge", EDGE)
-    real_time = time.time
-    body = copy.deepcopy(case["body"])
+def inputs_of(case: dict) -> dict:
+    """Everything a case's turn is made of, resolved once: what the edge is given and what the file records."""
+    return {"provider": case["provider"], "api": case["api"], "body": case["body"], "headers": case["headers"],
+            "status": case["status"], "payload": case["payload"], "hmac_key": case.get("hmac_key", HMAC_KEY),
+            "segment_salt": SEGMENT_SALT, "segment_salt_id": SEGMENT_SALT_ID, "edge": case.get("edge", EDGE),
+            "request_id": REQUEST_ID, "sent_at": SENT_AT, "done_at": DONE_AT,
+            "latency_ms": case.get("latency_ms", LATENCY_MS), "stream": case.get("stream")}
+
+
+@contextlib.contextmanager
+def pinned(sent_at: float, request_id: str, salt: str, salt_id: str):
+    """The clock at `sent_at`, the request id and the segment salt fixed, all put back afterwards. The edge reads the
+    wall clock twice: when the request is sent (prepare) and when its response completes (finalize): `clock` moves
+    it."""
+    real_time, real_uuid4 = time.time, proxy_mod.uuid.uuid4
+    old_salt, old_id = fingerprint._SEGMENT_SALT, fingerprint.SEGMENT_SALT_ID
+    now = [sent_at]
+    time.time = lambda: now[0]
+    proxy_mod.uuid.uuid4 = lambda: uuid.UUID(request_id)
+    fingerprint._SEGMENT_SALT, fingerprint.SEGMENT_SALT_ID = bytes.fromhex(salt), salt_id
     try:
-        time.time = lambda: SENT_AT
-        ctx = proxy.prepare(case["provider"], body, dict(case["headers"]), api=case["api"])
-        time.time = lambda: DONE_AT
-        ctx["request_id"] = REQUEST_ID
-        ctx.pop("t0", None)  # Prefixwise's own time is the edge's to measure: none here
-        ctx["upstream_ms"] = case.get("latency_ms", LATENCY_MS)
-        status, payload = case["status"], copy.deepcopy(case["payload"])
-        if status >= 400:
+        yield now
+    finally:
+        time.time, proxy_mod.uuid.uuid4 = real_time, real_uuid4
+        fingerprint._SEGMENT_SALT, fingerprint.SEGMENT_SALT_ID = old_salt, old_id
+
+
+def run_case(inputs: dict) -> dict:
+    """The edge's record of one turn (see the module docstring). A fresh proxy each time: the edge keeps state
+    across requests (prefixes in flight, other sessions' prefixes, message threads), and a case is one turn alone."""
+    proxy = proxy_mod.PrefixwiseProxy(hmac_key=(inputs["hmac_key"] or "").encode(), mock=True, fixes="",
+                                      collector_url="")
+    proxy.collector = _Keeper()
+    proxy.edge = inputs["edge"]
+    with pinned(inputs["sent_at"], inputs["request_id"], inputs["segment_salt"], inputs["segment_salt_id"]) as clock:
+        ctx = proxy.prepare(inputs["provider"], copy.deepcopy(inputs["body"]), dict(inputs["headers"]),
+                            api=inputs["api"])
+        clock[0] = inputs["done_at"]
+        # What the HTTP handler sets around the upstream call (proxy.handle): the upstream time is given, and
+        # Prefixwise's own time (measured from ctx["t0"]) is left out: overhead_ms is null in every fixture.
+        ctx.pop("t0", None)
+        ctx["upstream_ms"] = inputs["latency_ms"]
+        status, payload = inputs["status"], copy.deepcopy(inputs["payload"])
+        if inputs["stream"] is not None:
+            # A streamed answer, read line by line as the HTTP handler reads it (proxy.make_handler): an error
+            # event, or a stream that ends before the model finished, is a failure; else its rebuilt payload.
+            acc = proxy_mod.StreamAccumulator(inputs["provider"], api=inputs["api"])
+            for line in inputs["stream"]:
+                acc.feed(line.encode("utf-8"))
+            failure = acc.error or (None if acc.complete else "upstream_dropped")
+            if failure is not None:
+                proxy.record_failure(ctx, status, error=failure)
+            else:
+                proxy.finalize(ctx, status, acc.payload)
+        elif status >= 400:
             proxy.record_failure(ctx, status, payload)
         else:
             proxy.finalize(ctx, status, payload)
-    finally:
-        time.time = real_time
     rec, = proxy.collector.records
+    # The body the edge judged, as finalize takes it (a message thread's request is judged as its conversation).
     judged = ctx.get("judge_body") if ctx.get("judge_body") is not None else ctx["forward_body"]
-    pairs = proxy_mod.extract_blocks(judged, case["provider"])
-    fps = [dataclasses.asdict(b) for b in rec.blocks]
     return {
-        "blocks": [[role, value] for role, value in pairs],
-        "fingerprints": fps,
+        "blocks": [[role, value] for role, value in proxy_mod.extract_blocks(judged, inputs["provider"])],
+        "fingerprints": [dataclasses.asdict(b) for b in rec.blocks],
         "facts": dataclasses.asdict(rec.facts),
         "record": rec.to_dict(),
         "wire": json.dumps(rec.to_dict()),
@@ -109,12 +145,8 @@ def run_case(case: dict) -> dict:
 
 
 def fixture(case: dict) -> dict:
-    inputs = {"provider": case["provider"], "api": case["api"], "body": case["body"], "headers": case["headers"],
-              "status": case["status"], "payload": case["payload"], "hmac_key": case.get("hmac_key", HMAC_KEY),
-              "segment_salt": SEGMENT_SALT, "segment_salt_id": SEGMENT_SALT_ID, "edge": case.get("edge", EDGE),
-              "request_id": REQUEST_ID, "sent_at": SENT_AT, "done_at": DONE_AT,
-              "latency_ms": case.get("latency_ms", LATENCY_MS)}
-    return {"name": case["name"], "about": case["about"], "input": inputs, "expected": run_case(case)}
+    inputs = inputs_of(case)
+    return {"name": case["name"], "about": case["about"], "input": inputs, "expected": run_case(inputs)}
 
 
 def render(data: dict) -> str:
@@ -128,7 +160,7 @@ def render(data: dict) -> str:
 HEADERS = {"x-api-key": "sk-ant-test-0001", "anthropic-version": "2023-06-01",
            "x-prefixwise-session-id": "conformance-session"}
 OPENAI_HEADERS = {"authorization": "Bearer sk-test-0002", "x-prefixwise-session-id": "conformance-session"}
-CC = {"type": "ephemeral"}
+CC = {"type": "ephemeral"}  # a cache marker
 CC_1H = {"type": "ephemeral", "ttl": "1h"}
 LONG_SYSTEM = "You are a careful coding agent. Follow the repository's conventions.\n" * 60  # > 2 kB: segments
 TOOLS = [
@@ -187,11 +219,17 @@ def responses_payload(rid="resp_1", inp=2000, cached=0, out=30, model="gpt-5.5")
                       "output_tokens": out, "total_tokens": inp + out}}
 
 
+def sse(events, done=False):
+    """A stream's lines as a server sends them: each event a `data:` line and a blank one."""
+    lines = [line for e in events for line in (f"data: {json.dumps(e)}\n", "\n")]
+    return lines + (["data: [DONE]\n", "\n"] if done else [])
+
+
 def anthropic(name, about, body, payload=None, headers=None, status=200, **kw):
     body = {"model": "claude-sonnet-5-5", "max_tokens": 1024, **body}
     return {"name": name, "about": about, "provider": "anthropic", "api": "chat", "body": body,
             "headers": headers if headers is not None else HEADERS, "status": status,
-            "payload": payload if payload is not None else anthropic_payload(write=2000), **kw}
+            "payload": payload if payload is not None or "stream" in kw else anthropic_payload(write=2000), **kw}
 
 
 def openai(name, about, body, payload=None, api="chat", headers=None, status=200, **kw):
@@ -199,7 +237,7 @@ def openai(name, about, body, payload=None, api="chat", headers=None, status=200
     default = chat_payload() if api == "chat" else responses_payload()
     return {"name": name, "about": about, "provider": "openai", "api": api, "body": body,
             "headers": headers if headers is not None else OPENAI_HEADERS, "status": status,
-            "payload": payload if payload is not None else default, **kw}
+            "payload": payload if payload is not None or "stream" in kw else default, **kw}
 
 
 def _sorted_key_turns():
@@ -211,6 +249,16 @@ def _sorted_key_turns():
                              {"content": [{"text": "a1", "type": "text"}], "role": "assistant"},
                              {"content": [{"cache_control": CC, "text": "q2", "type": "text"}], "role": "user"}]}
     return t1, t2
+
+
+def t2_reverse() -> dict:
+    # As tests/test_proxy.py builds it: the turn after a string, where the same message carries the marker.
+    t1, _ = _sorted_key_turns()
+    return {**t1, "messages": [{"content": "q1", "role": "user"},
+                               {"content": [{"text": "a1", "type": "text"}], "role": "assistant"},
+                               {"content": [{"cache_control": CC, "text": "q2", "type": "text"}], "role": "user"},
+                               {"content": [{"text": "a2", "type": "text"}], "role": "assistant"},
+                               {"content": [{"cache_control": CC, "text": "q3", "type": "text"}], "role": "user"}]}
 
 
 def corpus() -> list[dict]:
@@ -237,6 +285,13 @@ def corpus() -> list[dict]:
                   t1, payload=anthropic_payload(model="claude-haiku-5-5", inp=10, write=2000)),
         anthropic("anthropic_sorted_key_marker_turn2", "#313: the marked message becomes a string next turn",
                   t2, payload=anthropic_payload(model="claude-haiku-5-5", inp=60, read=2000, write=40)),
+        anthropic("anthropic_sorted_key_string_then_marker", "#313 the other way: a string, then the same message "
+                  "as a sorted-key marker block", t2_reverse(),
+                  payload=anthropic_payload(model="claude-haiku-5-5", inp=60, read=2000, write=40)),
+        anthropic("anthropic_nfc", "precomposed text: the canonical hash equals the NFD case's",
+                  {"system": "caf\u00e9 na\u00efve", "messages": [{"role": "user", "content": "\u00c5ngstr\u00f6m"}]}),
+        anthropic("anthropic_nfd", "decomposed text: a different raw hash, the same canonical hash as the NFC case",
+                  {"system": "cafe\u0301 nai\u0308ve", "messages": [{"role": "user", "content": "A\u030angstro\u0308m"}]}),
         anthropic("anthropic_moving_marker", "the marker moves to the newest message",
                   {"system": [{"type": "text", "text": LONG_SYSTEM, "cache_control": CC}],
                    "messages": [{"role": "user", "content": "q1"},
@@ -382,7 +437,8 @@ def corpus() -> list[dict]:
                                                                    "input": {"a": 1.5, "b": 1e21, "c": 1e-7,
                                                                              "d": -0.0, "e": 100.0, "f": True,
                                                                              "g": None, "h": 12345678901234567890,
-                                                                             "i": 0.1, "j": 1e16, "k": 123456789.125}}]},
+                                                                             "i": 0.1, "j": 1e16,
+                                                                             "k": 123456789.125}}]},
                                 {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "n1",
                                                               "content": [{"type": "text", "text": "2.5"}]}]}],
                    "temperature": 1.0, "top_p": 0.95},
@@ -407,6 +463,21 @@ def corpus() -> list[dict]:
                    "messages": [{"role": "user", "content": "next"}]}),
         anthropic("anthropic_custom_edge", "an edge name of the gateway's own",
                   {"messages": [{"role": "user", "content": "hi"}]}, edge="nasiko-llm-router/0.3.1"),
+        anthropic("anthropic_stream", "a streamed answer: usage from message_start and message_delta",
+                  {"stream": True, "messages": [{"role": "user", "content": "hi"}]}, payload=None,
+                  stream=sse([{"type": "message_start", "message": {
+                      "id": "msg_s1", "model": "claude-sonnet-5-5", "usage": usage(inp=5, read=1800, write=20, out=1)}},
+                      {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hi"}},
+                      {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                       "usage": {"output_tokens": 9, "input_tokens": None}},
+                      {"type": "message_stop"}])),
+        anthropic("anthropic_stream_cut", "a stream that ends before the model finished: upstream_dropped",
+                  {"stream": True, "messages": [{"role": "user", "content": "hi"}]}, payload=None,
+                  stream=sse([{"type": "message_start", "message": {"id": "msg_s2", "usage": usage()}}])[:2]),
+        anthropic("anthropic_stream_error", "an error event mid-stream: a failure named by it",
+                  {"stream": True, "messages": [{"role": "user", "content": "hi"}]}, payload=None,
+                  stream=sse([{"type": "message_start", "message": {"id": "msg_s3", "usage": usage()}},
+                              {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}])),
         # -- OpenAI Chat Completions --
         openai("openai_chat_basic", "system message then user: tools before system",
                {"messages": [{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "Hi"}]}),
@@ -434,6 +505,14 @@ def corpus() -> list[dict]:
         openai("openai_chat_error", "a 429 from the provider",
                {"messages": [{"role": "user", "content": "hi"}]}, status=429,
                payload={"error": {"type": "rate_limit_exceeded", "message": "slow down"}}),
+        openai("openai_chat_stream", "a streamed answer with include_usage: the usage-only last chunk",
+               {"stream": True, "stream_options": {"include_usage": True},
+                "messages": [{"role": "user", "content": "hi"}]}, payload=None,
+               stream=sse([{"id": "chatcmpl-s", "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "h"}}]},
+                           {"id": "chatcmpl-s", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                           {"id": "chatcmpl-s", "choices": [], "usage": {
+                               "prompt_tokens": 1500, "completion_tokens": 2,
+                               "prompt_tokens_details": {"cached_tokens": 1024}}}], done=True)),
         # -- OpenAI Responses --
         openai("openai_responses_instructions", "instructions and a string input",
                {"instructions": "You are a coding agent.", "input": "Fix it.", "reasoning": {"effort": "high"}},
@@ -453,6 +532,13 @@ def corpus() -> list[dict]:
                {"instructions": "S", "input": "x"}, api="responses",
                payload={**responses_payload(), "prompt_cache_diagnostics": {"type": "cache_miss",
                                                                             "reason": "prefix_changed"}}),
+        openai("openai_responses_stream", "a streamed Responses answer: usage on response.completed",
+               {"stream": True, "instructions": "S", "input": "x"}, api="responses", payload=None,
+               stream=sse([{"type": "response.created", "response": {"id": "resp_s", "model": "gpt-5.5"}},
+                           {"type": "response.completed", "response": {
+                               "id": "resp_s", "model": "gpt-5.5", "usage": {
+                                   "input_tokens": 2048, "input_tokens_details": {"cached_tokens": 1536},
+                                   "output_tokens": 4}}}])),
     ]
     names = [c["name"] for c in cases]
     assert len(names) == len(set(names)), "case names must be unique"
@@ -460,13 +546,11 @@ def corpus() -> list[dict]:
 
 
 def build() -> dict[str, str]:
-    saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("PREFIXWISE_")}
-    salt, salt_id = fingerprint._SEGMENT_SALT, fingerprint.SEGMENT_SALT_ID
+    saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("PREFIXWISE_")}  # (key, collector...)
     try:
         return {f"{c['name']}.json": render(fixture(c)) for c in corpus()}
     finally:
         os.environ.update(saved)
-        fingerprint._SEGMENT_SALT, fingerprint.SEGMENT_SALT_ID = salt, salt_id
 
 
 def main(argv=None) -> int:
