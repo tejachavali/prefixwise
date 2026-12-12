@@ -46,7 +46,7 @@ multi-replica engine join, SGLang data-parallel ranks over the wire), 0.9.0 (`pr
 middleware; engine auto-detection for `serve` and `run`; the block-rounded hit fix and the engine's block
 size on the record; `output_rerendered`; E-template live on vLLM, SGLang, real agents and four templates).
 
-**In review (2026-12-12):** an edge in Rust for gateways written in Rust, eight stacked PRs (#317 to #322, branches `rust-edge-1-fixtures` to `rust-edge-6-ci`; #325, `rust-edge-7-cross-session`: the facts about the edge's other requests; and `rust-edge-8-host-json`: the host's JSON left as it was, and a record in under a millisecond): see the log entries of 2026-12-11 and 2026-12-12. Merge in order.
+**In review (2026-12-12):** an edge in Rust for gateways written in Rust, eight stacked PRs (#317 to #322, branches `rust-edge-1-fixtures` to `rust-edge-6-ci`; #325, `rust-edge-7-cross-session`: the facts about the edge's other requests; and #326, `rust-edge-8-host-json`: the host's JSON left as it was, and a record in under a millisecond): see the log entries of 2026-12-11 and 2026-12-12. Merge in order.
 
 **Nothing is running.** Open, in rough order of value:
 - A Llama 3.2 run on vLLM with `VLLM_ARGS="--max-model-len 32768"` (it did not fit at the script's 131k),
