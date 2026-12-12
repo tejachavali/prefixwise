@@ -327,3 +327,286 @@ async fn a_client_that_leaves_mid_stream_is_recorded_as_client_disconnected() {
         "partial usage is never recorded"
     );
 }
+
+#[tokio::test]
+async fn a_call_sent_while_another_with_its_prefix_waits_has_a_fanout_age() {
+    // Two sessions send the same tools and system; the second goes out before the first's answer began. The layer
+    // tells the edge when each was sent and when its answer began, in the order it saw them.
+    let (url, records) = collector().await;
+    let edge = edge(&url);
+    let provider = service_fn(|_req: http::Request<Bytes>| async {
+        let body = json!({"id": "msg_1", "model": "claude-sonnet-5-5", "type": "message",
+                          "usage": {"input_tokens": 10, "cache_read_input_tokens": 0,
+                                    "cache_creation_input_tokens": 2400, "output_tokens": 5}});
+        Ok::<_, std::convert::Infallible>(
+            http::Response::builder()
+                .status(200)
+                .body(Full::new(Bytes::from(body.to_string())))
+                .unwrap(),
+        )
+    });
+    let mut svc = EdgeLayer::new(edge.clone()).layer(provider);
+    let system = "You are a careful coding agent.\n".repeat(80);
+    let body = json!({"model": "claude-sonnet-5-5", "max_tokens": 8,
+                      "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                      "messages": [{"role": "user", "content": "hi"}]});
+    let call = |session: &str| {
+        let mut req = messages_request(&body);
+        req.extensions_mut()
+            .insert(Identity::default().with("x-prefixwise-session-id", session));
+        req
+    };
+    let first = svc.ready().await.unwrap().call(call("a"));
+    let second = svc.ready().await.unwrap().call(call("b")); // (sent: neither answer has begun)
+    let (a, b) = tokio::join!(first, second);
+    for resp in [a.unwrap(), b.unwrap()] {
+        resp.into_body().collect().await.unwrap();
+    }
+    edge.close(Duration::from_secs(5)).await;
+    let records = records.lock().unwrap();
+    let by = |s: &str| {
+        records
+            .iter()
+            .find(|r| r["session_id"] == s)
+            .unwrap()
+            .clone()
+    };
+    assert!(by("a")["facts"]["fanout_age"].is_null());
+    assert!(by("b")["facts"]["fanout_age"]
+        .as_f64()
+        .is_some_and(|x| x >= 0.0));
+}
+
+#[tokio::test]
+async fn a_call_dropped_before_the_provider_answers_is_recorded_and_not_left_in_flight() {
+    let (url, records) = collector().await;
+    let edge = edge(&url);
+    let answer = Arc::new(Mutex::new(false));
+    let answers = answer.clone();
+    let provider = service_fn(move |_req: http::Request<Bytes>| {
+        let answers = *answers.lock().unwrap();
+        async move {
+            if !answers {
+                std::future::pending::<()>().await; // (this provider never answers the first call)
+            }
+            let body = json!({"id": "msg_2", "model": "claude-sonnet-5-5", "type": "message",
+                              "usage": {"input_tokens": 10, "cache_read_input_tokens": 0,
+                                        "cache_creation_input_tokens": 2400, "output_tokens": 5}});
+            Ok::<_, std::convert::Infallible>(
+                http::Response::builder()
+                    .status(200)
+                    .body(Full::new(Bytes::from(body.to_string())))
+                    .unwrap(),
+            )
+        }
+    });
+    let mut svc = EdgeLayer::new(edge.clone()).layer(provider);
+    let system = "You are a careful coding agent.\n".repeat(80);
+    let body = json!({"model": "claude-sonnet-5-5", "max_tokens": 8,
+                      "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                      "messages": [{"role": "user", "content": "hi"}]});
+    let call = |session: &str| {
+        let mut req = messages_request(&body);
+        req.extensions_mut()
+            .insert(Identity::default().with("x-prefixwise-session-id", session));
+        req
+    };
+    let first = svc.ready().await.unwrap().call(call("a"));
+    let gone = tokio::time::timeout(Duration::from_millis(50), first).await;
+    assert!(
+        gone.is_err(),
+        "the provider never answered: the caller gave up"
+    );
+    *answer.lock().unwrap() = true;
+    let resp = svc.ready().await.unwrap().call(call("b")).await.unwrap();
+    resp.into_body().collect().await.unwrap();
+    edge.close(Duration::from_secs(5)).await;
+    let records = records.lock().unwrap();
+    let by = |s: &str| {
+        records
+            .iter()
+            .find(|r| r["session_id"] == s)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by("a")["status"], 499);
+    assert_eq!(by("a")["error"], "client_disconnected");
+    assert!(
+        by("b")["facts"]["fanout_age"].is_null(),
+        "the dropped call is not in flight"
+    );
+}
+
+fn small_edge(url: &str, max_body_bytes: usize) -> Arc<Edge> {
+    let mut cfg = SenderConfig::new(url);
+    cfg.flush = Duration::from_millis(10);
+    let limits = prefixwise_edge::Limits {
+        max_body_bytes,
+        ..prefixwise_edge::Limits::default()
+    };
+    Arc::new(
+        Edge::spawn_with_limits(Recorder::new(Some(b"k"), "test-router/1.0"), cfg, limits).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn a_body_over_the_limit_is_not_recorded_and_is_counted() {
+    // As the Python proxy passes a body over PREFIXWISE_MAX_BODY_BYTES through unexamined: no record, a count.
+    let (url, records) = collector().await;
+    let edge = small_edge(&url, 4096);
+    let answer = |n: usize| {
+        let body = json!({"id": "msg_1", "model": "m", "type": "message",
+                          "content": [{"type": "text", "text": "x".repeat(n)}],
+                          "usage": {"input_tokens": 10, "output_tokens": 5}});
+        move |_req: http::Request<Bytes>| {
+            let body = body.clone();
+            async move {
+                Ok::<_, std::convert::Infallible>(
+                    http::Response::builder()
+                        .status(200)
+                        .body(Full::new(Bytes::from(body.to_string())))
+                        .unwrap(),
+                )
+            }
+        }
+    };
+    let small =
+        json!({"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]});
+    let large = json!({"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "y".repeat(8000)}]});
+    // a request over the limit
+    let mut svc = EdgeLayer::new(edge.clone()).layer(service_fn(answer(10)));
+    let resp = svc
+        .ready()
+        .await
+        .unwrap()
+        .call(messages_request(&large))
+        .await
+        .unwrap();
+    resp.into_body().collect().await.unwrap();
+    // an answer over the limit
+    let mut svc = EdgeLayer::new(edge.clone()).layer(service_fn(answer(8000)));
+    let resp = svc
+        .ready()
+        .await
+        .unwrap()
+        .call(messages_request(&small))
+        .await
+        .unwrap();
+    let got = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        got.len() > 8000,
+        "the answer still reaches the client whole"
+    );
+    // a turn handed in by hand, its body over the limit
+    let turn = prefixwise_edge::Turn::new(
+        Provider::Anthropic,
+        Api::Chat,
+        large.to_string().into_bytes(),
+        prefixwise_edge::Response::new(200, json!({"usage": {"input_tokens": 1}})),
+        1.0,
+        2.0,
+    );
+    assert!(!edge.record(turn));
+    // and one within it, recorded
+    let mut svc = EdgeLayer::new(edge.clone()).layer(service_fn(answer(10)));
+    let resp = svc
+        .ready()
+        .await
+        .unwrap()
+        .call(messages_request(&small))
+        .await
+        .unwrap();
+    resp.into_body().collect().await.unwrap();
+    edge.close(Duration::from_secs(5)).await;
+    assert_eq!(records.lock().unwrap().len(), 1);
+    assert_eq!(edge.stats().dropped, 3);
+}
+
+#[tokio::test]
+async fn turns_wait_to_be_built_only_up_to_the_queue_byte_limit() {
+    let (url, _records) = collector().await;
+    let limits = prefixwise_edge::Limits {
+        max_body_bytes: 4096,
+        queue_bytes: 1000,
+    };
+    let edge = Edge::spawn_with_limits(
+        Recorder::new(Some(b"k"), "test-router/1.0"),
+        SenderConfig::new(&url),
+        limits,
+    )
+    .unwrap();
+    let turn = |n: usize| {
+        prefixwise_edge::Turn::new(
+            Provider::Anthropic,
+            Api::Chat,
+            format!(
+                r#"{{"model":"m","messages":[{{"role":"user","content":"{}"}}]}}"#,
+                "z".repeat(n)
+            )
+            .into_bytes(),
+            prefixwise_edge::Response::new(200, json!({"usage": {"input_tokens": 1}})),
+            1.0,
+            2.0,
+        )
+    };
+    // one turn alone over the queue's limit (though within the body limit): refused and counted, never waited for
+    assert!(!edge.record(turn(2000)));
+    assert_eq!(edge.stats().dropped, 1);
+    assert!(edge.record(turn(10)));
+    edge.close(Duration::from_secs(5)).await;
+}
+
+/// An answer of `n` small chunks, streamed (an SSE answer is many small frames).
+struct Chunks {
+    left: usize,
+}
+
+impl http_body::Body for Chunks {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        if self.left == 0 {
+            return std::task::Poll::Ready(None);
+        }
+        self.left -= 1;
+        std::task::Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from_static(
+            b"data: {\"type\":\"ping\"}\n\n",
+        )))))
+    }
+}
+
+#[tokio::test]
+async fn a_long_stream_costs_the_request_path_time_linear_in_its_chunks() {
+    // Each chunk is kept with a running total: 200,000 chunks (5 MB, under the limit) pass in a moment, where a sum
+    // over the chunks kept on every chunk took 22 s in a release build.
+    let (url, _records) = collector().await;
+    let edge = edge(&url);
+    let provider = service_fn(|_req: http::Request<Bytes>| async {
+        Ok::<_, std::convert::Infallible>(
+            http::Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(Chunks { left: 200_000 })
+                .unwrap(),
+        )
+    });
+    let mut svc = EdgeLayer::new(edge.clone()).layer(provider);
+    let body = json!({"model": "m", "max_tokens": 8, "stream": true, "messages": [{"role": "user", "content": "hi"}]});
+    let resp = svc
+        .ready()
+        .await
+        .unwrap()
+        .call(messages_request(&body))
+        .await
+        .unwrap();
+    let start = std::time::Instant::now();
+    let got = resp.into_body().collect().await.unwrap().to_bytes();
+    let took = start.elapsed();
+    assert_eq!(got.len(), 200_000 * "data: {\"type\":\"ping\"}\n\n".len());
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+    edge.close(Duration::from_secs(10)).await;
+}

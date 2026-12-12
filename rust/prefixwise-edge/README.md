@@ -15,7 +15,7 @@ Two ways for a Rust gateway to use Prefixwise give the same verdicts:
 |---|---|---|
 | Prompt and response text | Never leaves the gateway's process: hashes, counts and usage are sent | Sent to the collector with each copy, held in its memory until judged |
 | In the gateway | This crate around the provider call (CPU for hashing, off the async runtime) | One background POST per call |
-| What is judged | What this README lists as ported | Everything the proxy judges (message threads, the sub-reasons that compare other sessions' requests, Gemini) |
+| What is judged | What this README lists as ported | Everything the proxy judges (message threads beyond one request, Gemini) |
 | At volume | A few kB per turn, fingerprinted across the gateways | Every prompt and response to one collector (one judging thread; at most 1,000 copies and 256 MB held) |
 
 Use this crate when prompts must not leave the gateway, or at a volume where sending them all would cost too much;
@@ -74,17 +74,27 @@ edge.close(Duration::from_secs(5)).await;           // records what is queued, s
 The layer wraps a service that takes `http::Request<Bytes>` (a router has the provider's body in hand before it
 sends it) and answers with any `http::Response<B>`, `B: http_body::Body<Data = Bytes>` (`reqwest::Body`, axum's
 `Body`). The answer passes through chunk by chunk, so a streamed answer still streams. On the request path the
-layer only keeps references (the request's `Bytes`, its headers, each chunk); the JSON and the stream's events are
+layer keeps the request's `Bytes` (a reference, not a copy), a copy of its headers, each chunk (a reference), and
+queues two short notes for the edge (sent, answer began); the JSON and the stream's events are
 read on the edge's builder thread once the answer has ended. An answer dropped before its end (the client left) is
-recorded as `client_disconnected` (status 499) unless what arrived was already whole, as the Python edge records it.
+recorded as `client_disconnected` (status 499) unless what arrived was already whole, as the Python edge records it;
+so is a call dropped before the provider answered.
 
 The API is told by the path: `.../v1/messages` (or exactly `/messages`), `.../chat/completions`, `.../responses`.
 Other calls pass through unrecorded. The credential's workspace comes from the request's own `x-api-key` /
 `authorization` header (only a 12-hex digest of it is kept).
 
+The layer also tells the edge when each call was sent and when its answer began, so a turn's record says what the
+edge's other calls say about it, as the Python edge's does: a call sent while another with the same model, tools
+and system prompt was still waiting for its answer (`fanout_age`: `sent_before_cache_written`), another session's
+call that wrote that prefix (`shared_age`: `shared_prefix_not_reused`), and another session's that differed from it
+only in a date or an id in the system prompt (`volatile_shared_*`: `volatile_prefix_at_start`). The edge remembers
+this for its own process, as each Python edge does for its own: a fleet of gateway replicas judges each replica's
+calls against that replica's.
+
 ### Without tower
 
-(A fragment: `Edge`, `StreamReader`, `Turn`, `Response`, `Provider`, `Api` and `unix_seconds` from this crate.)
+(A fragment: `Edge`, `StreamReader`, `Turn`, `Request`, `Response`, `Provider`, `Api`, `unix_seconds` and `random_uuid` from this crate.)
 
 ```rust
 let edge = Edge::spawn(Recorder::new(Some(key), "my-router/1.4.0"), SenderConfig::new(collector_url))?;
@@ -100,10 +110,61 @@ let turn = Turn::new(Provider::Anthropic, Api::Chat, sent_body, response, sent_a
 edge.record(turn);                                  // never blocks; false (and counted) when its queue is full
 ```
 
+`sent_body` (and a non-streamed `json_body`) is the bytes the gateway sent (`bytes::Bytes`, shared rather than
+copied, or a `Vec<u8>`), its own `serde_json::Value`, or this crate's `json::Value`. It is kept as given and read on
+the edge's thread, never on the request path. A `serde_json::Value` is read as `serde_json::to_vec` writes it, which
+is what `reqwest`'s `.json()` sends.
+
+Optionally, for the facts one turn's record holds about the edge's other calls (above, under tower), say when the
+request went out and when its answer began; the turn then carries the same request id:
+
+```rust
+let id = random_uuid();
+let sent = bytes::Bytes::from(serde_json::to_vec(&body)?);   // what is sent: .body(sent.clone()) to the provider
+edge.sent(Request::new(Provider::Anthropic, Api::Chat, sent.clone(), sent_at, &id)   // (a Bytes clone: no copy)
+    .header("x-api-key", &provider_key)
+    .header("x-prefixwise-session-id", &conversation));
+// ... the provider's status and headers came back:
+edge.started(&id);
+// ... and when the answer ended, the turn as above, with turn.request_id = Some(id).
+```
+
+Without `sent`, a turn is judged as of when it completed, as Prefixwise's after-the-fact recorders
+(`prefixwise.wrap`, the LiteLLM callback) judge theirs: other sessions' writes and prefixes still count (their ages
+measured to its end), but it was never in flight for others, so it sets no other turn's `fanout_age`. The facts of
+a request sent and not yet built are held until its turn is built (10,000 at most, the oldest going first; a turn
+whose facts went is judged as of when it completed).
+
 `Edge::record` hands the turn to one background thread, which fingerprints it (CPU work, kept off the async
 runtime: hashing and masking the whole prompt) and queues its record for the sender, in the order turns were
-recorded. A turn holds its request body, so that queue is short (1,024); records wait in the sender's (10,000).
-`Recorder::build` gives the record in hand instead, on the calling thread.
+recorded. A turn holds its request body, so that queue is short (1,024 turns, and 256 MiB of bodies); records wait
+in the sender's (10,000). `Recorder::build` gives the record in hand instead, on the calling thread.
+
+A thread that panics while building a record (a bug in this crate) is caught, and the turn counted as dropped; the
+thread goes on. Not in a gateway built with `panic = "abort"`, where any panic ends the process.
+
+### Limits
+
+As the Python edge's defaults (`Limits`, `Edge::spawn_with_limits`): a request body or an answer over 32 MiB is not
+recorded (the Python proxy passes such a body through unexamined), and turns wait to be built only while their
+bodies come to 256 MiB or less. Past either, the turn is dropped and counted (`SenderStats::dropped`), never waited
+for; the answer still reaches the client whole. Bytes are counted where they are known without work on the request
+path (bodies handed in as bytes, and every call the tower layer sees); a body handed in as a `serde_json::Value` is
+measured on the edge's thread.
+
+### TLS to the collector
+
+This crate turns on none of `reqwest`'s TLS features: they add root certificates to every `reqwest` client in the
+gateway's build, so a gateway that trusts only its own CA (or pinned roots) would come to trust the public ones in
+its own provider calls. So:
+
+- `SenderConfig::new(url).client(gateway_client)` sends with the gateway's own `reqwest::Client`, with its roots,
+  proxies and the rest (give it one that does not follow redirects). This is also how to reach a collector behind a
+  private CA.
+- Or turn on this crate's `rustls-tls` feature for a client of its own with the webpki (Mozilla) roots.
+- Without either, the sender reaches an `http://` collector only (in the same cluster, or through a sidecar).
+
+`host-check/` fails if this crate turns on a TLS feature of `reqwest`, or a `serde_json` feature, in a host's build.
 
 ### The example
 
@@ -128,8 +189,11 @@ turn gets the cause it is built to produce in all three sessions (a first write,
 moved marker, a volatile timestamp, a tool added, an edited earlier message, a routing miss, a streamed hit with
 non-ASCII and NFD text, an image, a changed `tool_choice`, an upstream error), the three sessions' ledger rows are
 the same, and the two edges' records of each turn are the same field by field (apart from the session, the
-request id, the edge's name, the clock and segment digests, whose salt each process makes for itself). Given another
-HMAC key on the Rust side only, it fails.
+request id, the edge's name, the clock and segment digests, whose salt each process makes for itself, and the
+seconds between two of an edge's calls, of which only whether there is one is compared). Then another session sends
+the first turn again through each edge: both rows must name `shared_prefix_not_reused`, which needs the edge to
+remember the first session's write. Given another HMAC key on the Rust side only, it fails; with the edge's memory of
+other calls switched off, it fails.
 
 ## Byte for byte with the Python edge
 
@@ -138,13 +202,16 @@ fixed key, salt and clock and saves what it built, byte for byte, as
 [conformance fixtures](https://github.com/tejachavali/prefixwise/blob/main/tests/edge_fixtures/README.md). `cargo test` replays every fixture through this crate
 and compares: the blocks extracted from each request, each block's four hashes (`raw`, `canonical`, `masked`,
 `unspaced`), its size, its volatile kinds and its segment digests, and the record's wire bytes as the Python edge
-sends them (`json.dumps(record.to_dict())`).
+sends them (`json.dumps(record.to_dict())`). Sequence fixtures (`tests/edge_fixtures/sequences`) run several turns
+through one Python edge, with the order each was sent, began answering and ended, and this crate must record each
+turn the same: calls that overlap, other sessions' writes, prefixes that differ only in a date or an id, a failed
+call, one never answered (forgotten after 60 seconds), and calls recorded only when they end.
 
 ```rust
 use prefixwise_edge::{fingerprint_request, Fingerprinter, Provider, SegmentSalt};
 
 let fp = Fingerprinter::new(Some(b"per-install key"), SegmentSalt::random());
-let body: serde_json::Value = serde_json::from_slice(&sent_body)?;
+let body = prefixwise_edge::json::from_slice(&sent_body)?;    // the bytes sent
 for block in fingerprint_request(&fp, Provider::Anthropic, &body) {
     println!("{} {} {}", block.role, block.canonical, block.byte_length); // hashes and sizes only
 }
@@ -154,8 +221,16 @@ What makes that hold:
 
 - **JSON as Python writes it** (`pyjson.rs`): key order (as sent, or sorted by code point), Python's separators,
   `ensure_ascii`, and numbers as Python reads and writes them (an integer keeps every digit; a float is written as
-  `repr` writes it: `1e+16`, `1e-05`, `100.0`). Bodies are parsed with `serde_json`'s `preserve_order` and
-  `arbitrary_precision`, so a number keeps the literal it was sent with.
+  `repr` writes it: `1e+16`, `1e-05`, `100.0`).
+- **JSON as Python reads it** (`json.rs`): the crate reads JSON itself, keeping each object's keys in the order
+  they were sent and each number as written (an integer keeps every digit), as `json.loads` does. It does not use
+  `serde_json`'s `preserve_order` or `arbitrary_precision` features: Cargo turns a feature on for every crate in a
+  build that uses the same `serde_json`, so with them a gateway that added this crate would send its own JSON in
+  another key order and read numbers another way. (Found running the crate inside Nasiko's router: its requests'
+  keys went from sorted to insertion order.) `host-check/` is a crate that depends on this one and fails if a
+  host's `serde_json` gains either feature. A body can be handed in as the bytes sent (`json::from_slice`) or as the
+  gateway's own `serde_json::Value`, which is written with `serde_json::to_vec` (what `reqwest`'s `.json()` sends)
+  and read back: the order the gateway's `serde_json` writes is the order the provider received.
 - **The volatile masks** (`masks.rs`): each of Python's patterns ported one by one, with Python's word characters
   (`\w` is a letter, a number or `_`; the regex crate's also takes combining marks) and Python's word boundaries.
   `fancy-regex` rather than the `regex` crate: the patterns use lookbehind and lookahead (`(?<!\d)`, a word
@@ -163,6 +238,11 @@ What makes that hold:
   design to keep equal to the first. `fancy-regex` backtracks as Python's `re` does; its backtrack limit is turned
   off, because the default limit, counted over a whole search, made the date pattern stop matching about 85 kB into
   a block with no error (a conformance fixture holds that case).
+  The backtracking engine never runs across the whole text: for each pattern, the same pattern without its
+  lookarounds (on `regex-automata`, no backtracking) finds where a match may start, and the exact pattern is tried
+  only there, anchored, on the text up to one character past the longest lookaround-free match from there (no exact
+  match ends later, and these lookarounds read at most one character past a match). A test compares every pattern
+  with a full scan on thousands of generated texts.
 - **NFC** for canonical hashes (`unicode-normalization`), HMAC-SHA256 with the per-install key (`hmac`, `sha2`).
 
 ## What is ported, and what is not
@@ -174,15 +254,18 @@ What makes that hold:
 | Hashes | all four, keyed with the per-install key when set; volatile kinds; segment digests of large system and tool blocks (keyed with a random per-process salt, never sent) |
 | The record | a response Python cannot read (a usage value its `int()` refuses, a usage or payload that is not an object) recorded as `not_recorded`, as the Python edge records it; the request facts (prefix keys, positions and breakpoints, per-message digests, cache key, wait tool, what the turn waited on), parameter digests, the cache lifetime, usage facts, server-side fallback, the provider's own miss reason, failure records (with the owner tags' carrier block), and identity from headers and body as the proxy reads it (session, agent, task, Claude Code's session, an end-user id, owner labels, the credential's digest) |
 | Streams | Anthropic's `message_start` / `message_delta` / `message_stop`, OpenAI chat's usage chunk (with `stream_options.include_usage`) and `[DONE]`, Responses' `response.completed`; an error event or a stream that ends before the model finished is a failure (`upstream_dropped`), as in the Python edge |
-| The sender | as `transport.Sender`: batches of 200 or 250 ms, six attempts with 0.5 to 8 s backoff on 408, 429, 5xx and transport errors, a refusal (other 4xx, a redirect) dropped at once, a full queue (10,000) dropped and counted, `X-Prefixwise-Token`; rustls, no redirects followed |
-| **Not ported** | Gemini `generateContent`, Bedrock Converse and `invoke_model`, Azure's and Google Cloud's own paths (an Anthropic or OpenAI body sent there is read as its API), Anthropic message threads beyond one request (the Python edge keeps each thread's conversation; this crate keeps none, so a `continue` request is always recorded as one whose thread's start was not seen), the facts that need the edge's other requests (`fanout_age`, `shared_*`, `volatile_shared_*`: always empty, so `sent_before_cache_written`, `shared_prefix_not_reused` and `volatile_prefix_at_start` are never named for this edge's turns), the Redis record log (HTTP only), OpenTelemetry, the engine join (vLLM / SGLang KV events), the opt-in fixes (this crate never changes a request) |
+| Other calls | what one turn's record says about the edge's other calls (`fanout_age`, `shared_age` and `shared_write_pos`, `volatile_shared_*`), with the proxy's rules: requests in flight forgotten after 60 seconds, a failed call not counted as a write, 10,000 prefixes remembered per map, the least recently stored going first; per edge process, as each Python edge keeps its own |
+| The sender | as `transport.Sender`: batches of 200 or 250 ms, six attempts with 0.5 to 8 s backoff on 408, 429, 5xx and transport errors, a refusal (other 4xx, a redirect) dropped at once, a full queue (10,000) dropped and counted, `X-Prefixwise-Token`; the gateway's own `reqwest` client, or one of its own (no redirects followed; TLS only with the `rustls-tls` feature) |
+| **Not ported** | Gemini `generateContent`, Bedrock Converse and `invoke_model`, Azure's and Google Cloud's own paths (an Anthropic or OpenAI body sent there is read as its API), Anthropic message threads beyond one request (the Python edge keeps each thread's conversation; this crate keeps none, so a `continue` request is always recorded as one whose thread's start was not seen), the Redis record log (HTTP only), OpenTelemetry, the engine join (vLLM / SGLang KV events), the opt-in fixes (this crate never changes a request) |
 
 Known limits, where this crate and the Python edge can differ:
 
-- **JSON Python reads and `serde_json` does not:** `NaN` or `Infinity`, a lone surrogate in a string, nesting deeper
-  than 128 levels. Such a body does not parse here.
-- **`serde_json`'s private number key:** with `arbitrary_precision`, an object that is exactly
-  `{"$serde_json::private::Number": "1"}` is read as the number 1. No API defines such a field.
+- **JSON Python reads and this crate does not:** `NaN` or `Infinity`, a lone surrogate in a string, nesting deeper
+  than 128 levels, bytes in UTF-16 or UTF-32. Such a body does not parse here (a stream event of the kind is
+  recorded as `not_recorded`, as the Python edge records what it cannot read). A UTF-8 byte order mark is skipped,
+  as `json.loads` skips it.
+- **Numbers compared:** where the edge compares parsed values, an integer beyond 2^53 and a float are compared as
+  floats (Python compares them exactly). No comparison the edge makes involves such a number.
 - **Unicode versions:** NFC and the regexes' `\w` and `\d` follow the Unicode version of `unicode-normalization` and
   `regex` (16.0); Python 3.13 follows 15.1 (3.10 follows 14.0). They agree on every character assigned in 15.1; a
   character new in Unicode 16 can hash differently, as it already does between Python versions.
@@ -195,6 +278,22 @@ Known limits, where this crate and the Python edge can differ:
   JSON).
 - **Shapes no API sends,** where Python raises and the Python edge records the request as unreadable: `messages` as
   an object, a message that is a bare string, `input` as a number. This crate fingerprints what it can of them.
+
+## What it costs the gateway
+
+One background thread builds every record; the request path only queues the turn as it was handed in (a body is
+not even parsed there). Measured on the seven bodies Nasiko's router sent in the demo conversation (about 10 kB
+each: a 9 kB system prompt, four tools, a growing history), handed in as the router's own `serde_json::Value`s, in
+a release build on one core of a cloud container: **0.82 ms per turn** for `Recorder::build` (reading the body and
+the answer, block hashes, request facts with their three masked prefix keys, usage facts); it was 19 ms before the
+masks stopped running the backtracking engine across whole texts. What is left is mostly SHA-256 / HMAC over each
+block four ways and writing canonical JSON. A debug build is about 15 times slower.
+
+Text built to defeat the masks' candidate search costs more, bounded by the old full scan's cost: a 16 kB run of
+hex digits or of digits about 4 ms a pattern, a 16 kB run of base64 characters about 6 ms.
+
+So one gateway process records over 1,000 such turns a second. Turns beyond what the thread keeps up with wait in
+its queue (1,024); past that they are dropped and counted (`SenderStats`), never waited for.
 
 ## Build and test
 

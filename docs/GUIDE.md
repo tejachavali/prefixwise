@@ -370,8 +370,8 @@ A gateway written in Rust (axum, tower, tokio, reqwest) can run the edge in its 
 (hashes, counts and usage), as the proxy does, so no prompt or response text leaves the gateway. Choose it when
 prompts must not leave the gateway (customer contracts, a collector in another trust zone), or when sending every
 prompt and response to one collector would cost too much. Otherwise a copy of each call (below) is simpler and judges
-more (the crate does not port Anthropic message threads beyond one request, the three sub-reasons that compare
-other sessions' requests, Gemini or Bedrock: its README lists them).
+more (the crate does not port Anthropic message threads beyond one request, Gemini or Bedrock: its README lists
+them).
 
 ```toml
 # not on crates.io yet: from this repository

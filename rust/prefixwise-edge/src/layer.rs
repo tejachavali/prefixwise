@@ -19,7 +19,7 @@
 //! An answer whose body is dropped before it ended (the client left) is recorded as `client_disconnected` with
 //! status 499 unless what arrived is already whole, as the Python edge records it; an error from the body is
 //! `upstream_dropped`; a call the provider never answered (the service returned an error) is
-//! `prefixwise_proxy_error` with status 502.
+//! `prefixwise_proxy_error` with status 502, and one dropped before the provider answered is `client_disconnected`.
 //!
 //! The API is told by the path: `/v1/messages` (Anthropic: `.../v1/messages` or exactly `/messages`),
 //! `/chat/completions` and `/responses` (OpenAI), with any prefix. Other calls pass through unrecorded.
@@ -30,13 +30,15 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Instant, SystemTime};
 
+use crate::json::Value;
 use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
-use serde_json::Value;
 use tower::{Layer, Service};
 
 use crate::handle::Job;
-use crate::{unix_seconds, Api, Edge, Provider, Response, StreamReader, Turn};
+use crate::{
+    random_uuid, unix_seconds, Api, Edge, Provider, Request, Response, StreamReader, Turn,
+};
 
 /// Identity a gateway knows for a request and the provider is not sent: the session, agent, task and owner, as
 /// Prefixwise's own header names (`x-prefixwise-session-id`, `x-prefixwise-team`, ...). Insert it into the
@@ -67,10 +69,37 @@ pub fn api_of_path(path: &str) -> Option<(Provider, Api)> {
     }
 }
 
+/// A provider call as it was sent, unread: read on the builder thread ([`Sent::into_request`]).
+pub(crate) struct Sent {
+    provider: Provider,
+    api: Api,
+    request: Bytes,
+    headers: Vec<(String, String)>,
+    sent_at: f64,
+    request_id: String,
+}
+
+impl Sent {
+    /// None when the request body is not JSON.
+    pub(crate) fn into_request(self) -> Option<Request> {
+        let body: Value = crate::json::from_slice(&self.request).ok()?;
+        let mut request = Request::new(
+            self.provider,
+            self.api,
+            body,
+            self.sent_at,
+            &self.request_id,
+        );
+        request.headers = self.headers;
+        Some(request)
+    }
+}
+
 /// A provider call as the layer saw it, unread: read on the builder thread ([`Call::into_turn`]).
 pub(crate) struct Call {
     provider: Provider,
     api: Api,
+    request_id: String,
     request: Bytes,
     headers: Vec<(String, String)>,
     sent_at: f64,
@@ -79,20 +108,32 @@ pub(crate) struct Call {
     status: Option<u16>,
     streamed: bool,
     chunks: Vec<Bytes>,
+    /// The bytes of `chunks`, kept as they come (a sum over them on every chunk would be quadratic).
+    kept: usize,
     /// The answer's body ended (false: dropped before its end).
     ended: bool,
     /// The answer's body failed.
     broken: bool,
+    /// The answer passed the edge's limit (`Limits::max_body_bytes`): its chunks were let go, and the call is not
+    /// recorded.
+    too_large: bool,
     done_at: f64,
     latency_ms: f64,
 }
 
 impl Call {
+    /// The bytes it holds: its request and the answer kept so far.
+    pub(crate) fn bytes(&self) -> usize {
+        self.request.len() + self.kept
+    }
+
     /// The turn, read from the bytes; None when the request body is not JSON (not a turn to record).
     pub(crate) fn into_turn(self) -> Option<Turn> {
-        let body: Value = serde_json::from_slice(&self.request).ok()?;
+        let body: Value = crate::json::from_slice(&self.request).ok()?;
         let response = match self.status {
-            None => Response::failed(502, "prefixwise_proxy_error"),
+            None if self.broken => Response::failed(502, "prefixwise_proxy_error"),
+            // (the call was dropped before the provider answered: the client left, a timeout above the layer)
+            None => Response::failed(499, "client_disconnected"),
             Some(status) if self.broken => Response::failed(status, "upstream_dropped"),
             Some(status) if self.streamed && status < 400 => {
                 let mut reader = StreamReader::new(self.provider, self.api);
@@ -107,7 +148,7 @@ impl Call {
             }
             Some(status) => {
                 let whole: Vec<u8> = self.chunks.concat();
-                match serde_json::from_slice::<Value>(&whole) {
+                match crate::json::from_slice(&whole) {
                     Ok(payload) => Response::new(status, payload),
                     Err(_) if !self.ended => Response::failed(499, "client_disconnected"),
                     Err(_) if status >= 400 => Response::new(status, Value::Null),
@@ -126,10 +167,15 @@ impl Call {
         );
         turn.headers = self.headers;
         turn.latency_ms = Some(self.latency_ms);
+        turn.request_id = Some(self.request_id);
         Some(turn)
     }
 
     fn finish(mut self, edge: &Edge) {
+        if self.too_large {
+            edge.note_too_large();
+            return;
+        }
         self.done_at = unix_seconds(SystemTime::now());
         self.latency_ms = self.started.elapsed().as_secs_f64() * 1000.0;
         edge.submit(Job::Call(Box::new(self)));
@@ -182,38 +228,69 @@ where
 
     fn call(&mut self, mut req: http::Request<Bytes>) -> Self::Future {
         let identity = req.extensions_mut().remove::<Identity>();
-        let call = api_of_path(req.uri().path()).map(|(provider, api)| {
-            let mut headers: Vec<(String, String)> = req
-                .headers()
-                .iter()
-                .filter_map(|(k, v)| {
-                    v.to_str()
-                        .ok()
-                        .map(|v| (k.as_str().to_string(), v.to_string()))
-                })
-                .collect();
-            headers.extend(identity.map(|i| i.0).unwrap_or_default());
-            Call {
-                provider,
-                api,
-                request: req.body().clone(),
-                headers,
-                sent_at: unix_seconds(SystemTime::now()),
-                started: Instant::now(),
-                status: None,
-                streamed: false,
-                chunks: Vec::new(),
-                ended: false,
-                broken: false,
-                done_at: 0.0,
-                latency_ms: 0.0,
-            }
-        });
-        let future = self.inner.call(req);
+        let too_large = req.body().len() > self.edge.limits().max_body_bytes;
+        if too_large && api_of_path(req.uri().path()).is_some() {
+            self.edge.note_too_large();
+        }
+        let call = api_of_path(req.uri().path())
+            .filter(|_| !too_large)
+            .map(|(provider, api)| {
+                let mut headers: Vec<(String, String)> = req
+                    .headers()
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        v.to_str()
+                            .ok()
+                            .map(|v| (k.as_str().to_string(), v.to_string()))
+                    })
+                    .collect();
+                headers.extend(identity.map(|i| i.0).unwrap_or_default());
+                Call {
+                    provider,
+                    api,
+                    request_id: random_uuid(),
+                    request: req.body().clone(),
+                    headers,
+                    sent_at: unix_seconds(SystemTime::now()),
+                    started: Instant::now(),
+                    status: None,
+                    streamed: false,
+                    chunks: Vec::new(),
+                    kept: 0,
+                    ended: false,
+                    broken: false,
+                    too_large: false,
+                    done_at: 0.0,
+                    latency_ms: 0.0,
+                }
+            });
         let edge = self.edge.clone();
+        // The request goes upstream now: what other requests say about it is judged as of now, on the builder
+        // thread, in the order the edge saw these events.
+        if let Some(c) = &call {
+            edge.hint(Job::SentCall(Box::new(Sent {
+                provider: c.provider,
+                api: c.api,
+                request: c.request.clone(),
+                headers: c.headers.clone(),
+                sent_at: c.sent_at,
+                request_id: c.request_id.clone(),
+            })));
+        }
+        let future = self.inner.call(req);
+        // Recorded even when this future is dropped before the provider answers (Unanswered's Drop).
+        let mut waiting = Unanswered {
+            call,
+            edge: edge.clone(),
+        };
         Box::pin(async move {
-            match future.await {
+            let outcome = future.await;
+            let call = waiting.call.take();
+            match outcome {
                 Ok(resp) => {
+                    if let Some(c) = &call {
+                        edge.hint(Job::Started(c.request_id.clone()));
+                    }
                     let call = call.map(|mut c| {
                         c.status = Some(resp.status().as_u16());
                         c.streamed = resp
@@ -230,13 +307,29 @@ where
                     }))
                 }
                 Err(e) => {
-                    if let Some(c) = call {
+                    if let Some(mut c) = call {
+                        c.broken = true; // (never reached the provider: the service failed)
                         c.finish(&edge);
                     }
                     Err(e)
                 }
             }
         })
+    }
+}
+
+/// A call whose provider has not answered yet: recorded as `client_disconnected` if it is dropped so (so the edge
+/// does not count it in flight, for others with its prefix, until it is forgotten).
+struct Unanswered {
+    call: Option<Call>,
+    edge: Arc<Edge>,
+}
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        if let Some(call) = self.call.take() {
+            call.finish(&self.edge);
+        }
     }
 }
 
@@ -270,7 +363,17 @@ impl<B: Body<Data = Bytes>> Body for RecordingBody<B> {
         match &polled {
             Poll::Ready(Some(Ok(frame))) => {
                 if let (Some(call), Some(data)) = (this.call.as_mut(), frame.data_ref()) {
-                    call.chunks.push(data.clone());
+                    if !call.too_large {
+                        if call.kept + data.len() > this.edge.limits().max_body_bytes {
+                            // (the answer passes through whole; the edge lets go of what it kept)
+                            call.too_large = true;
+                            call.chunks = Vec::new();
+                            call.kept = 0;
+                        } else {
+                            call.kept += data.len();
+                            call.chunks.push(data.clone());
+                        }
+                    }
                 }
                 if this.inner.is_end_stream() {
                     this.end(true, false);

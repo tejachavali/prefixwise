@@ -1,6 +1,6 @@
 //! The request's facts beyond its block fingerprints (details.body_facts, usage_facts, waited_on).
 
-use serde_json::Value;
+use crate::json::Value;
 
 use crate::blocks::Provider;
 use crate::fingerprint::{
@@ -36,8 +36,16 @@ pub struct Facts {
     pub cache_write: i64,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
-    // fanout_age, shared_age, shared_write_pos, volatile_shared_*: need state across the edge's requests and
-    // sessions; not ported (always None / false here).
+    /// What other requests through this edge say about this one (crate::prefixes): seconds since another request
+    /// with the same prefix was sent while still waiting for its first byte; since another session's request wrote
+    /// the same tools and system prompt (and where its write ended); since another session sent tools and system
+    /// that differ from these only in masked values (whether it wrote, and which values: date, id or mixed).
+    pub fanout_age: Option<f64>,
+    pub shared_age: Option<f64>,
+    pub shared_write_pos: Option<i64>,
+    pub volatile_shared_age: Option<f64>,
+    pub volatile_shared_wrote: bool,
+    pub volatile_shared_kind: Option<String>,
     pub session_unprotected: bool,
     pub no_prefix_cache: bool,
     pub continuation: bool,

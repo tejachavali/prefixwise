@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::BodyExt;
+use prefixwise_edge::json::{self, Value};
 use prefixwise_edge::layer::{EdgeLayer, Identity};
 use prefixwise_edge::{Edge, Recorder, SenderConfig};
-use serde_json::Value;
 use tower::{service_fn, Layer, Service, ServiceExt};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -25,7 +25,9 @@ async fn main() -> Result<(), BoxError> {
         eprintln!("usage: router <provider base URL> <collector URL> <turns.json>");
         std::process::exit(2);
     };
-    let turns: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(turns_path)?)?;
+    // (read with the crate's JSON, which keeps each body's keys in the order the script wrote them)
+    let turns: Value = json::from_str(&std::fs::read_to_string(turns_path)?)?;
+    let turns: &[Value] = turns.as_array().ok_or("turns.json is not a list")?;
 
     // One edge per process: the per-install key (shared with the collector's other edges) and this gateway's name.
     let key = std::env::var("PREFIXWISE_HMAC_KEY").ok();
@@ -48,7 +50,7 @@ async fn main() -> Result<(), BoxError> {
     // The layer goes around the provider call: the body it sees is the one the provider receives.
     let mut service = EdgeLayer::new(edge.clone()).layer(provider);
 
-    let result = drive(&mut service, provider_url, &turns).await;
+    let result = drive(&mut service, provider_url, turns).await;
     // Every exit, an error included: what was recorded is still sent.
     edge.close(Duration::from_secs(10)).await;
     let stats = edge.stats();
@@ -75,7 +77,7 @@ where
             .header("content-type", "application/json")
             .header("anthropic-version", "2023-06-01")
             .header("x-api-key", &key)
-            .body(Bytes::from(serde_json::to_vec(&turn["body"])?))?;
+            .body(Bytes::from(turn["body"].to_string()))?;
         let session = turn["session"].as_str().unwrap_or("example");
         req.extensions_mut()
             .insert(Identity::default().with("x-prefixwise-session-id", session));

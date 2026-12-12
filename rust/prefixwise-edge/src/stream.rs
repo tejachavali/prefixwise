@@ -6,7 +6,7 @@
 //! event is a failure named by it: partial usage is never recorded as a turn. OpenAI Chat Completions send usage
 //! only with `stream_options.include_usage`; without it a whole stream is a turn with no usage (verdict unknown).
 
-use serde_json::{Map, Value};
+use crate::json::{Map, Value};
 
 use crate::blocks::{Api, Provider};
 use crate::edge::Response;
@@ -80,18 +80,12 @@ impl StreamReader {
         if data.is_empty() {
             return;
         }
-        let event = match serde_json::from_slice::<Value>(data) {
+        let event = match crate::json::from_slice(data) {
             Ok(event) => event,
             Err(e) => {
-                // Text that is not JSON is skipped, as Python skips it; JSON only Python reads is not.
-                let why = e.to_string();
-                let python_reads = why.contains("surrogate")
-                    || why.contains("recursion limit")
-                    || (why.contains("expected value")
-                        && [&b"NaN"[..], b"Infinity"]
-                            .iter()
-                            .any(|w| data.windows(w.len()).any(|x| x == *w)));
-                self.unreadable |= python_reads;
+                // Text that is not JSON is skipped, as Python skips it; JSON only Python reads is not (the
+                // turn is then `not_recorded`, as the Python edge records what it cannot read).
+                self.unreadable |= e.python_reads;
                 return;
             }
         };
@@ -259,8 +253,50 @@ impl StreamReader {
         };
         Response {
             status,
-            payload: Value::Object(self.payload),
+            payload: Value::Object(self.payload).into(),
             error,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn anthropic_stream(extra: &str) -> Response {
+        let events = [
+            r#"{"type":"message_start","message":{"id":"msg_1","model":"m","usage":{"input_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}}}"#,
+            extra,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}"#,
+            r#"{"type":"message_stop"}"#,
+        ];
+        let mut r = StreamReader::new(Provider::Anthropic, Api::Chat);
+        for e in events.iter().filter(|e| !e.is_empty()) {
+            r.feed(format!("data: {e}\n\n").as_bytes());
+        }
+        r.finish(200)
+    }
+
+    #[test]
+    fn an_event_only_python_reads_makes_the_turn_unrecorded() {
+        assert_eq!(anthropic_stream("").error, None);
+        // NaN, Infinity and deep nesting are JSON to Python's json.loads; this crate cannot hold them
+        for event in [
+            r#"{"type":"ping","x":NaN}"#.to_string(),
+            r#"{"type":"ping","x":-Infinity}"#.to_string(),
+            format!(
+                r#"{{"type":"ping","x":{}{}}}"#,
+                "[".repeat(200),
+                "]".repeat(200)
+            ),
+        ] {
+            assert_eq!(
+                anthropic_stream(&event).error.as_deref(),
+                Some("not_recorded"),
+                "{event:.60}"
+            );
+        }
+        // text that is not JSON at all is skipped, as Python skips it
+        assert_eq!(anthropic_stream("keep-alive").error, None);
     }
 }

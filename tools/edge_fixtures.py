@@ -1,6 +1,6 @@
 """Conformance fixtures for other edges: what the Python edge records for a request, byte for byte.
 
-    python tools/edge_fixtures.py            # (re)write tests/edge_fixtures/cases/*.json
+    python tools/edge_fixtures.py            # (re)write tests/edge_fixtures/{cases,sequences}/*.json
     python tools/edge_fixtures.py --check    # regenerate in memory; exit 1 if any file differs
 
 Each case is one turn as an edge sees it: the request body sent to the provider, its headers, the response, and the
@@ -10,7 +10,10 @@ pinned, a fixed per-install key and a fixed segment salt. The file holds the inp
 blocks it extracted, their fingerprints, the request facts, the record (`TurnRecord.to_dict()`) and its wire bytes
 (`json.dumps`, as `transport.HttpBackend` sends it).
 
-Another edge (the Rust crate planned under rust/prefixwise-edge) is to replay every case and produce the same wire
+A sequence is several turns through one edge, driven by events in a fixed order (sent, answer began, answer ended),
+for what one turn's record says about the edge's other requests (run_sequence).
+
+Another edge (the Rust crate in rust/prefixwise-edge) replays every case and produces the same wire
 bytes. tests/test_edge_fixtures.py runs --check, so a change to the Python edge that changes a record shows up as a
 fixture change in the same pull request. The bodies are built by hand in the shapes the tests and the providers'
 docs use; none is a captured prompt.
@@ -37,7 +40,7 @@ from prefixwise import fingerprint  # noqa: E402
 from prefixwise import proxy as proxy_mod  # noqa: E402
 from prefixwise.ledger import LedgerEntry  # noqa: E402
 
-OUT = ROOT / "tests" / "edge_fixtures" / "cases"
+OUT = ROOT / "tests" / "edge_fixtures"  # cases/ (one turn each) and sequences/ (several turns, one edge)
 HMAC_KEY = "prefixwise-conformance-key"
 SEGMENT_SALT = bytes(range(32)).hex()  # a fixed salt for segment digests (the edge makes a random one per process)
 SEGMENT_SALT_ID = "c0ffee00c0ffee00"
@@ -155,6 +158,71 @@ def run_case(inputs: dict) -> dict:
 def fixture(case: dict) -> dict:
     inputs = inputs_of(case)
     return {"name": case["name"], "about": case["about"], "input": inputs, "expected": run_case(inputs)}
+
+
+def run_sequence(inputs: dict) -> list[dict]:
+    """The records one edge makes of several turns, driven by events in a fixed order: `send` (the request goes
+    upstream: proxy.prepare at that time), `first_byte` (proxy.response_started) and `done` (finalize, or
+    record_failure for an error, at that time); or `record` (sent and ended at the two times given, recorded only
+    when it ended, as prefixwise.wrap records it). What one turn's record says about the others (a request with the same
+    prefix still in flight, another session's write, another session's prefix that differs only in volatile values)
+    depends on this order. One record per `done`, in that order."""
+    proxy = proxy_mod.PrefixwiseProxy(hmac_key=(inputs["hmac_key"] or "").encode(), mock=True, fixes="",
+                                      collector_url="")
+    proxy.collector = _Keeper()
+    proxy.edge = inputs["edge"]
+    ctxs: dict = {}
+    out = []
+    turns = inputs["turns"]
+    with pinned(0.0, REQUEST_ID, inputs["segment_salt"], inputs["segment_salt_id"]) as clock:
+        for op, i, *at in inputs["events"]:
+            turn = turns[i]
+            if op == "send":
+                clock[0] = at[0]
+                proxy_mod.uuid.uuid4 = lambda rid=turn["request_id"]: uuid.UUID(rid)
+                ctx = ctxs[i] = proxy.prepare(turn["provider"], copy.deepcopy(turn["body"]), dict(turn["headers"]),
+                                              api=turn["api"])
+                ctx.pop("t0", None)
+            elif op == "record":
+                # Recorded only when it ended, as prefixwise.wrap records (sdk.Recorder.record): prepared at its
+                # end, then its send time set on its facts, its answer begun and finalized at once.
+                sent, done = at
+                clock[0] = done
+                proxy_mod.uuid.uuid4 = lambda rid=turn["request_id"]: uuid.UUID(rid)
+                ctx = ctxs[i] = proxy.prepare(turn["provider"], copy.deepcopy(turn["body"]), dict(turn["headers"]),
+                                              api=turn["api"])
+                ctx.pop("t0", None)
+                ctx["span_start"], ctx["span_end"] = sent, done  # (sdk.Recorder.record, given its times)
+                ctx["facts"].sent_at = sent
+                proxy.response_started(ctx)
+                status, payload = turn["status"], copy.deepcopy(turn["payload"])
+                if status >= 400:
+                    proxy.record_failure(ctx, status, payload)
+                else:
+                    finalize(proxy, ctx, status, payload)
+                rec = proxy.collector.records[-1]
+                out.append({"turn": i, "record": rec.to_dict(), "wire": json.dumps(rec.to_dict())})
+            elif op == "first_byte":
+                proxy.response_started(ctxs[i])
+            elif op == "done":
+                clock[0] = at[0]
+                ctx = ctxs[i]  # (upstream_ms not set: latency_ms is null, as in a record without timings)
+                status, payload = turn["status"], copy.deepcopy(turn["payload"])
+                if status >= 400:
+                    proxy.record_failure(ctx, status, payload)
+                else:
+                    finalize(proxy, ctx, status, payload)
+                rec = proxy.collector.records[-1]
+                out.append({"turn": i, "record": rec.to_dict(), "wire": json.dumps(rec.to_dict())})
+            else:
+                raise ValueError(op)
+    return out
+
+
+def sequence_fixture(case: dict) -> dict:
+    inputs = {"hmac_key": HMAC_KEY, "segment_salt": SEGMENT_SALT, "segment_salt_id": SEGMENT_SALT_ID, "edge": EDGE,
+              "turns": case["turns"], "events": case["events"]}
+    return {"name": case["name"], "about": case["about"], "input": inputs, "expected": run_sequence(inputs)}
 
 
 def render(data: dict) -> str:
@@ -588,10 +656,75 @@ def corpus() -> list[dict]:
     return cases
 
 
+def seq_turn(n: int, session: str, system, *, write=2400, read=0, status=200, tools=None, message="go",
+             headers=None) -> dict:
+    """Turn n of a sequence: an Anthropic request in `session` with this system prompt (a marker on it, so a write
+    ends inside tools and system), and its answer."""
+    body = {"model": "claude-sonnet-5-5", "max_tokens": 64, "tools": tools if tools is not None else TOOLS,
+            "system": [{"type": "text", "text": system, "cache_control": CC}],
+            "messages": [{"role": "user", "content": message}]}
+    payload = (anthropic_payload(msg_id=f"msg_{n}", inp=10, read=read, write=write) if status < 400 else
+               {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
+    return {"provider": "anthropic", "api": "chat", "body": body, "status": status, "payload": payload,
+            "request_id": f"00000000-0000-4000-8000-{n:012d}",
+            "headers": headers or {"x-api-key": "sk-ant-test-0001", "x-prefixwise-session-id": session}}
+
+
+T = 1765432100.0
+SYS = LONG_SYSTEM + "Today is 2026-12-11. Session token 7f3a9c21."
+
+
+def sequences() -> list[dict]:
+    return [
+        {"name": "fanout", "about": "a second session's request with the same prefix, sent while the first waits: "
+                                    "fanout_age; a third, sent after the first's first byte, counts from the second",
+         "turns": [seq_turn(1, "s1", SYS), seq_turn(2, "s2", SYS, write=0, read=0),
+                   seq_turn(3, "s3", SYS, write=0, read=2400)],
+         "events": [["send", 0, T], ["send", 1, T + 0.4], ["first_byte", 0], ["send", 2, T + 0.9],
+                    ["done", 0, T + 2], ["done", 1, T + 2.5], ["done", 2, T + 3]]},
+        {"name": "shared_prefix", "about": "another session's request wrote the same tools and system earlier: "
+                                           "shared_age and where its write ended; the same session's is not counted",
+         "turns": [seq_turn(1, "s1", SYS), seq_turn(2, "s1", SYS, write=0, read=2400, message="again"),
+                   seq_turn(3, "s2", SYS, write=2400)],
+         "events": [["send", 0, T], ["done", 0, T + 2], ["send", 1, T + 10], ["done", 1, T + 11],
+                    ["send", 2, T + 30], ["done", 2, T + 32]]},
+        {"name": "volatile_prefix", "about": "other sessions' system prompts that differ only in a date (kind date), "
+                                             "an id (kind id), or both (mixed)",
+         "turns": [seq_turn(1, "s1", LONG_SYSTEM + "Today is 2026-12-11. Session token 7f3a9c21."),
+                   seq_turn(2, "s2", LONG_SYSTEM + "Today is 2026-12-12. Session token 7f3a9c21."),
+                   seq_turn(3, "s3", LONG_SYSTEM + "Today is 2026-12-12. Session token 0b1e5d44."),
+                   seq_turn(4, "s4", LONG_SYSTEM + "Today is 2026-12-13. Session token 9c8d7e66.")],
+         "events": [["send", 0, T], ["done", 0, T + 2], ["send", 1, T + 20], ["done", 1, T + 22],
+                    ["send", 2, T + 40], ["done", 2, T + 42], ["send", 3, T + 60], ["done", 3, T + 62]]},
+        {"name": "no_write_no_share", "about": "a request that wrote nothing leaves no shared write for the next "
+                                               "session; a prefix seen is kept with whether it wrote",
+         "turns": [seq_turn(1, "s1", SYS, write=0), seq_turn(2, "s2", SYS),
+                   seq_turn(3, "s3", LONG_SYSTEM + "Today is 2026-12-12. Session token 7f3a9c21.")],
+         "events": [["send", 0, T], ["done", 0, T + 2], ["send", 1, T + 5], ["done", 1, T + 7],
+                    ["send", 2, T + 9], ["done", 2, T + 11]]},
+        {"name": "failure_and_stale", "about": "a failed request leaves the in-flight set and records nothing "
+                                               "shared; one never answered is forgotten after 60 s",
+         "turns": [seq_turn(1, "s1", SYS, status=529), seq_turn(2, "s2", SYS), seq_turn(3, "s3", SYS),
+                   seq_turn(4, "s4", SYS)],
+         "events": [["send", 0, T], ["done", 0, T + 1], ["send", 1, T + 2], ["send", 2, T + 63],
+                    ["done", 2, T + 64], ["send", 3, T + 65], ["done", 3, T + 66], ["done", 1, T + 70]]},
+        {"name": "after_the_fact", "about": "calls recorded only when they end, as prefixwise.wrap and the LiteLLM "
+                                            "callback record them: judged at their end, timed from their send; "
+                                            "the second overlaps the first and is not a fanout",
+         "turns": [seq_turn(1, "s1", SYS), seq_turn(2, "s2", SYS, read=2400, write=0),
+                   seq_turn(3, "s3", LONG_SYSTEM + "Today is 2026-12-14. Session token 7f3a9c21."),
+                   seq_turn(4, "s4", SYS)],
+         "events": [["record", 0, T, T + 3], ["record", 1, T + 1, T + 4.5], ["record", 2, T + 40, T + 47],
+                    ["record", 3, T + 45, T + 46]]},
+    ]
+
+
 def build() -> dict[str, str]:
     saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("PREFIXWISE_")}  # (key, collector...)
     try:
-        return {f"{c['name']}.json": render(fixture(c)) for c in corpus()}
+        files = {f"cases/{c['name']}.json": render(fixture(c)) for c in corpus()}
+        files.update({f"sequences/{c['name']}.json": render(sequence_fixture(c)) for c in sequences()})
+        return files
     finally:
         os.environ.update(saved)
 
@@ -603,7 +736,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     files = build()
     if args.check:
-        present = {p.name for p in args.out.glob("*.json")} if args.out.is_dir() else set()
+        present = {p.relative_to(args.out).as_posix() for d in ("cases", "sequences")
+                   for p in (args.out / d).glob("*.json")}
         stale = sorted(n for n in files if not (args.out / n).is_file()
                        or (args.out / n).read_text(encoding="utf-8") != files[n])
         extra = sorted(present - set(files))
@@ -616,10 +750,11 @@ def main(argv=None) -> int:
             return 1
         print(f"{len(files)} edge fixtures up to date")
         return 0
-    args.out.mkdir(parents=True, exist_ok=True)
-    for old in args.out.glob("*.json"):
-        if old.name not in files:
-            old.unlink()
+    for d in ("cases", "sequences"):
+        (args.out / d).mkdir(parents=True, exist_ok=True)
+        for old in (args.out / d).glob("*.json"):
+            if f"{d}/{old.name}" not in files:
+                old.unlink()
     for name, text in files.items():
         (args.out / name).write_text(text, encoding="utf-8")
     print(f"wrote {len(files)} fixtures to {args.out}")

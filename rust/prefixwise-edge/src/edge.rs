@@ -1,13 +1,16 @@
 //! The edge: from what a gateway sent and got back, the turn record (proxy.PrefixwiseProxy.prepare, finalize,
 //! record_failure and _record, minus what this edge does not port; see the README).
 
-use serde_json::{Map, Value};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::json::{Body, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::blocks::{extract_blocks, Api, Provider};
-use crate::facts::{body_facts, cache_writes, normalize_usage, usage_facts};
+use crate::facts::{body_facts, cache_writes, normalize_usage, usage_facts, Facts};
 use crate::fingerprint::BlockFingerprint;
 use crate::fingerprint::{cache_markers, hex, Fingerprinter, SegmentSalt};
+use crate::prefixes::{Prefixes, Recent};
 use crate::py::{self, dget, or_empty, PyResult};
 use crate::record::{owner_label, params, TurnRecord};
 
@@ -34,17 +37,19 @@ const USAGE_COUNTS: [&str; 5] = [
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Response {
     pub status: u16,
-    pub payload: Value,
+    pub payload: Body,
     /// Set when the answer did not arrive whole (`upstream_dropped`, `client_disconnected`, a stream's error
     /// event): the turn is recorded as a failure under this name, with no usage.
     pub error: Option<String>,
 }
 
 impl Response {
-    pub fn new(status: u16, payload: Value) -> Response {
+    /// `payload`: the answer's JSON: the bytes received, the gateway's own `serde_json::Value`, or this crate's
+    /// [`Value`]. Read when the record is built, never here.
+    pub fn new(status: u16, payload: impl Into<Body>) -> Response {
         Response {
             status,
-            payload,
+            payload: payload.into(),
             error: None,
         }
     }
@@ -55,7 +60,7 @@ impl Response {
     pub fn failed(status: u16, error: &str) -> Response {
         Response {
             status,
-            payload: Value::Null,
+            payload: Body::default(),
             error: Some(error.to_string()),
         }
     }
@@ -66,8 +71,10 @@ impl Response {
 pub struct Turn {
     pub provider: Provider,
     pub api: Api,
-    /// The request body exactly as sent to the provider (after the gateway translated it).
-    pub body: Value,
+    /// The request body exactly as sent to the provider (after the gateway translated it): the bytes sent, the
+    /// gateway's own `serde_json::Value`, or this crate's [`Value`]. Read when the record is built, on the edge's
+    /// thread.
+    pub body: Body,
     /// Request headers, any case. Identity comes from Prefixwise's own headers (`x-prefixwise-session-id`,
     /// `-agent-id`, `-task-id`, `-team`, `-org`, `-project`, `-fork-of`, `-compaction-event`, `-cache-ttl`),
     /// a client's (`x-session-id`, Codex's `thread-id`/`session-id`, `x-claude-code-session-id`), and the
@@ -88,7 +95,7 @@ impl Turn {
     pub fn new(
         provider: Provider,
         api: Api,
-        body: Value,
+        body: impl Into<Body>,
         response: Response,
         sent_at: f64,
         done_at: f64,
@@ -96,7 +103,7 @@ impl Turn {
         Turn {
             provider,
             api,
-            body,
+            body: body.into(),
             headers: Vec::new(),
             response,
             sent_at,
@@ -122,11 +129,86 @@ pub fn unix_seconds(t: std::time::SystemTime) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Builds turn records. Cheap to clone; share one per gateway process.
+/// A request as it goes to the provider (for [`Recorder::sent`]): the turn's request, before its answer.
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub provider: Provider,
+    pub api: Api,
+    /// As [`Turn::body`].
+    pub body: Body,
+    pub headers: Vec<(String, String)>,
+    /// Unix seconds when it was sent.
+    pub sent_at: f64,
+    /// The id its [`Turn`] will carry.
+    pub request_id: String,
+}
+
+impl Request {
+    pub fn new(
+        provider: Provider,
+        api: Api,
+        body: impl Into<Body>,
+        sent_at: f64,
+        request_id: &str,
+    ) -> Request {
+        Request {
+            provider,
+            api,
+            body: body.into(),
+            headers: Vec::new(),
+            sent_at,
+            request_id: request_id.to_string(),
+        }
+    }
+
+    /// Adds a header, as [`Turn::header`].
+    pub fn header(mut self, name: &str, value: &str) -> Request {
+        self.headers
+            .push((name.to_ascii_lowercase(), value.to_string()));
+        self
+    }
+}
+
+/// What the edge reads from a request before it is answered (Recorder::prepare).
+struct Prepared {
+    given: Option<String>,
+    session_id: String,
+    session_is_user: bool,
+    task_id: Option<String>,
+    agent_id: String,
+    compaction: bool,
+    forward: Value,
+    thread: Option<String>,
+    judge_body: Option<Value>,
+    credential: String,
+    facts_model: String,
+    ctx_model: String,
+    fork_of: Option<String>,
+    cache_ttl: Option<String>,
+    team: Option<String>,
+    org: Option<String>,
+    project: Option<String>,
+}
+
+/// What the edge remembers across turns: its prefixes (crate::prefixes), and the facts of requests sent and not
+/// yet built (at most MAX_PREFIXES; a turn whose entry went is judged as sent when it completed).
+#[derive(Debug, Default)]
+struct State {
+    prefixes: Prefixes,
+    pending: Recent<Facts>,
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Builds turn records, and keeps what one turn's record says about the others (requests with the same prefix in
+/// flight, other sessions' writes). Cheap to clone, and clones share that state: share one per gateway process.
 #[derive(Clone, Debug)]
 pub struct Recorder {
     fingerprinter: Fingerprinter,
     edge: String,
+    state: Arc<Mutex<State>>,
 }
 
 impl Recorder {
@@ -142,14 +224,14 @@ impl Recorder {
         Recorder {
             fingerprinter: Fingerprinter::new(hmac_key, salt),
             edge: edge.to_string(),
+            state: Arc::default(),
         }
     }
 
-    /// The turn's record. Never panics on any JSON body; an unreadable one gives a record with fewer facts.
-    pub fn build(&self, turn: &Turn) -> TurnRecord {
-        let key = self.fingerprinter.key();
-        let headers: Vec<(String, String)> = turn
-            .headers
+    /// What the edge reads from a request before it is answered (prepare): its identity, the body the provider
+    /// received and the body judged. Its facts are [`Recorder::facts_of`].
+    fn prepare(&self, provider: Provider, body: &Value, headers: &[(String, String)]) -> Prepared {
+        let headers: Vec<(String, String)> = headers
             .iter()
             .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
             .collect();
@@ -162,8 +244,6 @@ impl Recorder {
         };
         let id_header = |name: &str| header(name).filter(|v| v.chars().count() <= MAX_ID_CHARS);
         let truthy_header = |name: &str| id_header(name).filter(|v| !v.is_empty());
-        let body = &turn.body;
-        let (provider, api) = (turn.provider, turn.api);
 
         // -- identity (prepare) --
         let client_key =
@@ -251,8 +331,6 @@ impl Recorder {
             }
             b
         });
-        let judged = judge_body.as_ref().unwrap_or(&forward);
-        let thread_lane = thread.is_some();
 
         let nonempty = |name: &str| header(name).filter(|v| !v.is_empty());
         let given_key = nonempty("x-api-key")
@@ -263,24 +341,119 @@ impl Recorder {
             None => String::new(),
             Some(m) => py::str_of(m),
         };
-        let mut facts = body_facts(
-            provider,
-            judged,
-            &facts_model,
-            &credential,
-            key,
-            thread_lane,
-        );
-        facts.sent_at = Some(turn.sent_at);
         let ctx_model = body
             .as_object()
             .and_then(|o| o.get("model"))
             .map(py::str_of)
             .unwrap_or_else(|| "unknown".into());
+        Prepared {
+            given,
+            session_id,
+            session_is_user,
+            task_id,
+            agent_id,
+            compaction,
+            forward,
+            thread,
+            judge_body,
+            credential,
+            facts_model,
+            ctx_model,
+            fork_of: header("x-prefixwise-fork-of").map(String::from),
+            cache_ttl: header("x-prefixwise-cache-ttl").map(String::from),
+            team: owner_label(header("x-prefixwise-team")),
+            org: owner_label(header("x-prefixwise-org")),
+            project: owner_label(header("x-prefixwise-project")),
+        }
+    }
+
+    /// The request's facts (body_facts), before its answer.
+    fn facts_of(&self, provider: Provider, p: &Prepared) -> Facts {
+        let judged = p.judge_body.as_ref().unwrap_or(&p.forward);
+        body_facts(
+            provider,
+            judged,
+            &p.facts_model,
+            &p.credential,
+            self.fingerprinter.key(),
+            p.thread.is_some(),
+        )
+    }
+
+    /// The request is sent: what this edge's other requests say about it is set now (another request with its
+    /// prefix still waiting, another session's write). Call it as the request goes to the provider, with the
+    /// request id the turn will carry; [`Recorder::build`] then takes these facts (it does not read the body's
+    /// prefix again, so `request` must be the turn's request). A turn built without it is judged as sent when it
+    /// completed, as Prefixwise's after-the-fact recorders (`prefixwise.wrap`, the LiteLLM callback) judge it.
+    pub fn sent(&self, request: &Request) {
+        let body = request.body.read();
+        let p = self.prepare(request.provider, &body, &request.headers);
+        let mut facts = self.facts_of(request.provider, &p);
+        facts.sent_at = Some(request.sent_at);
+        let mut state = lock(&self.state);
+        state.prefixes.sent(
+            &mut facts,
+            &request.request_id,
+            &p.session_id,
+            request.sent_at,
+        );
+        state.pending.insert(request.request_id.clone(), facts);
+    }
+
+    /// The provider's answer began (its status and headers came back): the request no longer counts as in flight
+    /// for requests sent after this.
+    pub fn started(&self, request_id: &str) {
+        let mut state = lock(&self.state);
+        let key = state
+            .pending
+            .get(request_id)
+            .and_then(|f| f.prefix_key.clone());
+        state.prefixes.started(key.as_deref(), request_id);
+    }
+
+    /// The turn's record. Never panics on any JSON body; an unreadable one gives a record with fewer facts.
+    pub fn build(&self, turn: &Turn) -> TurnRecord {
+        let key = self.fingerprinter.key();
+        let (provider, api) = (turn.provider, turn.api);
+        let body = turn.body.read();
+        let body = &*body;
+        let p = self.prepare(provider, body, &turn.headers);
+        let Prepared {
+            given,
+            session_id,
+            session_is_user,
+            task_id,
+            agent_id,
+            compaction,
+            forward,
+            thread,
+            judge_body,
+            ctx_model,
+            ..
+        } = &p;
+        let (session_id, ctx_model) = (session_id.clone(), ctx_model.clone());
+        let judged = judge_body.as_ref().unwrap_or(forward);
+        let thread_lane = thread.is_some();
+        let request_id = turn.request_id.clone().unwrap_or_else(random_uuid);
+        let pending = lock(&self.state).pending.remove(&request_id);
+        let mut facts = match pending {
+            Some(facts) => facts,
+            // Not told when it was sent: judged as of when it ended, as Prefixwise's after-the-fact recorders
+            // judge (sdk.Recorder: prepare at the end, then the send time set on its facts, from which what this
+            // turn leaves for later turns is timed).
+            None => {
+                let mut facts = self.facts_of(provider, &p);
+                lock(&self.state)
+                    .prefixes
+                    .sent(&mut facts, &request_id, &session_id, turn.done_at);
+                facts.sent_at = Some(turn.sent_at);
+                facts
+            }
+        };
 
         // -- the response (finalize / record_failure) --
         let status = turn.response.status as i64;
-        let payload = turn.response.payload.clone();
+        let payload = turn.response.payload.read().into_owned();
         let mut failed = status >= 400 || turn.response.error.is_some();
         let mut usage = Value::Object(Map::new());
         let mut blocks = Vec::new();
@@ -384,20 +557,26 @@ impl Recorder {
         let params_of = judge_body.as_ref().unwrap_or(body);
         let breakpoint_body = match &judge_body {
             Some(j) if py::truthy(j) => j,
-            _ => &forward,
+            _ => forward,
         };
+        // No longer in flight; and when it succeeded, its prefix is one other sessions may find cached.
+        lock(&self.state).prefixes.released(
+            &facts,
+            &request_id,
+            (!failed).then_some(session_id.as_str()),
+        );
         TurnRecord {
             provider,
             api,
             model,
             session_id,
-            agent_id,
-            request_id: turn.request_id.clone().unwrap_or_else(random_uuid),
-            task_id,
-            session_is_user,
+            agent_id: agent_id.clone(),
+            request_id,
+            task_id: task_id.clone(),
+            session_is_user: *session_is_user,
             session_shared: given.is_none(),
-            fork_of: header("x-prefixwise-fork-of").map(String::from),
-            compaction_event: compaction,
+            fork_of: p.fork_of.clone(),
+            compaction_event: *compaction,
             stream: py::opt_truthy(py::get(body, "stream")),
             previous_response_id: if api == Api::Responses {
                 py::get(body, "previous_response_id")
@@ -413,12 +592,12 @@ impl Recorder {
             ttl_seconds: cache_ttl_seconds(
                 provider,
                 judge_body.as_ref().unwrap_or(body),
-                header("x-prefixwise-cache-ttl"),
+                p.cache_ttl.as_deref(),
             ),
             facts,
-            team: owner_label(header("x-prefixwise-team")),
-            org: owner_label(header("x-prefixwise-org")),
-            project: owner_label(header("x-prefixwise-project")),
+            team: p.team.clone(),
+            org: p.org.clone(),
+            project: p.project.clone(),
             edge: Some(self.edge.clone()),
             sent_at: turn.sent_at,
             status,
@@ -464,7 +643,7 @@ fn claude_code_session(user_id: Option<&Value>) -> Option<String> {
     let s = user_id
         .and_then(Value::as_str)
         .filter(|s| s.starts_with('{'))?;
-    let data: Value = serde_json::from_str(s).ok()?;
+    let data: Value = crate::json::from_str(s).ok()?;
     short_id(py::get(&data, "session_id"))
 }
 
