@@ -4,6 +4,9 @@
 
 **New:**
 
+- **Which way for a Rust gateway:** the GUIDE and the crate's README say when to use the edge crate (prompts must not leave the gateway, or a volume too large to send whole) and when the copy intake (simpler, judges more), and how to depend on the crate from this repository.
+- **CI for the edge in Rust:** the `rust-edge` job checks the fixtures are current, then runs `cargo fmt`, clippy, the tests and the end-to-end check, and compiles on the minimum Rust version (1.88).
+- **An edge in Rust, end to end** (`rust/prefixwise-edge/e2e.py`): one 11-turn conversation through the Python edge, through the Rust edge's tower layer, and alternating between them, all to one collector: the expected cause on every turn in all three, the same ledger rows, and the same records field by field.
 - **An edge in Rust, part 3:** `Edge::record` (fingerprinting on one background thread, records sent in order), a stream reader for Anthropic and OpenAI streams, and `EdgeLayer`, a tower layer (feature `tower`) for axum routers, around the outbound provider call: the answer streams through chunk by chunk and is read on the edge's thread when it ends (a client that leaves mid-stream is `client_disconnected`). An example router (`examples/router.rs`).
 - **An edge in Rust, part 2:** the turn record, sent to a collector. `Recorder::build` makes, from the body a gateway sent, its headers, the response and the clock, the record the Python edge makes, byte for byte on every fixture that is not streamed; `Sender` delivers records to `POST /api/v1/ingest` in the background as `transport.Sender` does.
 - **An edge in Rust, part 1** (`rust/prefixwise-edge`, not published): block extraction and fingerprints for Anthropic Messages and OpenAI Chat Completions and Responses, identical to the Python edge's on every conformance fixture. For gateways written in Rust, which cannot host the Python edge in their process.

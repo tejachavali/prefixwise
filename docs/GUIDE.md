@@ -363,9 +363,30 @@ Both of LiteLLM's APIs are recorded: chat completions, and its Anthropic Message
 - **Not recorded:** a stream that ended without Google's usage (LiteLLM then leaves its counts at 0, 1.108, or counts the prompt itself, 1.111: neither is Google's); an answer LiteLLM continued over several requests (its "long decode" of a `CONTINUATION` finish), streamed or not, whose usage LiteLLM reports summed; a Gemini call whose request body LiteLLM passed on to no callback; and a stream that reports a tools' prompt (`toolUsePromptTokenCount`) and may have been grounded with Google Search or Maps, that is, whose usage counts grounding requests, whose request offered any tool but function declarations, code execution or URL context, or whose request used an explicit cache (`cachedContent`), since the cache's tools are not in the request (with `cache_control`, LiteLLM moves the request's tools into the cache it creates). LiteLLM leaves a grounded answer's tools' prompt out of `prompt_tokens`, but decides it chunk by chunk from each chunk's candidates, and the stream it assembles does not say which chunk its count came from: in tests with both LiteLLM versions against a local server, the same usage came out as the prompt, the prompt plus the tools' prompt, or the prompt less it, by where the grounding sat in the stream. A wrong prompt would misjudge the cache as well as the price, so such a stream is left out. A grounded stream with no tools' prompt, and any call that was not streamed (Search and Maps grounding alike), are recorded. Each of these prints one warning, the first time.
 - **Explicit caching:** with `cache_control` on a Gemini call, LiteLLM creates a `cachedContents` cache of the marked messages (a request of its own, which is no row), then sends `cachedContent` with the messages left. That second request is what is recorded and judged; the cache's creation is not priced (LiteLLM adds its tokens to `prompt_tokens`; Google's usage, recorded, does not count them), as the proxy, which passes a `cachedContents` create through unrecorded, does not.
 
+### Gateways in Rust: the edge crate, when prompts must stay in the gateway
+
+A gateway written in Rust (axum, tower, tokio, reqwest) can run the edge in its own process with the crate in
+`rust/prefixwise-edge`: it fingerprints the request the gateway sent upstream and sends the collector a turn record
+(hashes, counts and usage), as the proxy does, so no prompt or response text leaves the gateway. Choose it when
+prompts must not leave the gateway (customer contracts, a collector in another trust zone), or when sending every
+prompt and response to one collector would cost too much. Otherwise a copy of each call (below) is simpler and judges
+more (the crate does not port Anthropic message threads beyond one request, the three sub-reasons that compare
+other sessions' requests, Gemini or Bedrock: its README lists them).
+
+```toml
+# not on crates.io yet: from this repository
+prefixwise-edge = { git = "https://github.com/tejachavali/prefixwise", features = ["tower"] }
+```
+
+Put `EdgeLayer` around the gateway's provider call, not its inbound route: a router translates bodies, and the
+provider's cache sees the body it sends upstream. It builds the same records as the proxy, byte for byte, on every
+conformance fixture (`tests/edge_fixtures/`), and `rust/prefixwise-edge/e2e.py` checks that the Python edge and the
+crate get the same verdicts from one collector. The crate's README has the setup, the plain API without tower,
+and what differs.
+
 ### Gateways in other languages: send a copy of each call
 
-A gateway written in Rust, Go or anything else cannot load the LiteLLM callback or `prefixwise.wrap`, and you may not want a proxy in its request path. Instead, after each response has gone back to the client, the gateway sends Prefixwise a **copy** of the call: the body it sent upstream, the response it got back (with its usage), when the call started and ended, its headers and its status. It sends the copy in the background and never waits for it. The collector judges each copy through the proxy's own pipeline, on the call's own times, so it gets the verdict the proxy would have given.
+A gateway written in Rust, Go or anything else cannot load the LiteLLM callback or `prefixwise.wrap`, and you may not want a proxy in its request path. (A Rust gateway whose prompts must not leave it: the edge crate, above.) Instead, after each response has gone back to the client, the gateway sends Prefixwise a **copy** of the call: the body it sent upstream, the response it got back (with its usage), when the call started and ended, its headers and its status. It sends the copy in the background and never waits for it. The collector judges each copy through the proxy's own pipeline, on the call's own times, so it gets the verdict the proxy would have given.
 
 ```bash
 prefixwise collect --port 8081          # the intake is POST /api/v1/copies; beyond localhost set PREFIXWISE_AUTH_TOKEN

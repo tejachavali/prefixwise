@@ -4,7 +4,7 @@
 //!
 //! `turns.json` is a list of `{"session": "...", "body": {...}}`: each body is sent, in order, to
 //! `<provider>/v1/messages` (the provider's key from `ANTHROPIC_API_KEY`, if set), and each call is recorded and
-//! sent to the collector.
+//! sent to the collector. The end-to-end check (`e2e.py` beside this crate) drives it against a scripted provider.
 
 use std::sync::Arc;
 use std::time::Duration;
