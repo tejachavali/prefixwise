@@ -22,9 +22,13 @@ pub struct StreamReader {
     done: bool,
     finished: bool,
     error: Option<String>,
+    /// An event Python's json reads and serde_json does not (NaN, a lone surrogate, nesting past 128): its fields
+    /// are lost here, so the turn is `not_recorded` rather than a success with part of its usage.
+    unreadable: bool,
 }
 
-fn cut(s: String) -> String {
+/// An error label as the Python edge keeps it: `str(kind)[:80]`.
+fn label80(s: String) -> String {
     s.chars().take(80).collect()
 }
 
@@ -40,6 +44,7 @@ impl StreamReader {
             done: false,
             finished: false,
             error: None,
+            unreadable: false,
         }
     }
 
@@ -63,7 +68,11 @@ impl StreamReader {
         let Some(data) = line.strip_prefix(b"data:") else {
             return;
         };
-        let data = data.trim_ascii();
+        // bytes.strip(): space, \t, \n, \r, \x0b, \x0c
+        let ws = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
+        let start = data.iter().position(|b| !ws(b)).unwrap_or(data.len());
+        let end = data.iter().rposition(|b| !ws(b)).map_or(start, |i| i + 1);
+        let data = &data[start..end];
         if data == b"[DONE]" {
             self.done = true;
             return;
@@ -71,8 +80,20 @@ impl StreamReader {
         if data.is_empty() {
             return;
         }
-        let Ok(event) = serde_json::from_slice::<Value>(data) else {
-            return;
+        let event = match serde_json::from_slice::<Value>(data) {
+            Ok(event) => event,
+            Err(e) => {
+                // Text that is not JSON is skipped, as Python skips it; JSON only Python reads is not.
+                let why = e.to_string();
+                let python_reads = why.contains("surrogate")
+                    || why.contains("recursion limit")
+                    || (why.contains("expected value")
+                        && [&b"NaN"[..], b"Infinity"]
+                            .iter()
+                            .any(|w| data.windows(w.len()).any(|x| x == *w)));
+                self.unreadable |= python_reads;
+                return;
+            }
         };
         if !event.is_object() {
             return;
@@ -88,23 +109,28 @@ impl StreamReader {
         self.payload.insert(key.into(), v.clone());
     }
 
-    fn chat(&mut self, event: &Value) {
+    /// The source's `id` and `model` when set (`only_first`: kept from the first event that has them), and its
+    /// diagnostics objects.
+    fn take_ids(&mut self, src: &Value, only_first: bool, diagnostics: &[&str]) {
         for k in ["id", "model"] {
-            if let Some(v) = py::get(event, k).filter(|v| py::truthy(v)) {
-                if !self.payload.contains_key(k) {
+            if let Some(v) = py::get(src, k).filter(|v| py::truthy(v)) {
+                if !(only_first && self.payload.contains_key(k)) {
                     self.set(k, v);
                 }
             }
         }
-        for k in ["prompt_cache_diagnostics", "diagnostics"] {
-            if let Some(v) = py::get(event, k).filter(|v| v.is_object()) {
+        for k in diagnostics {
+            if let Some(v) = py::get(src, k).filter(|v| v.is_object()) {
                 self.set(k, v);
             }
         }
-        let choices: Vec<Value> = py::get(event, "choices")
+    }
+
+    fn chat(&mut self, event: &Value) {
+        self.take_ids(event, true, &["prompt_cache_diagnostics", "diagnostics"]);
+        let choices: &[Value] = py::get(event, "choices")
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+            .map_or(&[], Vec::as_slice);
         let reasons: Vec<&Value> = choices
             .iter()
             .filter_map(|c| py::get(c, "finish_reason"))
@@ -118,7 +144,7 @@ impl StreamReader {
                 .or_else(|| py::get(&e, "code").filter(|v| py::truthy(v)))
                 .map(py::str_of)
                 .unwrap_or_else(|| "upstream_error".into());
-            self.error = Some(cut(kind));
+            self.error = Some(label80(kind));
         } else if !reasons.is_empty() {
             self.finished = true;
         }
@@ -154,7 +180,7 @@ impl StreamReader {
                     .map(py::str_of)
                     .unwrap_or_else(|| "upstream_error".into()),
             };
-            self.error = Some(cut(kind));
+            self.error = Some(label80(kind));
         }
         let Some(resp) = py::get(event, "response")
             .filter(|r| r.is_object())
@@ -162,14 +188,7 @@ impl StreamReader {
         else {
             return;
         };
-        for k in ["id", "model"] {
-            if let Some(v) = py::get(&resp, k).filter(|v| py::truthy(v)) {
-                self.set(k, v);
-            }
-        }
-        if let Some(d) = py::get(&resp, "prompt_cache_diagnostics").filter(|d| d.is_object()) {
-            self.set("prompt_cache_diagnostics", d);
-        }
+        self.take_ids(&resp, false, &["prompt_cache_diagnostics"]);
         if let Some(u) = py::get(&resp, "usage").filter(|u| u.is_object()) {
             self.set("usage", u);
         }
@@ -187,23 +206,14 @@ impl StreamReader {
                 let t = py::get(&err, "type")
                     .filter(|t| py::truthy(t))
                     .map(py::str_of);
-                self.error = Some(cut(t.unwrap_or_else(|| "upstream_error".into())));
+                self.error = Some(label80(t.unwrap_or_else(|| "upstream_error".into())));
             }
             Some("message_start") => {
                 let msg = py::get(event, "message")
                     .filter(|m| m.is_object())
                     .cloned()
                     .unwrap_or(Value::Null);
-                for k in ["id", "model"] {
-                    if let Some(v) = py::get(&msg, k).filter(|v| py::truthy(v)) {
-                        self.set(k, v);
-                    }
-                }
-                for k in ["prompt_cache_diagnostics", "diagnostics"] {
-                    if let Some(v) = py::get(&msg, k).filter(|v| v.is_object()) {
-                        self.set(k, v);
-                    }
-                }
+                self.take_ids(&msg, false, &["prompt_cache_diagnostics", "diagnostics"]);
                 if let Some(Value::Object(u)) = py::get(&msg, "usage") {
                     if let Some(Value::Object(usage)) = self.payload.get_mut("usage") {
                         for (k, v) in u {
@@ -242,6 +252,8 @@ impl StreamReader {
             Some(e)
         } else if !self.complete() {
             Some("upstream_dropped".into())
+        } else if self.unreadable {
+            Some("not_recorded".into())
         } else {
             None
         };

@@ -4,12 +4,13 @@
 //!
 //! `turns.json` is a list of `{"session": "...", "body": {...}}`: each body is sent, in order, to
 //! `<provider>/v1/messages` (the provider's key from `ANTHROPIC_API_KEY`, if set), and each call is recorded and
-//! sent to the collector. The end-to-end check (rust/prefixwise-edge/e2e.py) drives it against a scripted provider.
+//! sent to the collector.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use http_body_util::BodyExt;
 use prefixwise_edge::layer::{EdgeLayer, Identity};
 use prefixwise_edge::{Edge, Recorder, SenderConfig};
 use serde_json::Value;
@@ -33,29 +34,38 @@ async fn main() -> Result<(), BoxError> {
     config.token = std::env::var("PREFIXWISE_COLLECTOR_TOKEN").ok();
     let edge = Arc::new(Edge::spawn(recorder, config)?);
 
-    // The provider client: whatever the gateway already uses, as a service of whole bodies.
+    // The provider client: whatever the gateway already uses, as a service. Its answer's body is streamed through
+    // as it comes (reqwest's body), so a streamed answer still streams to the client.
     let client = reqwest::Client::new();
     let provider = service_fn(move |req: http::Request<Bytes>| {
         let client = client.clone();
         async move {
-            let (parts, body) = req.into_parts();
-            let resp = client
-                .request(parts.method, parts.uri.to_string())
-                .headers(parts.headers)
-                .body(body)
-                .send()
-                .await?;
-            let mut out = http::Response::builder().status(resp.status());
-            for (k, v) in resp.headers() {
-                out = out.header(k, v);
-            }
-            Ok::<_, BoxError>(out.body(resp.bytes().await?)?)
+            let req = reqwest::Request::try_from(req)?;
+            let resp = client.execute(req).await?;
+            Ok::<_, BoxError>(http::Response::<reqwest::Body>::from(resp))
         }
     });
     // The layer goes around the provider call: the body it sees is the one the provider receives.
     let mut service = EdgeLayer::new(edge.clone()).layer(provider);
 
-    for turn in &turns {
+    let result = drive(&mut service, provider_url, &turns).await;
+    // Every exit, an error included: what was recorded is still sent.
+    edge.close(Duration::from_secs(10)).await;
+    let stats = edge.stats();
+    println!(
+        "records: queued {} sent {} dropped {}",
+        stats.queued, stats.sent, stats.dropped
+    );
+    result
+}
+
+async fn drive<S>(service: &mut S, provider_url: &str, turns: &[Value]) -> Result<(), BoxError>
+where
+    S: Service<http::Request<Bytes>, Error = BoxError>,
+    S::Response: Into<http::Response<prefixwise_edge::layer::RecordingBody<reqwest::Body>>>,
+{
+    let key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_else(|_| "sk-ant-test-example".into());
+    for turn in turns {
         let mut req = http::Request::builder()
             .method("POST")
             .uri(format!(
@@ -64,31 +74,22 @@ async fn main() -> Result<(), BoxError> {
             ))
             .header("content-type", "application/json")
             .header("anthropic-version", "2023-06-01")
-            .header(
-                "x-api-key",
-                std::env::var("ANTHROPIC_API_KEY").unwrap_or_else(|_| "sk-ant-test-example".into()),
-            )
+            .header("x-api-key", &key)
             .body(Bytes::from(serde_json::to_vec(&turn["body"])?))?;
         let session = turn["session"].as_str().unwrap_or("example");
         req.extensions_mut()
             .insert(Identity::default().with("x-prefixwise-session-id", session));
-        let resp = service.ready().await?.call(req).await?;
+        let resp: http::Response<_> = service.ready().await?.call(req).await?.into();
+        let status = resp.status();
+        let body = resp.into_body().collect().await?.to_bytes(); // the client reads the answer to its end
         println!(
-            "{} {}",
-            resp.status(),
-            String::from_utf8_lossy(resp.body())
+            "{status} {}",
+            String::from_utf8_lossy(&body)
                 .chars()
                 .take(120)
                 .collect::<String>()
         );
-        // A turn's record must reach the collector before the next turn's (the Python edge's order, too).
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // (No wait between turns: one builder thread and one sender queue keep the records in turn order.)
     }
-    edge.close(Duration::from_secs(10)).await;
-    let stats = edge.stats();
-    println!(
-        "records: queued {} sent {} dropped {}",
-        stats.queued, stats.sent, stats.dropped
-    );
     Ok(())
 }

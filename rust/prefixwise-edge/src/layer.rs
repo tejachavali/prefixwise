@@ -9,14 +9,20 @@
 //!                                                                         ^ here: the body as sent upstream
 //! ```
 //!
-//! The wrapped service takes and returns whole bodies (`http::Request<Bytes>` to `http::Response<Bytes>`): wrap
-//! your reqwest call in `tower::service_fn` (see `examples/router.rs`). A streamed answer is read from the whole
-//! body when it is `text/event-stream`; a gateway that relays a stream chunk by chunk records it with
-//! [`crate::StreamReader`] and [`crate::Edge::record`] instead.
+//! The wrapped service takes a request with a whole body (`http::Request<Bytes>`: a router builds the provider's
+//! body before it sends it) and may answer with any body (`http::Response<B>`, `B: http_body::Body<Data = Bytes>`:
+//! `reqwest::Body`, axum's `Body`, `Full<Bytes>`). The answer passes through as it comes, chunk by chunk, so a
+//! streamed answer still streams to the client. On the request path the layer only keeps references: the request
+//! body (a `Bytes` clone), the request's headers and each chunk of the answer. Everything is read on the edge's
+//! builder thread once the answer has ended: the JSON, or the stream's events.
 //!
-//! The API is told by the request path: `/v1/messages` (Anthropic), `/v1/chat/completions` and `/v1/responses`
-//! (OpenAI), with any prefix before them. Other calls pass through unrecorded. The request and the response are
-//! passed through unchanged; recording happens after the response is in hand, in the background.
+//! An answer whose body is dropped before it ended (the client left) is recorded as `client_disconnected` with
+//! status 499 unless what arrived is already whole, as the Python edge records it; an error from the body is
+//! `upstream_dropped`; a call the provider never answered (the service returned an error) is
+//! `prefixwise_proxy_error` with status 502.
+//!
+//! The API is told by the path: `/v1/messages` (Anthropic: `.../v1/messages` or exactly `/messages`),
+//! `/chat/completions` and `/responses` (OpenAI), with any prefix. Other calls pass through unrecorded.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -25,14 +31,16 @@ use std::task::{Context, Poll};
 use std::time::{Instant, SystemTime};
 
 use bytes::Bytes;
+use http_body::{Body, Frame, SizeHint};
 use serde_json::Value;
 use tower::{Layer, Service};
 
+use crate::handle::Job;
 use crate::{unix_seconds, Api, Edge, Provider, Response, StreamReader, Turn};
 
 /// Identity a gateway knows for a request and the provider is not sent: the session, agent, task and owner, as
 /// Prefixwise's own header names (`x-prefixwise-session-id`, `x-prefixwise-team`, ...). Insert it into the
-/// request's extensions; the layer reads it and does not forward it.
+/// request's extensions; the layer takes it out, and it is never forwarded.
 #[derive(Clone, Debug, Default)]
 pub struct Identity(pub Vec<(String, String)>);
 
@@ -44,10 +52,11 @@ impl Identity {
     }
 }
 
-/// Which provider API a path is, by its end.
+/// Which provider API a path is, by its end. Anthropic's `/v1/messages` only (OpenAI's Assistants API has a
+/// `/v1/threads/{id}/messages` of its own).
 pub fn api_of_path(path: &str) -> Option<(Provider, Api)> {
     let path = path.trim_end_matches('/');
-    if path.ends_with("/messages") {
+    if path.ends_with("/v1/messages") || path == "/messages" {
         Some((Provider::Anthropic, Api::Chat))
     } else if path.ends_with("/chat/completions") {
         Some((Provider::OpenAi, Api::Chat))
@@ -55,6 +64,75 @@ pub fn api_of_path(path: &str) -> Option<(Provider, Api)> {
         Some((Provider::OpenAi, Api::Responses))
     } else {
         None
+    }
+}
+
+/// A provider call as the layer saw it, unread: read on the builder thread ([`Call::into_turn`]).
+pub(crate) struct Call {
+    provider: Provider,
+    api: Api,
+    request: Bytes,
+    headers: Vec<(String, String)>,
+    sent_at: f64,
+    started: Instant,
+    /// None: the provider was not reached (the service returned an error).
+    status: Option<u16>,
+    streamed: bool,
+    chunks: Vec<Bytes>,
+    /// The answer's body ended (false: dropped before its end).
+    ended: bool,
+    /// The answer's body failed.
+    broken: bool,
+    done_at: f64,
+    latency_ms: f64,
+}
+
+impl Call {
+    /// The turn, read from the bytes; None when the request body is not JSON (not a turn to record).
+    pub(crate) fn into_turn(self) -> Option<Turn> {
+        let body: Value = serde_json::from_slice(&self.request).ok()?;
+        let response = match self.status {
+            None => Response::failed(502, "prefixwise_proxy_error"),
+            Some(status) if self.broken => Response::failed(status, "upstream_dropped"),
+            Some(status) if self.streamed && status < 400 => {
+                let mut reader = StreamReader::new(self.provider, self.api);
+                for chunk in &self.chunks {
+                    reader.feed(chunk);
+                }
+                if !self.ended && !reader.complete() {
+                    Response::failed(499, "client_disconnected")
+                } else {
+                    reader.finish(status)
+                }
+            }
+            Some(status) => {
+                let whole: Vec<u8> = self.chunks.concat();
+                match serde_json::from_slice::<Value>(&whole) {
+                    Ok(payload) => Response::new(status, payload),
+                    Err(_) if !self.ended => Response::failed(499, "client_disconnected"),
+                    Err(_) if status >= 400 => Response::new(status, Value::Null),
+                    // A 2xx whose body is not JSON was cut short (the Python edge's `upstream_dropped`).
+                    Err(_) => Response::failed(status, "upstream_dropped"),
+                }
+            }
+        };
+        let mut turn = Turn::new(
+            self.provider,
+            self.api,
+            body,
+            response,
+            self.sent_at,
+            self.done_at,
+        );
+        turn.headers = self.headers;
+        turn.latency_ms = Some(self.latency_ms);
+        Some(turn)
+    }
+
+    fn finish(mut self, edge: &Edge) {
+        self.done_at = unix_seconds(SystemTime::now());
+        self.latency_ms = self.started.elapsed().as_secs_f64() * 1000.0;
+        edge.submit(Job::Call(Box::new(self)));
     }
 }
 
@@ -87,13 +165,14 @@ pub struct EdgeService<S> {
     edge: Arc<Edge>,
 }
 
-impl<S> Service<http::Request<Bytes>> for EdgeService<S>
+impl<S, B> Service<http::Request<Bytes>> for EdgeService<S>
 where
-    S: Service<http::Request<Bytes>, Response = http::Response<Bytes>> + Send + 'static,
+    S: Service<http::Request<Bytes>, Response = http::Response<B>> + Send + 'static,
     S::Future: Send + 'static,
     S::Error: Send + 'static,
+    B: Body<Data = Bytes> + Send + 'static,
 {
-    type Response = http::Response<Bytes>;
+    type Response = http::Response<RecordingBody<B>>;
     type Error = S::Error;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
 
@@ -102,10 +181,8 @@ where
     }
 
     fn call(&mut self, mut req: http::Request<Bytes>) -> Self::Future {
-        let kind = api_of_path(req.uri().path());
         let identity = req.extensions_mut().remove::<Identity>();
-        let seen = kind.and_then(|(provider, api)| {
-            let body: Value = serde_json::from_slice(req.body()).ok()?;
+        let call = api_of_path(req.uri().path()).map(|(provider, api)| {
             let mut headers: Vec<(String, String)> = req
                 .headers()
                 .iter()
@@ -116,53 +193,108 @@ where
                 })
                 .collect();
             headers.extend(identity.map(|i| i.0).unwrap_or_default());
-            Some((provider, api, body, headers))
+            Call {
+                provider,
+                api,
+                request: req.body().clone(),
+                headers,
+                sent_at: unix_seconds(SystemTime::now()),
+                started: Instant::now(),
+                status: None,
+                streamed: false,
+                chunks: Vec::new(),
+                ended: false,
+                broken: false,
+                done_at: 0.0,
+                latency_ms: 0.0,
+            }
         });
-        let (sent_at, started) = (unix_seconds(SystemTime::now()), Instant::now());
         let future = self.inner.call(req);
         let edge = self.edge.clone();
         Box::pin(async move {
-            let result = future.await;
-            if let Some((provider, api, body, headers)) = seen {
-                let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
-                let response = match &result {
-                    Ok(resp) => read_response(provider, api, resp),
-                    // The provider was not reached: recorded as the Python edge records it (a 502 of its own).
-                    Err(_) => Response::failed(502, "prefixwise_proxy_error"),
-                };
-                let mut turn = Turn::new(
-                    provider,
-                    api,
-                    body,
-                    response,
-                    sent_at,
-                    unix_seconds(SystemTime::now()),
-                );
-                turn.headers = headers;
-                turn.latency_ms = Some(latency_ms);
-                edge.record(turn);
+            match future.await {
+                Ok(resp) => {
+                    let call = call.map(|mut c| {
+                        c.status = Some(resp.status().as_u16());
+                        c.streamed = resp
+                            .headers()
+                            .get(http::header::CONTENT_TYPE)
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.starts_with("text/event-stream"));
+                        c
+                    });
+                    Ok(resp.map(|body| RecordingBody {
+                        inner: Box::pin(body),
+                        call,
+                        edge,
+                    }))
+                }
+                Err(e) => {
+                    if let Some(c) = call {
+                        c.finish(&edge);
+                    }
+                    Err(e)
+                }
             }
-            result
         })
     }
 }
 
-fn read_response(provider: Provider, api: Api, resp: &http::Response<Bytes>) -> Response {
-    let status = resp.status().as_u16();
-    let streamed = resp
-        .headers()
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("text/event-stream"));
-    if streamed && status < 400 {
-        let mut reader = StreamReader::new(provider, api);
-        reader.feed(resp.body());
-        return reader.finish(status);
+/// The provider's answer, passed through chunk by chunk; the call is recorded when it ends or is dropped.
+pub struct RecordingBody<B> {
+    inner: Pin<Box<B>>,
+    call: Option<Call>,
+    edge: Arc<Edge>,
+}
+
+impl<B> RecordingBody<B> {
+    fn end(&mut self, ended: bool, broken: bool) {
+        if let Some(mut call) = self.call.take() {
+            call.ended = ended;
+            call.broken = broken;
+            call.finish(&self.edge);
+        }
     }
-    match serde_json::from_slice::<Value>(resp.body()) {
-        Ok(payload) => Response::new(status, payload),
-        Err(_) if status >= 400 => Response::new(status, Value::Null),
-        // A 2xx whose body is not JSON was cut short (the Python edge's `upstream_dropped`).
-        Err(_) => Response::failed(status, "upstream_dropped"),
+}
+
+impl<B: Body<Data = Bytes>> Body for RecordingBody<B> {
+    type Data = Bytes;
+    type Error = B::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, B::Error>>> {
+        let this = &mut *self;
+        let polled = this.inner.as_mut().poll_frame(cx);
+        match &polled {
+            Poll::Ready(Some(Ok(frame))) => {
+                if let (Some(call), Some(data)) = (this.call.as_mut(), frame.data_ref()) {
+                    call.chunks.push(data.clone());
+                }
+                if this.inner.is_end_stream() {
+                    this.end(true, false);
+                }
+            }
+            Poll::Ready(Some(Err(_))) => this.end(false, true),
+            Poll::Ready(None) => this.end(true, false),
+            Poll::Pending => {}
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+impl<B> Drop for RecordingBody<B> {
+    fn drop(&mut self) {
+        // Dropped before its end: what arrived is read on the builder thread (whole, or `client_disconnected`).
+        self.end(false, false);
     }
 }

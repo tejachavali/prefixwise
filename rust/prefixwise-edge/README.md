@@ -20,30 +20,51 @@ client ──> axum route ──> router logic (translate, pick provider) ──
 ### With tower (feature `tower`)
 
 ```rust
+use std::{sync::Arc, time::Duration};
+use bytes::Bytes;
 use prefixwise_edge::layer::{EdgeLayer, Identity};
 use prefixwise_edge::{Edge, Recorder, SenderConfig};
+use tower::{service_fn, Layer, Service, ServiceExt};
 
 // Once per process, inside the tokio runtime:
 let edge = Arc::new(Edge::spawn(Recorder::new(Some(key), "my-router/1.4.0"), SenderConfig::new(collector_url))?);
-// Around the provider client (a reqwest call wrapped in tower::service_fn: see examples/router.rs):
-let provider = EdgeLayer::new(edge.clone()).layer(provider_client_service);
+
+// The provider client, as a service: a whole request body in, any streaming body out (here reqwest's).
+let client = reqwest::Client::new();
+let provider = service_fn(move |req: http::Request<Bytes>| {
+    let client = client.clone();
+    async move {
+        let resp = client.execute(reqwest::Request::try_from(req)?).await?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(http::Response::<reqwest::Body>::from(resp))
+    }
+});
+let mut provider = EdgeLayer::new(edge.clone()).layer(provider);
 
 // Per request: what the router knows and the provider is not sent rides in an extension, not a header.
 req.extensions_mut().insert(Identity::default()
     .with("x-prefixwise-session-id", &conversation)
     .with("x-prefixwise-team", &team));
-let resp = provider.call(req).await?;          // passed through unchanged; recorded after, in the background
+let resp = provider.ready().await?.call(req).await?;  // the answer streams through as it comes
+// ... hand resp's body to the client (axum: `Body::new(resp.into_body())`)
 
 // At shutdown:
-edge.close(Duration::from_secs(5)).await;        // records what is queued, sends it
+edge.close(Duration::from_secs(5)).await;           // records what is queued, sends it
 ```
 
-The layer wraps a service of whole bodies (`http::Request<Bytes>` to `http::Response<Bytes>`), tells the API by the
-path (`/v1/messages`, `/v1/chat/completions`, `/v1/responses`, with any prefix), records nothing else, and reads a
-`text/event-stream` answer with the stream reader. The credential's workspace comes from the request's own
-`x-api-key` / `authorization` header (only a 12-hex digest of it is kept).
+The layer wraps a service that takes `http::Request<Bytes>` (a router has the provider's body in hand before it
+sends it) and answers with any `http::Response<B>`, `B: http_body::Body<Data = Bytes>` (`reqwest::Body`, axum's
+`Body`). The answer passes through chunk by chunk, so a streamed answer still streams. On the request path the
+layer only keeps references (the request's `Bytes`, its headers, each chunk); the JSON and the stream's events are
+read on the edge's builder thread once the answer has ended. An answer dropped before its end (the client left) is
+recorded as `client_disconnected` (status 499) unless what arrived was already whole, as the Python edge records it.
+
+The API is told by the path: `.../v1/messages` (or exactly `/messages`), `.../chat/completions`, `.../responses`.
+Other calls pass through unrecorded. The credential's workspace comes from the request's own `x-api-key` /
+`authorization` header (only a 12-hex digest of it is kept).
 
 ### Without tower
+
+(A fragment: `Edge`, `StreamReader`, `Turn`, `Response`, `Provider`, `Api` and `unix_seconds` from this crate.)
 
 ```rust
 let edge = Edge::spawn(Recorder::new(Some(key), "my-router/1.4.0"), SenderConfig::new(collector_url))?;
@@ -70,8 +91,8 @@ recorded. A turn holds its request body, so that queue is short (1,024); records
 cargo run --example router --features tower -- <provider base URL> <collector URL> <turns.json>
 ```
 
-`examples/router.rs` is a provider call through reqwest under `EdgeLayer`, driving a scripted conversation;
-`e2e.py` (repository root's `rust/prefixwise-edge/`) runs it against `prefixwise collect` beside the Python edge.
+`examples/router.rs` is a provider call through reqwest under `EdgeLayer`, driving a scripted conversation, and
+closing the edge on every exit so what was recorded is sent.
 
 ## Byte for byte with the Python edge
 
@@ -128,6 +149,9 @@ Known limits, where this crate and the Python edge can differ:
 - **Unicode versions:** NFC and the regexes' `\w` and `\d` follow the Unicode version of `unicode-normalization` and
   `regex` (16.0); Python 3.13 follows 15.1 (3.10 follows 14.0). They agree on every character assigned in 15.1; a
   character new in Unicode 16 can hash differently, as it already does between Python versions.
+- **A stream event that only Python's JSON reader reads** (a lone surrogate, `NaN`, nesting past 128): the Python
+  edge reads the event; this crate cannot, and records the turn as `not_recorded` rather than a success with part
+  of its usage.
 - **Identity headers longer than 256 characters** are ignored here; the proxy refuses such a request.
 - **Numbers beyond 64 bits:** a token count over 2^63 is held at 2^63 - 1 (Python keeps every digit), and an
   `x-prefixwise-cache-ttl` of `nan` or `inf` is ignored (the Python edge writes `NaN` or `Infinity`, which is not
