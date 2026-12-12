@@ -7,7 +7,7 @@ it uses for who sent a request and where it was seen.
 
 **Edge**:
 The program that saw a request on its way to the model and recorded it: Prefixwise's proxy, a wrapped client, the
-LiteLLM callback inside a gateway, or an import of a gateway's log. Named with its version (`litellm/1.113.2`), so a
+LiteLLM callback inside a gateway, the **Edge crate**, or an import of a gateway's log. Named with its version (`litellm/1.113.2`), so a
 change in caching can be laid beside a change of the edge.
 _Avoid_: gateway (a gateway is one kind of edge), middleware, sensor
 
@@ -27,6 +27,20 @@ Where a **Collector** takes **Copies** in and judges each like the proxy would h
 call is recorded as seen by the gateway that sent it, when the copy names that gateway, else by the **Intake**:
 either is the **Edge** for that call.
 _Avoid_: webhook, receiver, ingest (records come in at ingest, already fingerprinted)
+**Turn record**:
+What an **Edge** hands a **Collector** for one request: hashes of the prompt's blocks, positions and counts, the
+provider's usage, who the request belongs to and which edge saw it. Never prompt text.
+_Avoid_: event, span, log line
+
+**Edge crate**:
+The **Edge** a gateway written in Rust builds into its own process. It makes the same **Turn record** the proxy
+makes from the same request.
+_Avoid_: Rust SDK, Rust client, agent
+
+**Conformance fixture**:
+One request, its response and its clock, with the **Turn record** the proxy made of it, byte for byte. Every other
+**Edge** must make the same record from the same turn.
+_Avoid_: golden file, snapshot
 
 ## Who a request belongs to
 

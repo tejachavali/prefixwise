@@ -1,0 +1,256 @@
+{
+ "name": "anthropic_unkeyed",
+ "about": "no per-install key: plain SHA-256 everywhere",
+ "input": {
+  "provider": "anthropic",
+  "api": "chat",
+  "body": {
+   "model": "claude-sonnet-5-5",
+   "max_tokens": 1024,
+   "system": "You are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\n",
+   "messages": [
+    {
+     "role": "user",
+     "content": "hi"
+    }
+   ]
+  },
+  "headers": {
+   "x-api-key": "sk-ant-test-0001",
+   "anthropic-version": "2023-06-01",
+   "x-prefixwise-session-id": "conformance-session"
+  },
+  "status": 200,
+  "payload": {
+   "id": "msg_01",
+   "type": "message",
+   "role": "assistant",
+   "model": "claude-sonnet-5-5",
+   "content": [
+    {
+     "type": "text",
+     "text": "ok"
+    }
+   ],
+   "stop_reason": "end_turn",
+   "usage": {
+    "input_tokens": 12,
+    "cache_creation_input_tokens": 2000,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 40
+   }
+  },
+  "hmac_key": null,
+  "segment_salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "segment_salt_id": "c0ffee00c0ffee00",
+  "edge": "prefixwise-conformance/1.0",
+  "request_id": "00000000-0000-4000-8000-000000000001",
+  "sent_at": 1765432100.125,
+  "done_at": 1765432103.5,
+  "latency_ms": 3375.0,
+  "stream": null
+ },
+ "expected": {
+  "blocks": [
+   [
+    "system",
+    [
+     {
+      "type": "text",
+      "text": "You are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\n"
+     }
+    ]
+   ],
+   [
+    "messages",
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "hi"
+      }
+     ]
+    }
+   ]
+  ],
+  "fingerprints": [
+   {
+    "role": "system",
+    "index": 0,
+    "raw": "d9c89711cc738e61d1fd21dcf5aac7dfd90b3c4af04b4591cad3e0b16fe28a3e",
+    "canonical": "d5243e37300076df04a62efd2efef2b24224489b1a803d426cd1d1e9291ee303",
+    "masked": "d5243e37300076df04a62efd2efef2b24224489b1a803d426cd1d1e9291ee303",
+    "byte_length": 4230,
+    "hmac": false,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "48ff4d3415251609f4312c607b3e3960055eccd3fead4e8e63431effb9dafcf3",
+    "segments": "c0ffee00c0ffee00/64/64.2f7c88f13a79,80.19529f483308,144.0e27f7b0404a,150.b581bd59f32f,214.0e27f7b0404a,220.b581bd59f32f,284.0e27f7b0404a,290.b581bd59f32f,354.0e27f7b0404a,360.b581bd59f32f,424.0e27f7b0404a,430.b581bd59f32f,494.0e27f7b0404a,500.b581bd59f32f,564.0e27f7b0404a,570.b581bd59f32f,634.0e27f7b0404a,640.b581bd59f32f,704.0e27f7b0404a,710.b581bd59f32f,774.0e27f7b0404a,780.b581bd59f32f,844.0e27f7b0404a,850.b581bd59f32f,914.0e27f7b0404a,920.b581bd59f32f,984.0e27f7b0404a,990.b581bd59f32f,1054.0e27f7b0404a,1060.b581bd59f32f,1124.0e27f7b0404a,1130.b581bd59f32f,1194.0e27f7b0404a,1200.b581bd59f32f,1264.0e27f7b0404a,1270.b581bd59f32f,1334.0e27f7b0404a,1340.b581bd59f32f,1404.0e27f7b0404a,1410.b581bd59f32f,1474.0e27f7b0404a,1480.b581bd59f32f,1544.0e27f7b0404a,1550.b581bd59f32f,1614.0e27f7b0404a,1620.b581bd59f32f,1684.0e27f7b0404a,1690.b581bd59f32f,1754.0e27f7b0404a,1760.b581bd59f32f,1824.0e27f7b0404a,1830.b581bd59f32f,1894.0e27f7b0404a,1900.b581bd59f32f,1964.0e27f7b0404a,1970.b581bd59f32f,2034.0e27f7b0404a,2040.b581bd59f32f,2104.0e27f7b0404a,2110.b581bd59f32f,2174.0e27f7b0404a,2180.b581bd59f32f,2244.0e27f7b0404a,2250.b581bd59f32f,2314.0e27f7b0404a,2320.b581bd59f32f,2384.0e27f7b0404a,2390.b581bd59f32f,2454.0e27f7b0404a,2460.b581bd59f32f,2524.0e27f7b0404a,2530.b581bd59f32f,2594.0e27f7b0404a,2600.b581bd59f32f,2664.0e27f7b0404a,2670.b581bd59f32f,2734.0e27f7b0404a,2740.b581bd59f32f,2804.0e27f7b0404a,2810.b581bd59f32f,2874.0e27f7b0404a,2880.b581bd59f32f,2944.0e27f7b0404a,2950.b581bd59f32f,3014.0e27f7b0404a,3020.b581bd59f32f,3084.0e27f7b0404a,3090.b581bd59f32f,3154.0e27f7b0404a,3160.b581bd59f32f,3224.0e27f7b0404a,3230.b581bd59f32f,3294.0e27f7b0404a,3300.b581bd59f32f,3364.0e27f7b0404a,3370.b581bd59f32f,3434.0e27f7b0404a,3440.b581bd59f32f,3504.0e27f7b0404a,3510.b581bd59f32f,3574.0e27f7b0404a,3580.b581bd59f32f,3644.0e27f7b0404a,3650.b581bd59f32f,3714.0e27f7b0404a,3720.b581bd59f32f,3784.0e27f7b0404a,3790.b581bd59f32f,3854.0e27f7b0404a,3860.b581bd59f32f,3924.0e27f7b0404a,3930.b581bd59f32f,3994.0e27f7b0404a,4000.b581bd59f32f,4064.0e27f7b0404a,4070.b581bd59f32f,4134.0e27f7b0404a,4140.b581bd59f32f,4204.0e27f7b0404a,4227.0b9770fa15a9"
+   },
+   {
+    "role": "messages",
+    "index": 1,
+    "raw": "e391d9e78fc7d88adc4e76246a2075658644e851ddcc5812a13ccb914ab08cc5",
+    "canonical": "da3ac0b4d79dbe28c3c6684e1e4d037992df0e519e410c56436a23ecadf5c3c1",
+    "masked": "da3ac0b4d79dbe28c3c6684e1e4d037992df0e519e410c56436a23ecadf5c3c1",
+    "byte_length": 61,
+    "hmac": false,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "da3ac0b4d79dbe28c3c6684e1e4d037992df0e519e410c56436a23ecadf5c3c1",
+    "segments": ""
+   }
+  ],
+  "facts": {
+   "provider": "anthropic",
+   "model": "claude-sonnet-5-5",
+   "prefix_key": "bb0022e0faec7aab",
+   "prefix_key_canonical": "f9d48b51a659a1c3",
+   "prefix_key_masked": "f9d48b51a659a1c3",
+   "prefix_key_masked_time": "f9d48b51a659a1c3",
+   "prefix_key_masked_id": "f9d48b51a659a1c3",
+   "sys_end": 1,
+   "breakpoints": [],
+   "n_pos": 2,
+   "msgs": [
+    "85be89602af08665"
+   ],
+   "nothink": [
+    "8b6180f994a1cd02"
+   ],
+   "had_thinking": false,
+   "all_1h": false,
+   "server_tools": false,
+   "cache_key": null,
+   "sent_at": 1765432100.125,
+   "done_at": 1765432103.5,
+   "write_5m": 2000,
+   "write_1h": 0,
+   "cache_write": 2000,
+   "prompt_tokens": 2012,
+   "completion_tokens": 40,
+   "fanout_age": null,
+   "shared_age": null,
+   "shared_write_pos": null,
+   "volatile_shared_age": null,
+   "volatile_shared_wrote": false,
+   "volatile_shared_kind": null,
+   "session_unprotected": false,
+   "no_prefix_cache": false,
+   "continuation": false,
+   "instructions": false,
+   "waited_on": "message",
+   "wait_tool": null
+  },
+  "record": {
+   "provider": "anthropic",
+   "api": "chat",
+   "model": "claude-sonnet-5-5",
+   "session_id": "conformance-session",
+   "agent_id": "proxy",
+   "request_id": "00000000-0000-4000-8000-000000000001",
+   "task_id": null,
+   "session_is_user": false,
+   "fork_of": null,
+   "compaction_event": false,
+   "stream": false,
+   "previous_response_id": null,
+   "blocks": [
+    {
+     "role": "system",
+     "index": 0,
+     "raw": "d9c89711cc738e61d1fd21dcf5aac7dfd90b3c4af04b4591cad3e0b16fe28a3e",
+     "canonical": "d5243e37300076df04a62efd2efef2b24224489b1a803d426cd1d1e9291ee303",
+     "masked": "d5243e37300076df04a62efd2efef2b24224489b1a803d426cd1d1e9291ee303",
+     "byte_length": 4230,
+     "hmac": false,
+     "volatile": [
+      "unspaced:48ff4d3415251609f4312c607b3e3960055eccd3fead4e8e63431effb9dafcf3",
+      "segments:c0ffee00c0ffee00/64/64.2f7c88f13a79,80.19529f483308,144.0e27f7b0404a,150.b581bd59f32f,214.0e27f7b0404a,220.b581bd59f32f,284.0e27f7b0404a,290.b581bd59f32f,354.0e27f7b0404a,360.b581bd59f32f,424.0e27f7b0404a,430.b581bd59f32f,494.0e27f7b0404a,500.b581bd59f32f,564.0e27f7b0404a,570.b581bd59f32f,634.0e27f7b0404a,640.b581bd59f32f,704.0e27f7b0404a,710.b581bd59f32f,774.0e27f7b0404a,780.b581bd59f32f,844.0e27f7b0404a,850.b581bd59f32f,914.0e27f7b0404a,920.b581bd59f32f,984.0e27f7b0404a,990.b581bd59f32f,1054.0e27f7b0404a,1060.b581bd59f32f,1124.0e27f7b0404a,1130.b581bd59f32f,1194.0e27f7b0404a,1200.b581bd59f32f,1264.0e27f7b0404a,1270.b581bd59f32f,1334.0e27f7b0404a,1340.b581bd59f32f,1404.0e27f7b0404a,1410.b581bd59f32f,1474.0e27f7b0404a,1480.b581bd59f32f,1544.0e27f7b0404a,1550.b581bd59f32f,1614.0e27f7b0404a,1620.b581bd59f32f,1684.0e27f7b0404a,1690.b581bd59f32f,1754.0e27f7b0404a,1760.b581bd59f32f,1824.0e27f7b0404a,1830.b581bd59f32f,1894.0e27f7b0404a,1900.b581bd59f32f,1964.0e27f7b0404a,1970.b581bd59f32f,2034.0e27f7b0404a,2040.b581bd59f32f,2104.0e27f7b0404a,2110.b581bd59f32f,2174.0e27f7b0404a,2180.b581bd59f32f,2244.0e27f7b0404a,2250.b581bd59f32f,2314.0e27f7b0404a,2320.b581bd59f32f,2384.0e27f7b0404a,2390.b581bd59f32f,2454.0e27f7b0404a,2460.b581bd59f32f,2524.0e27f7b0404a,2530.b581bd59f32f,2594.0e27f7b0404a,2600.b581bd59f32f,2664.0e27f7b0404a,2670.b581bd59f32f,2734.0e27f7b0404a,2740.b581bd59f32f,2804.0e27f7b0404a,2810.b581bd59f32f,2874.0e27f7b0404a,2880.b581bd59f32f,2944.0e27f7b0404a,2950.b581bd59f32f,3014.0e27f7b0404a,3020.b581bd59f32f,3084.0e27f7b0404a,3090.b581bd59f32f,3154.0e27f7b0404a,3160.b581bd59f32f,3224.0e27f7b0404a,3230.b581bd59f32f,3294.0e27f7b0404a,3300.b581bd59f32f,3364.0e27f7b0404a,3370.b581bd59f32f,3434.0e27f7b0404a,3440.b581bd59f32f,3504.0e27f7b0404a,3510.b581bd59f32f,3574.0e27f7b0404a,3580.b581bd59f32f,3644.0e27f7b0404a,3650.b581bd59f32f,3714.0e27f7b0404a,3720.b581bd59f32f,3784.0e27f7b0404a,3790.b581bd59f32f,3854.0e27f7b0404a,3860.b581bd59f32f,3924.0e27f7b0404a,3930.b581bd59f32f,3994.0e27f7b0404a,4000.b581bd59f32f,4064.0e27f7b0404a,4070.b581bd59f32f,4134.0e27f7b0404a,4140.b581bd59f32f,4204.0e27f7b0404a,4227.0b9770fa15a9",
+      "edge:prefixwise-conformance/1.0"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "messages",
+     "index": 1,
+     "raw": "e391d9e78fc7d88adc4e76246a2075658644e851ddcc5812a13ccb914ab08cc5",
+     "canonical": "da3ac0b4d79dbe28c3c6684e1e4d037992df0e519e410c56436a23ecadf5c3c1",
+     "masked": "da3ac0b4d79dbe28c3c6684e1e4d037992df0e519e410c56436a23ecadf5c3c1",
+     "byte_length": 61,
+     "hmac": false,
+     "volatile": [
+      "unspaced:da3ac0b4d79dbe28c3c6684e1e4d037992df0e519e410c56436a23ecadf5c3c1",
+      "waited:message"
+     ],
+     "token_estimate": null
+    }
+   ],
+   "params": {},
+   "has_breakpoint": false,
+   "ttl_seconds": 300.0,
+   "facts": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "prefix_key": "bb0022e0faec7aab",
+    "prefix_key_canonical": "f9d48b51a659a1c3",
+    "prefix_key_masked": "f9d48b51a659a1c3",
+    "prefix_key_masked_time": "f9d48b51a659a1c3",
+    "prefix_key_masked_id": "f9d48b51a659a1c3",
+    "sys_end": 1,
+    "breakpoints": [],
+    "n_pos": 2,
+    "msgs": [
+     "85be89602af08665"
+    ],
+    "nothink": [
+     "8b6180f994a1cd02"
+    ],
+    "had_thinking": false,
+    "all_1h": false,
+    "server_tools": false,
+    "cache_key": null,
+    "sent_at": 1765432100.125,
+    "done_at": 1765432103.5,
+    "write_5m": 2000,
+    "write_1h": 0,
+    "cache_write": 2000,
+    "prompt_tokens": 2012,
+    "completion_tokens": 40,
+    "fanout_age": null,
+    "shared_age": null,
+    "shared_write_pos": null,
+    "volatile_shared_age": null,
+    "volatile_shared_wrote": false,
+    "volatile_shared_kind": null
+   },
+   "fixes_applied": [],
+   "sent_at": 1765432100.125,
+   "engine": null,
+   "engine_caches": 1,
+   "engine_verdict": null,
+   "engine_block": null,
+   "status": 200,
+   "error": null,
+   "usage": {
+    "input_tokens": 12,
+    "cache_creation_input_tokens": 2000,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 40
+   },
+   "response_model": "claude-sonnet-5-5",
+   "response_id": "msg_01",
+   "native_reason": null,
+   "latency_ms": 3375.0,
+   "overhead_ms": null,
+   "done_at": 1765432103.5,
+   "version": 1
+  },
+  "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"conformance-session\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000001\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"system\", \"index\": 0, \"raw\": \"d9c89711cc738e61d1fd21dcf5aac7dfd90b3c4af04b4591cad3e0b16fe28a3e\", \"canonical\": \"d5243e37300076df04a62efd2efef2b24224489b1a803d426cd1d1e9291ee303\", \"masked\": \"d5243e37300076df04a62efd2efef2b24224489b1a803d426cd1d1e9291ee303\", \"byte_length\": 4230, \"hmac\": false, \"volatile\": [\"unspaced:48ff4d3415251609f4312c607b3e3960055eccd3fead4e8e63431effb9dafcf3\", \"segments:c0ffee00c0ffee00/64/64.2f7c88f13a79,80.19529f483308,144.0e27f7b0404a,150.b581bd59f32f,214.0e27f7b0404a,220.b581bd59f32f,284.0e27f7b0404a,290.b581bd59f32f,354.0e27f7b0404a,360.b581bd59f32f,424.0e27f7b0404a,430.b581bd59f32f,494.0e27f7b0404a,500.b581bd59f32f,564.0e27f7b0404a,570.b581bd59f32f,634.0e27f7b0404a,640.b581bd59f32f,704.0e27f7b0404a,710.b581bd59f32f,774.0e27f7b0404a,780.b581bd59f32f,844.0e27f7b0404a,850.b581bd59f32f,914.0e27f7b0404a,920.b581bd59f32f,984.0e27f7b0404a,990.b581bd59f32f,1054.0e27f7b0404a,1060.b581bd59f32f,1124.0e27f7b0404a,1130.b581bd59f32f,1194.0e27f7b0404a,1200.b581bd59f32f,1264.0e27f7b0404a,1270.b581bd59f32f,1334.0e27f7b0404a,1340.b581bd59f32f,1404.0e27f7b0404a,1410.b581bd59f32f,1474.0e27f7b0404a,1480.b581bd59f32f,1544.0e27f7b0404a,1550.b581bd59f32f,1614.0e27f7b0404a,1620.b581bd59f32f,1684.0e27f7b0404a,1690.b581bd59f32f,1754.0e27f7b0404a,1760.b581bd59f32f,1824.0e27f7b0404a,1830.b581bd59f32f,1894.0e27f7b0404a,1900.b581bd59f32f,1964.0e27f7b0404a,1970.b581bd59f32f,2034.0e27f7b0404a,2040.b581bd59f32f,2104.0e27f7b0404a,2110.b581bd59f32f,2174.0e27f7b0404a,2180.b581bd59f32f,2244.0e27f7b0404a,2250.b581bd59f32f,2314.0e27f7b0404a,2320.b581bd59f32f,2384.0e27f7b0404a,2390.b581bd59f32f,2454.0e27f7b0404a,2460.b581bd59f32f,2524.0e27f7b0404a,2530.b581bd59f32f,2594.0e27f7b0404a,2600.b581bd59f32f,2664.0e27f7b0404a,2670.b581bd59f32f,2734.0e27f7b0404a,2740.b581bd59f32f,2804.0e27f7b0404a,2810.b581bd59f32f,2874.0e27f7b0404a,2880.b581bd59f32f,2944.0e27f7b0404a,2950.b581bd59f32f,3014.0e27f7b0404a,3020.b581bd59f32f,3084.0e27f7b0404a,3090.b581bd59f32f,3154.0e27f7b0404a,3160.b581bd59f32f,3224.0e27f7b0404a,3230.b581bd59f32f,3294.0e27f7b0404a,3300.b581bd59f32f,3364.0e27f7b0404a,3370.b581bd59f32f,3434.0e27f7b0404a,3440.b581bd59f32f,3504.0e27f7b0404a,3510.b581bd59f32f,3574.0e27f7b0404a,3580.b581bd59f32f,3644.0e27f7b0404a,3650.b581bd59f32f,3714.0e27f7b0404a,3720.b581bd59f32f,3784.0e27f7b0404a,3790.b581bd59f32f,3854.0e27f7b0404a,3860.b581bd59f32f,3924.0e27f7b0404a,3930.b581bd59f32f,3994.0e27f7b0404a,4000.b581bd59f32f,4064.0e27f7b0404a,4070.b581bd59f32f,4134.0e27f7b0404a,4140.b581bd59f32f,4204.0e27f7b0404a,4227.0b9770fa15a9\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 1, \"raw\": \"e391d9e78fc7d88adc4e76246a2075658644e851ddcc5812a13ccb914ab08cc5\", \"canonical\": \"da3ac0b4d79dbe28c3c6684e1e4d037992df0e519e410c56436a23ecadf5c3c1\", \"masked\": \"da3ac0b4d79dbe28c3c6684e1e4d037992df0e519e410c56436a23ecadf5c3c1\", \"byte_length\": 61, \"hmac\": false, \"volatile\": [\"unspaced:da3ac0b4d79dbe28c3c6684e1e4d037992df0e519e410c56436a23ecadf5c3c1\", \"waited:message\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": false, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": \"bb0022e0faec7aab\", \"prefix_key_canonical\": \"f9d48b51a659a1c3\", \"prefix_key_masked\": \"f9d48b51a659a1c3\", \"prefix_key_masked_time\": \"f9d48b51a659a1c3\", \"prefix_key_masked_id\": \"f9d48b51a659a1c3\", \"sys_end\": 1, \"breakpoints\": [], \"n_pos\": 2, \"msgs\": [\"85be89602af08665\"], \"nothink\": [\"8b6180f994a1cd02\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432100.125, \"done_at\": 1765432103.5, \"write_5m\": 2000, \"write_1h\": 0, \"cache_write\": 2000, \"prompt_tokens\": 2012, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432100.125, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 12, \"cache_creation_input_tokens\": 2000, \"cache_read_input_tokens\": 0, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_01\", \"native_reason\": null, \"latency_ms\": 3375.0, \"overhead_ms\": null, \"done_at\": 1765432103.5, \"version\": 1}"
+ }
+}

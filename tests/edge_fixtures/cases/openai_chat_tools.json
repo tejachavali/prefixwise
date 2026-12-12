@@ -1,0 +1,497 @@
+{
+ "name": "openai_chat_tools",
+ "about": "tools, a developer message, a tool call and a tool message",
+ "input": {
+  "provider": "openai",
+  "api": "chat",
+  "body": {
+   "model": "gpt-5.5",
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "run",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    }
+   ],
+   "messages": [
+    {
+     "role": "developer",
+     "content": "Be terse."
+    },
+    {
+     "role": "system",
+     "content": [
+      {
+       "type": "text",
+       "text": "Date 2026-12-11"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": "ls"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_1",
+       "type": "function",
+       "function": {
+        "name": "run",
+        "arguments": "{\"cmd\": \"ls\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_1",
+     "content": "a.py"
+    }
+   ],
+   "tool_choice": "auto",
+   "response_format": {
+    "type": "json_object"
+   }
+  },
+  "headers": {
+   "authorization": "Bearer sk-test-0002",
+   "x-prefixwise-session-id": "conformance-session"
+  },
+  "status": 200,
+  "payload": {
+   "id": "chatcmpl-1",
+   "object": "chat.completion",
+   "model": "gpt-5.5",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "ok"
+     },
+     "finish_reason": "stop"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 3000,
+    "completion_tokens": 30,
+    "total_tokens": 3030,
+    "prompt_tokens_details": {
+     "cached_tokens": 2048
+    }
+   }
+  },
+  "hmac_key": "prefixwise-conformance-key",
+  "segment_salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "segment_salt_id": "c0ffee00c0ffee00",
+  "edge": "prefixwise-conformance/1.0",
+  "request_id": "00000000-0000-4000-8000-000000000001",
+  "sent_at": 1765432100.125,
+  "done_at": 1765432103.5,
+  "latency_ms": 3375.0,
+  "stream": null
+ },
+ "expected": {
+  "blocks": [
+   [
+    "tools",
+    {
+     "type": "function",
+     "function": {
+      "name": "run",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    }
+   ],
+   [
+    "system",
+    "Be terse."
+   ],
+   [
+    "system",
+    [
+     {
+      "type": "text",
+      "text": "Date 2026-12-11"
+     }
+    ]
+   ],
+   [
+    "messages",
+    {
+     "role": "user",
+     "content": "ls"
+    }
+   ],
+   [
+    "messages",
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_1",
+       "type": "function",
+       "function": {
+        "name": "run",
+        "arguments": "{\"cmd\": \"ls\"}"
+       }
+      }
+     ]
+    }
+   ],
+   [
+    "tool_results",
+    {
+     "role": "tool",
+     "tool_call_id": "call_1",
+     "content": "a.py"
+    }
+   ]
+  ],
+  "fingerprints": [
+   {
+    "role": "tools",
+    "index": 0,
+    "raw": "538269ea9b960c19d646bba696d2b458f45393dea242eaeb0d3f20e78d5c8c1e",
+    "canonical": "a63e1e3b1c3e74d4e266387ab628f4826ee2d2930b8d51f755e5fe690e295450",
+    "masked": "a63e1e3b1c3e74d4e266387ab628f4826ee2d2930b8d51f755e5fe690e295450",
+    "byte_length": 147,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "a63e1e3b1c3e74d4e266387ab628f4826ee2d2930b8d51f755e5fe690e295450",
+    "segments": ""
+   },
+   {
+    "role": "system",
+    "index": 1,
+    "raw": "a41762a131ae5154ee730896681a25822df1d46d31aa1de59a20c98215109c1e",
+    "canonical": "930d157d55e4acd536828f58a23f26c4863d7118781d2f07b4469b2bf2bcc038",
+    "masked": "930d157d55e4acd536828f58a23f26c4863d7118781d2f07b4469b2bf2bcc038",
+    "byte_length": 9,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "b54cb4453528344ed0dffaf82746e0fcd2f03ace9691c42901a426c48c90f1e4",
+    "segments": ""
+   },
+   {
+    "role": "system",
+    "index": 2,
+    "raw": "0c9bf13bd821f56b7e841a48ab23f2b607baf2152ca3ee105de311c629e224e2",
+    "canonical": "006bbac144e80e95474e4e003319c9c33026e62bb062d5a5a0e0a168aaab674a",
+    "masked": "7d02dc1bef74655c920817e1237a1cb66ef94be8042af0f376e8b1e502c78ba1",
+    "byte_length": 45,
+    "hmac": true,
+    "volatile": [
+     "date"
+    ],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "82e890e1db57842115afe16c2eef326e39d767bb67253df42f4bef2a52da9494",
+    "segments": ""
+   },
+   {
+    "role": "messages",
+    "index": 3,
+    "raw": "aeccae9cafbfcccc67517b0100b06c0c46b06b86049c9f3399ca0e046fcc3574",
+    "canonical": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
+    "masked": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
+    "byte_length": 33,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
+    "segments": ""
+   },
+   {
+    "role": "messages",
+    "index": 4,
+    "raw": "dde20b51b6fbbde0531512fd90f00394165e45940dba2a44df1580f1fe47e100",
+    "canonical": "f94b50f3995896d781dba4640b0d144e080adf40dd5ba7acbdb3b6dbf16a5d2b",
+    "masked": "4d2a4fffbd5ea952dd215e9dc6701e733d4bb956c51268afbb814997bfa3ea23",
+    "byte_length": 155,
+    "hmac": true,
+    "volatile": [
+     "id"
+    ],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "bb8348dc2ac67b789bde6c42a65a7a8e404aa91a3ab585cacb022e579e50ba55",
+    "segments": ""
+   },
+   {
+    "role": "tool_results",
+    "index": 5,
+    "raw": "e1dce9ab167749790b740c1ea273919be6b3222d959c19af250522de90490b3f",
+    "canonical": "13ce226ab369210b92ddfa19b5cdb7010aa39e628f3d64ef933c723db13316f1",
+    "masked": "a471b463ddb0552fa94e4d2c85b3c8dc8a330b04cad607dc5a7535adaff5e0f4",
+    "byte_length": 61,
+    "hmac": true,
+    "volatile": [
+     "id"
+    ],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "13ce226ab369210b92ddfa19b5cdb7010aa39e628f3d64ef933c723db13316f1",
+    "segments": ""
+   }
+  ],
+  "facts": {
+   "provider": "openai",
+   "model": "gpt-5.5",
+   "prefix_key": "b4c02da85e151574",
+   "prefix_key_canonical": "d02e363fa85e2d93",
+   "prefix_key_masked": "d02e363fa85e2d93",
+   "prefix_key_masked_time": "d02e363fa85e2d93",
+   "prefix_key_masked_id": "d02e363fa85e2d93",
+   "sys_end": 1,
+   "breakpoints": [],
+   "n_pos": 5,
+   "msgs": [
+    "6df7341cd827e73c",
+    "77f3a3100287d957",
+    "aeccae9cafbfcccc",
+    "dde20b51b6fbbde0",
+    "e1dce9ab16774979"
+   ],
+   "nothink": [
+    "a42ee530f1822625",
+    "6af9a2290283b50b",
+    "eca6a9eafcc662b8",
+    "f297139f6d639c5f",
+    "db57cdcf412cf998"
+   ],
+   "had_thinking": false,
+   "all_1h": false,
+   "server_tools": true,
+   "cache_key": null,
+   "sent_at": 1765432100.125,
+   "done_at": 1765432103.5,
+   "write_5m": 0,
+   "write_1h": 0,
+   "cache_write": 0,
+   "prompt_tokens": 3000,
+   "completion_tokens": 30,
+   "fanout_age": null,
+   "shared_age": null,
+   "shared_write_pos": null,
+   "volatile_shared_age": null,
+   "volatile_shared_wrote": false,
+   "volatile_shared_kind": null,
+   "session_unprotected": false,
+   "no_prefix_cache": false,
+   "continuation": false,
+   "instructions": false,
+   "waited_on": "tool:run",
+   "wait_tool": null
+  },
+  "record": {
+   "provider": "openai",
+   "api": "chat",
+   "model": "gpt-5.5",
+   "session_id": "conformance-session",
+   "agent_id": "proxy",
+   "request_id": "00000000-0000-4000-8000-000000000001",
+   "task_id": null,
+   "session_is_user": false,
+   "fork_of": null,
+   "compaction_event": false,
+   "stream": false,
+   "previous_response_id": null,
+   "blocks": [
+    {
+     "role": "tools",
+     "index": 0,
+     "raw": "538269ea9b960c19d646bba696d2b458f45393dea242eaeb0d3f20e78d5c8c1e",
+     "canonical": "a63e1e3b1c3e74d4e266387ab628f4826ee2d2930b8d51f755e5fe690e295450",
+     "masked": "a63e1e3b1c3e74d4e266387ab628f4826ee2d2930b8d51f755e5fe690e295450",
+     "byte_length": 147,
+     "hmac": true,
+     "volatile": [
+      "unspaced:a63e1e3b1c3e74d4e266387ab628f4826ee2d2930b8d51f755e5fe690e295450",
+      "edge:prefixwise-conformance/1.0"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "system",
+     "index": 1,
+     "raw": "a41762a131ae5154ee730896681a25822df1d46d31aa1de59a20c98215109c1e",
+     "canonical": "930d157d55e4acd536828f58a23f26c4863d7118781d2f07b4469b2bf2bcc038",
+     "masked": "930d157d55e4acd536828f58a23f26c4863d7118781d2f07b4469b2bf2bcc038",
+     "byte_length": 9,
+     "hmac": true,
+     "volatile": [
+      "unspaced:b54cb4453528344ed0dffaf82746e0fcd2f03ace9691c42901a426c48c90f1e4"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "system",
+     "index": 2,
+     "raw": "0c9bf13bd821f56b7e841a48ab23f2b607baf2152ca3ee105de311c629e224e2",
+     "canonical": "006bbac144e80e95474e4e003319c9c33026e62bb062d5a5a0e0a168aaab674a",
+     "masked": "7d02dc1bef74655c920817e1237a1cb66ef94be8042af0f376e8b1e502c78ba1",
+     "byte_length": 45,
+     "hmac": true,
+     "volatile": [
+      "date",
+      "unspaced:82e890e1db57842115afe16c2eef326e39d767bb67253df42f4bef2a52da9494"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "messages",
+     "index": 3,
+     "raw": "aeccae9cafbfcccc67517b0100b06c0c46b06b86049c9f3399ca0e046fcc3574",
+     "canonical": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
+     "masked": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
+     "byte_length": 33,
+     "hmac": true,
+     "volatile": [
+      "unspaced:b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "messages",
+     "index": 4,
+     "raw": "dde20b51b6fbbde0531512fd90f00394165e45940dba2a44df1580f1fe47e100",
+     "canonical": "f94b50f3995896d781dba4640b0d144e080adf40dd5ba7acbdb3b6dbf16a5d2b",
+     "masked": "4d2a4fffbd5ea952dd215e9dc6701e733d4bb956c51268afbb814997bfa3ea23",
+     "byte_length": 155,
+     "hmac": true,
+     "volatile": [
+      "id",
+      "unspaced:bb8348dc2ac67b789bde6c42a65a7a8e404aa91a3ab585cacb022e579e50ba55"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "tool_results",
+     "index": 5,
+     "raw": "e1dce9ab167749790b740c1ea273919be6b3222d959c19af250522de90490b3f",
+     "canonical": "13ce226ab369210b92ddfa19b5cdb7010aa39e628f3d64ef933c723db13316f1",
+     "masked": "a471b463ddb0552fa94e4d2c85b3c8dc8a330b04cad607dc5a7535adaff5e0f4",
+     "byte_length": 61,
+     "hmac": true,
+     "volatile": [
+      "id",
+      "unspaced:13ce226ab369210b92ddfa19b5cdb7010aa39e628f3d64ef933c723db13316f1",
+      "waited:tool:run"
+     ],
+     "token_estimate": null
+    }
+   ],
+   "params": {
+    "tool_choice": "2473afd3ed826adf4c1678eb7ca09de3",
+    "response_format": "04176d0ed19e79e022d1a09cf9145d9b"
+   },
+   "has_breakpoint": false,
+   "ttl_seconds": null,
+   "facts": {
+    "provider": "openai",
+    "model": "gpt-5.5",
+    "prefix_key": "b4c02da85e151574",
+    "prefix_key_canonical": "d02e363fa85e2d93",
+    "prefix_key_masked": "d02e363fa85e2d93",
+    "prefix_key_masked_time": "d02e363fa85e2d93",
+    "prefix_key_masked_id": "d02e363fa85e2d93",
+    "sys_end": 1,
+    "breakpoints": [],
+    "n_pos": 5,
+    "msgs": [
+     "6df7341cd827e73c",
+     "77f3a3100287d957",
+     "aeccae9cafbfcccc",
+     "dde20b51b6fbbde0",
+     "e1dce9ab16774979"
+    ],
+    "nothink": [
+     "a42ee530f1822625",
+     "6af9a2290283b50b",
+     "eca6a9eafcc662b8",
+     "f297139f6d639c5f",
+     "db57cdcf412cf998"
+    ],
+    "had_thinking": false,
+    "all_1h": false,
+    "server_tools": true,
+    "cache_key": null,
+    "sent_at": 1765432100.125,
+    "done_at": 1765432103.5,
+    "write_5m": 0,
+    "write_1h": 0,
+    "cache_write": 0,
+    "prompt_tokens": 3000,
+    "completion_tokens": 30,
+    "fanout_age": null,
+    "shared_age": null,
+    "shared_write_pos": null,
+    "volatile_shared_age": null,
+    "volatile_shared_wrote": false,
+    "volatile_shared_kind": null
+   },
+   "fixes_applied": [],
+   "sent_at": 1765432100.125,
+   "engine": null,
+   "engine_caches": 1,
+   "engine_verdict": null,
+   "engine_block": null,
+   "status": 200,
+   "error": null,
+   "usage": {
+    "prompt_tokens": 3000,
+    "completion_tokens": 30,
+    "total_tokens": 3030,
+    "prompt_tokens_details": {
+     "cached_tokens": 2048
+    }
+   },
+   "response_model": "gpt-5.5",
+   "response_id": "chatcmpl-1",
+   "native_reason": null,
+   "latency_ms": 3375.0,
+   "overhead_ms": null,
+   "done_at": 1765432103.5,
+   "version": 1
+  },
+  "wire": "{\"provider\": \"openai\", \"api\": \"chat\", \"model\": \"gpt-5.5\", \"session_id\": \"conformance-session\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000001\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"tools\", \"index\": 0, \"raw\": \"538269ea9b960c19d646bba696d2b458f45393dea242eaeb0d3f20e78d5c8c1e\", \"canonical\": \"a63e1e3b1c3e74d4e266387ab628f4826ee2d2930b8d51f755e5fe690e295450\", \"masked\": \"a63e1e3b1c3e74d4e266387ab628f4826ee2d2930b8d51f755e5fe690e295450\", \"byte_length\": 147, \"hmac\": true, \"volatile\": [\"unspaced:a63e1e3b1c3e74d4e266387ab628f4826ee2d2930b8d51f755e5fe690e295450\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"system\", \"index\": 1, \"raw\": \"a41762a131ae5154ee730896681a25822df1d46d31aa1de59a20c98215109c1e\", \"canonical\": \"930d157d55e4acd536828f58a23f26c4863d7118781d2f07b4469b2bf2bcc038\", \"masked\": \"930d157d55e4acd536828f58a23f26c4863d7118781d2f07b4469b2bf2bcc038\", \"byte_length\": 9, \"hmac\": true, \"volatile\": [\"unspaced:b54cb4453528344ed0dffaf82746e0fcd2f03ace9691c42901a426c48c90f1e4\"], \"token_estimate\": null}, {\"role\": \"system\", \"index\": 2, \"raw\": \"0c9bf13bd821f56b7e841a48ab23f2b607baf2152ca3ee105de311c629e224e2\", \"canonical\": \"006bbac144e80e95474e4e003319c9c33026e62bb062d5a5a0e0a168aaab674a\", \"masked\": \"7d02dc1bef74655c920817e1237a1cb66ef94be8042af0f376e8b1e502c78ba1\", \"byte_length\": 45, \"hmac\": true, \"volatile\": [\"date\", \"unspaced:82e890e1db57842115afe16c2eef326e39d767bb67253df42f4bef2a52da9494\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 3, \"raw\": \"aeccae9cafbfcccc67517b0100b06c0c46b06b86049c9f3399ca0e046fcc3574\", \"canonical\": \"b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4\", \"masked\": \"b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4\", \"byte_length\": 33, \"hmac\": true, \"volatile\": [\"unspaced:b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 4, \"raw\": \"dde20b51b6fbbde0531512fd90f00394165e45940dba2a44df1580f1fe47e100\", \"canonical\": \"f94b50f3995896d781dba4640b0d144e080adf40dd5ba7acbdb3b6dbf16a5d2b\", \"masked\": \"4d2a4fffbd5ea952dd215e9dc6701e733d4bb956c51268afbb814997bfa3ea23\", \"byte_length\": 155, \"hmac\": true, \"volatile\": [\"id\", \"unspaced:bb8348dc2ac67b789bde6c42a65a7a8e404aa91a3ab585cacb022e579e50ba55\"], \"token_estimate\": null}, {\"role\": \"tool_results\", \"index\": 5, \"raw\": \"e1dce9ab167749790b740c1ea273919be6b3222d959c19af250522de90490b3f\", \"canonical\": \"13ce226ab369210b92ddfa19b5cdb7010aa39e628f3d64ef933c723db13316f1\", \"masked\": \"a471b463ddb0552fa94e4d2c85b3c8dc8a330b04cad607dc5a7535adaff5e0f4\", \"byte_length\": 61, \"hmac\": true, \"volatile\": [\"id\", \"unspaced:13ce226ab369210b92ddfa19b5cdb7010aa39e628f3d64ef933c723db13316f1\", \"waited:tool:run\"], \"token_estimate\": null}], \"params\": {\"tool_choice\": \"2473afd3ed826adf4c1678eb7ca09de3\", \"response_format\": \"04176d0ed19e79e022d1a09cf9145d9b\"}, \"has_breakpoint\": false, \"ttl_seconds\": null, \"facts\": {\"provider\": \"openai\", \"model\": \"gpt-5.5\", \"prefix_key\": \"b4c02da85e151574\", \"prefix_key_canonical\": \"d02e363fa85e2d93\", \"prefix_key_masked\": \"d02e363fa85e2d93\", \"prefix_key_masked_time\": \"d02e363fa85e2d93\", \"prefix_key_masked_id\": \"d02e363fa85e2d93\", \"sys_end\": 1, \"breakpoints\": [], \"n_pos\": 5, \"msgs\": [\"6df7341cd827e73c\", \"77f3a3100287d957\", \"aeccae9cafbfcccc\", \"dde20b51b6fbbde0\", \"e1dce9ab16774979\"], \"nothink\": [\"a42ee530f1822625\", \"6af9a2290283b50b\", \"eca6a9eafcc662b8\", \"f297139f6d639c5f\", \"db57cdcf412cf998\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": true, \"cache_key\": null, \"sent_at\": 1765432100.125, \"done_at\": 1765432103.5, \"write_5m\": 0, \"write_1h\": 0, \"cache_write\": 0, \"prompt_tokens\": 3000, \"completion_tokens\": 30, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432100.125, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"prompt_tokens\": 3000, \"completion_tokens\": 30, \"total_tokens\": 3030, \"prompt_tokens_details\": {\"cached_tokens\": 2048}}, \"response_model\": \"gpt-5.5\", \"response_id\": \"chatcmpl-1\", \"native_reason\": null, \"latency_ms\": 3375.0, \"overhead_ms\": null, \"done_at\": 1765432103.5, \"version\": 1}"
+ }
+}

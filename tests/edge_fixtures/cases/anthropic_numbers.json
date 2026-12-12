@@ -1,0 +1,375 @@
+{
+ "name": "anthropic_numbers",
+ "about": "integers, floats and booleans in a tool input and usage",
+ "input": {
+  "provider": "anthropic",
+  "api": "chat",
+  "body": {
+   "model": "claude-sonnet-5-5",
+   "max_tokens": 1024,
+   "messages": [
+    {
+     "role": "user",
+     "content": "x"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "n1",
+       "name": "calc",
+       "input": {
+        "a": 1.5,
+        "b": 1e+21,
+        "c": 1e-07,
+        "d": -0.0,
+        "e": 100.0,
+        "f": true,
+        "g": null,
+        "h": 12345678901234567890,
+        "i": 0.1,
+        "j": 1e+16,
+        "k": 123456789.125
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "n1",
+       "content": [
+        {
+         "type": "text",
+         "text": "2.5"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "temperature": 1.0,
+   "top_p": 0.95
+  },
+  "headers": {
+   "x-api-key": "sk-ant-test-0001",
+   "anthropic-version": "2023-06-01",
+   "x-prefixwise-session-id": "conformance-session"
+  },
+  "status": 200,
+  "payload": {
+   "id": "msg_01",
+   "type": "message",
+   "role": "assistant",
+   "model": "claude-sonnet-5-5",
+   "content": [
+    {
+     "type": "text",
+     "text": "ok"
+    }
+   ],
+   "stop_reason": "end_turn",
+   "usage": {
+    "input_tokens": 12,
+    "cache_creation_input_tokens": 2000,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 40
+   }
+  },
+  "hmac_key": "prefixwise-conformance-key",
+  "segment_salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "segment_salt_id": "c0ffee00c0ffee00",
+  "edge": "prefixwise-conformance/1.0",
+  "request_id": "00000000-0000-4000-8000-000000000001",
+  "sent_at": 1765432100.125,
+  "done_at": 1765432103.5,
+  "latency_ms": 0.1,
+  "stream": null
+ },
+ "expected": {
+  "blocks": [
+   [
+    "messages",
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "x"
+      }
+     ]
+    }
+   ],
+   [
+    "messages",
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "n1",
+       "name": "calc",
+       "input": {
+        "a": 1.5,
+        "b": 1e+21,
+        "c": 1e-07,
+        "d": -0.0,
+        "e": 100.0,
+        "f": true,
+        "g": null,
+        "h": 12345678901234567890,
+        "i": 0.1,
+        "j": 1e+16,
+        "k": 123456789.125
+       }
+      }
+     ]
+    }
+   ],
+   [
+    "tool_results",
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "n1",
+       "content": [
+        {
+         "type": "text",
+         "text": "2.5"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  ],
+  "fingerprints": [
+   {
+    "role": "messages",
+    "index": 0,
+    "raw": "2dd0ba77429e5fffdd72c8187b646cefe16fb7e50979d294e5bf517ac89c2129",
+    "canonical": "ed47160d61de7c15f9a6fd47cd8bf723eae2f7c42796a0c746457d56e35d62db",
+    "masked": "ed47160d61de7c15f9a6fd47cd8bf723eae2f7c42796a0c746457d56e35d62db",
+    "byte_length": 60,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "ed47160d61de7c15f9a6fd47cd8bf723eae2f7c42796a0c746457d56e35d62db",
+    "segments": ""
+   },
+   {
+    "role": "messages",
+    "index": 1,
+    "raw": "af809200897ac58037d8cf24721bcc698212b5d326fb029325cc935cd4c0de22",
+    "canonical": "73dffb2360611c82ec7486982b3d2474100116fb3ca6e0f6432a7b2c8566dea1",
+    "masked": "2e62c7533fb9a5aee8d7f3ff4f5caba2b7a8269aac399f7f468859c9c3e444b1",
+    "byte_length": 243,
+    "hmac": true,
+    "volatile": [
+     "id",
+     "number"
+    ],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "73dffb2360611c82ec7486982b3d2474100116fb3ca6e0f6432a7b2c8566dea1",
+    "segments": ""
+   },
+   {
+    "role": "tool_results",
+    "index": 2,
+    "raw": "2d5bef580daa733cf0daab3f64373217a11cbc276f3f7a9837a8b5657014402f",
+    "canonical": "d5e3d44e3e122a2b8874816ec9a333f5e0e8b217f3a5ad5ded7d4664301614f8",
+    "masked": "dbc864a20ae82c32c723b56b343f255f7d1285cd0e02bbe5e3f72ee02d547c2c",
+    "byte_length": 121,
+    "hmac": true,
+    "volatile": [
+     "number",
+     "id"
+    ],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "d5e3d44e3e122a2b8874816ec9a333f5e0e8b217f3a5ad5ded7d4664301614f8",
+    "segments": ""
+   }
+  ],
+  "facts": {
+   "provider": "anthropic",
+   "model": "claude-sonnet-5-5",
+   "prefix_key": null,
+   "prefix_key_canonical": null,
+   "prefix_key_masked": null,
+   "prefix_key_masked_time": null,
+   "prefix_key_masked_id": null,
+   "sys_end": 0,
+   "breakpoints": [],
+   "n_pos": 3,
+   "msgs": [
+    "fe7894fb26be211e",
+    "af809200897ac580",
+    "2d5bef580daa733c"
+   ],
+   "nothink": [
+    "0ea2e4a4c0b11a04",
+    "73ac976b692cacfd",
+    "f2c449f497d8e2fc"
+   ],
+   "had_thinking": false,
+   "all_1h": false,
+   "server_tools": false,
+   "cache_key": null,
+   "sent_at": 1765432100.125,
+   "done_at": 1765432103.5,
+   "write_5m": 2000,
+   "write_1h": 0,
+   "cache_write": 2000,
+   "prompt_tokens": 2012,
+   "completion_tokens": 40,
+   "fanout_age": null,
+   "shared_age": null,
+   "shared_write_pos": null,
+   "volatile_shared_age": null,
+   "volatile_shared_wrote": false,
+   "volatile_shared_kind": null,
+   "session_unprotected": false,
+   "no_prefix_cache": false,
+   "continuation": false,
+   "instructions": false,
+   "waited_on": "tool:calc",
+   "wait_tool": null
+  },
+  "record": {
+   "provider": "anthropic",
+   "api": "chat",
+   "model": "claude-sonnet-5-5",
+   "session_id": "conformance-session",
+   "agent_id": "proxy",
+   "request_id": "00000000-0000-4000-8000-000000000001",
+   "task_id": null,
+   "session_is_user": false,
+   "fork_of": null,
+   "compaction_event": false,
+   "stream": false,
+   "previous_response_id": null,
+   "blocks": [
+    {
+     "role": "messages",
+     "index": 0,
+     "raw": "2dd0ba77429e5fffdd72c8187b646cefe16fb7e50979d294e5bf517ac89c2129",
+     "canonical": "ed47160d61de7c15f9a6fd47cd8bf723eae2f7c42796a0c746457d56e35d62db",
+     "masked": "ed47160d61de7c15f9a6fd47cd8bf723eae2f7c42796a0c746457d56e35d62db",
+     "byte_length": 60,
+     "hmac": true,
+     "volatile": [
+      "unspaced:ed47160d61de7c15f9a6fd47cd8bf723eae2f7c42796a0c746457d56e35d62db",
+      "edge:prefixwise-conformance/1.0"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "messages",
+     "index": 1,
+     "raw": "af809200897ac58037d8cf24721bcc698212b5d326fb029325cc935cd4c0de22",
+     "canonical": "73dffb2360611c82ec7486982b3d2474100116fb3ca6e0f6432a7b2c8566dea1",
+     "masked": "2e62c7533fb9a5aee8d7f3ff4f5caba2b7a8269aac399f7f468859c9c3e444b1",
+     "byte_length": 243,
+     "hmac": true,
+     "volatile": [
+      "id",
+      "number",
+      "unspaced:73dffb2360611c82ec7486982b3d2474100116fb3ca6e0f6432a7b2c8566dea1"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "tool_results",
+     "index": 2,
+     "raw": "2d5bef580daa733cf0daab3f64373217a11cbc276f3f7a9837a8b5657014402f",
+     "canonical": "d5e3d44e3e122a2b8874816ec9a333f5e0e8b217f3a5ad5ded7d4664301614f8",
+     "masked": "dbc864a20ae82c32c723b56b343f255f7d1285cd0e02bbe5e3f72ee02d547c2c",
+     "byte_length": 121,
+     "hmac": true,
+     "volatile": [
+      "number",
+      "id",
+      "unspaced:d5e3d44e3e122a2b8874816ec9a333f5e0e8b217f3a5ad5ded7d4664301614f8",
+      "waited:tool:calc"
+     ],
+     "token_estimate": null
+    }
+   ],
+   "params": {},
+   "has_breakpoint": false,
+   "ttl_seconds": 300.0,
+   "facts": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "prefix_key": null,
+    "prefix_key_canonical": null,
+    "prefix_key_masked": null,
+    "prefix_key_masked_time": null,
+    "prefix_key_masked_id": null,
+    "sys_end": 0,
+    "breakpoints": [],
+    "n_pos": 3,
+    "msgs": [
+     "fe7894fb26be211e",
+     "af809200897ac580",
+     "2d5bef580daa733c"
+    ],
+    "nothink": [
+     "0ea2e4a4c0b11a04",
+     "73ac976b692cacfd",
+     "f2c449f497d8e2fc"
+    ],
+    "had_thinking": false,
+    "all_1h": false,
+    "server_tools": false,
+    "cache_key": null,
+    "sent_at": 1765432100.125,
+    "done_at": 1765432103.5,
+    "write_5m": 2000,
+    "write_1h": 0,
+    "cache_write": 2000,
+    "prompt_tokens": 2012,
+    "completion_tokens": 40,
+    "fanout_age": null,
+    "shared_age": null,
+    "shared_write_pos": null,
+    "volatile_shared_age": null,
+    "volatile_shared_wrote": false,
+    "volatile_shared_kind": null
+   },
+   "fixes_applied": [],
+   "sent_at": 1765432100.125,
+   "engine": null,
+   "engine_caches": 1,
+   "engine_verdict": null,
+   "engine_block": null,
+   "status": 200,
+   "error": null,
+   "usage": {
+    "input_tokens": 12,
+    "cache_creation_input_tokens": 2000,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 40
+   },
+   "response_model": "claude-sonnet-5-5",
+   "response_id": "msg_01",
+   "native_reason": null,
+   "latency_ms": 0.1,
+   "overhead_ms": null,
+   "done_at": 1765432103.5,
+   "version": 1
+  },
+  "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"conformance-session\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000001\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"messages\", \"index\": 0, \"raw\": \"2dd0ba77429e5fffdd72c8187b646cefe16fb7e50979d294e5bf517ac89c2129\", \"canonical\": \"ed47160d61de7c15f9a6fd47cd8bf723eae2f7c42796a0c746457d56e35d62db\", \"masked\": \"ed47160d61de7c15f9a6fd47cd8bf723eae2f7c42796a0c746457d56e35d62db\", \"byte_length\": 60, \"hmac\": true, \"volatile\": [\"unspaced:ed47160d61de7c15f9a6fd47cd8bf723eae2f7c42796a0c746457d56e35d62db\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 1, \"raw\": \"af809200897ac58037d8cf24721bcc698212b5d326fb029325cc935cd4c0de22\", \"canonical\": \"73dffb2360611c82ec7486982b3d2474100116fb3ca6e0f6432a7b2c8566dea1\", \"masked\": \"2e62c7533fb9a5aee8d7f3ff4f5caba2b7a8269aac399f7f468859c9c3e444b1\", \"byte_length\": 243, \"hmac\": true, \"volatile\": [\"id\", \"number\", \"unspaced:73dffb2360611c82ec7486982b3d2474100116fb3ca6e0f6432a7b2c8566dea1\"], \"token_estimate\": null}, {\"role\": \"tool_results\", \"index\": 2, \"raw\": \"2d5bef580daa733cf0daab3f64373217a11cbc276f3f7a9837a8b5657014402f\", \"canonical\": \"d5e3d44e3e122a2b8874816ec9a333f5e0e8b217f3a5ad5ded7d4664301614f8\", \"masked\": \"dbc864a20ae82c32c723b56b343f255f7d1285cd0e02bbe5e3f72ee02d547c2c\", \"byte_length\": 121, \"hmac\": true, \"volatile\": [\"number\", \"id\", \"unspaced:d5e3d44e3e122a2b8874816ec9a333f5e0e8b217f3a5ad5ded7d4664301614f8\", \"waited:tool:calc\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": false, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": null, \"prefix_key_canonical\": null, \"prefix_key_masked\": null, \"prefix_key_masked_time\": null, \"prefix_key_masked_id\": null, \"sys_end\": 0, \"breakpoints\": [], \"n_pos\": 3, \"msgs\": [\"fe7894fb26be211e\", \"af809200897ac580\", \"2d5bef580daa733c\"], \"nothink\": [\"0ea2e4a4c0b11a04\", \"73ac976b692cacfd\", \"f2c449f497d8e2fc\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432100.125, \"done_at\": 1765432103.5, \"write_5m\": 2000, \"write_1h\": 0, \"cache_write\": 2000, \"prompt_tokens\": 2012, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432100.125, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 12, \"cache_creation_input_tokens\": 2000, \"cache_read_input_tokens\": 0, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_01\", \"native_reason\": null, \"latency_ms\": 0.1, \"overhead_ms\": null, \"done_at\": 1765432103.5, \"version\": 1}"
+ }
+}
