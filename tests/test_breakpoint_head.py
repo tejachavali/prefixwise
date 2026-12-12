@@ -222,3 +222,60 @@ def test_a_malformed_or_misplaced_head_is_refused():
     keyed["blocks"][at]["head"] = "a" * 64  # (a key of its own: only ever in `volatile`)
     with pytest.raises(RecordError):
         TurnRecord.from_dict(keyed)
+
+
+# -- the conversation, when its opening was cut on one turn only (independent review of #327) ----------------------
+
+DOC = {"source": {"data": "Order NW-482913: tent, two-person; shipped 2026-12-09. " * 40, "media_type": "text/plain",
+                  "type": "text"}, "type": "document"}
+
+
+def _doc_turns():
+    """A conversation whose first turn is one message, a marked document then a question; on its second turn the
+    message is sent whole (the client keeps what it sent), the marker on a newer message. Another conversation
+    of the session, on the same system prompt, comes in between."""
+    first = _sorted({"model": MODEL, "max_tokens": 512, "system": SYSTEM, "messages": [
+        {"role": "user", "content": [{**DOC, "cache_control": CC}, {"text": QUESTIONS[0], "type": "text"}]}]})
+    other = _sorted({"model": MODEL, "max_tokens": 512, "system": SYSTEM, "messages": [
+        {"role": "user", "content": [{"cache_control": CC, "text": "Summarise the returns policy.", "type": "text"}]}]})
+    second = _sorted({"model": MODEL, "max_tokens": 512, "system": SYSTEM, "messages": [
+        {"role": "user", "content": [DOC, {"text": QUESTIONS[0], "type": "text"}]},
+        {"role": "assistant", "content": [{"text": "It shipped.", "type": "text"}]},
+        {"role": "user", "content": [{"cache_control": CC, "text": QUESTIONS[1], "type": "text"}]}]})
+    return first, other, second
+
+
+def _doc_verdict(third_usage):
+    first, other, second = _doc_turns()
+    p = scripted([claude(write=3000, fresh=60), claude(write=2600, fresh=40), third_usage])
+    p.handle("anthropic", first, S)
+    p.handle("anthropic", other, S)
+    return p.handle("anthropic", second, S)[1]
+
+
+def test_the_opening_sent_whole_after_being_cut_is_still_its_own_conversation_when_it_misses():
+    """Turn 2 really missed the document: compared with its own first turn, never taken for a new conversation
+    whose shared prefix was served."""
+    entry = _doc_verdict(claude(read=600, write=3000, fresh=60))
+    assert entry.cause != "none"
+    assert "new conversation" not in (entry.evidence or "")
+
+
+def test_the_opening_sent_whole_after_being_cut_reads_as_a_hit_with_consistent_numbers():
+    entry = _doc_verdict(claude(read=3000, write=500, fresh=60))
+    assert entry.cause == "none"
+    assert "new conversation" not in (entry.evidence or "")
+    assert entry.cached_tokens <= entry.prompt_tokens
+
+
+def test_a_rewind_to_a_turn_whose_newest_message_carried_the_extra_block_is_an_earlier_point():
+    """Turns 2 and 3, then turn 2 sent again (a rewind, or turn 2's record delivered late): its newest message,
+    with the router's block after the marker, is turn 3's second question cut where turn 2's cache entry ended.
+    It is an earlier point of the same conversation, as it is without the router."""
+    for extra in (EXTRA, None):
+        p = scripted([claude(write=4300, fresh=100), claude(read=4300, write=150, fresh=35),
+                      claude(read=4450, write=150, fresh=35)])
+        p.handle("anthropic", turn(2, extra=extra), S)
+        p.handle("anthropic", turn(3, extra=extra), S)
+        entry = p.handle("anthropic", turn(2, extra=extra), S)[1]
+        assert "an earlier point of this conversation" in entry.evidence, (extra, entry.cause, entry.evidence)

@@ -23,6 +23,7 @@ import time
 from collections import OrderedDict
 
 from .fingerprint import block_identity
+from .classifier import _kept
 from .classifier import (FORGOTTEN_PARENT, PROVIDER_SWITCHED, UNSEEN_PARENT, UNSEEN_THREAD, same_block, Classification, MissCause, RequestSnapshot, classify, first_divergence,
                          instructions_after_input, openai_model, served_all, unknown_minimum)
 from .details import (Facts, detail_for, instructions_tokens, last_block_marked, last_marker_shared, marked_tokens,
@@ -173,31 +174,52 @@ class _Lane:
 
 
 def _identity(blocks) -> tuple:
-    """(opening message hash or None, masked system hashes): what names a conversation, and
-    what tells a subagent of another type (its system prompt beyond dates and ids). The opening is named by
-    its identity (fingerprint.block_identity), or, when the request's cache entry ends inside it, by the
-    identity of what was cached of it (its `head`): a router that adds a block after the marker of the first
-    message, then drops it, keeps the conversation (Nasiko's LLM Router, 2026-12-11)."""
+    """(opening message hash or None, masked system hashes, the opening's identity or None): what names a
+    conversation, what tells a subagent of another type (its system prompt beyond dates and ids), and what
+    finds a conversation whose opening was cut where a cache entry ended (`_cut_of`)."""
     first = next((b for b in blocks if b.role in _CONVERSATION), None)
-    opening = None if first is None else (getattr(first, "head", "") or block_identity(first))
-    return opening, tuple(b.masked for b in blocks if b.role in ("system", "system_dynamic"))
+    return (None if first is None else first.raw, tuple(b.masked for b in blocks if b.role in ("system", "system_dynamic")),
+            None if first is None else block_identity(first))
+
+
+def _cut_of(lane: _Lane, identity: tuple):
+    """The key of the lane's conversation whose opening message, on its latest turn, carried the request's
+    last cache marker on a block before its last (its `head`), when this request opens with that message cut
+    there: a router that adds a block after the marker of the first message drops it on the next turn
+    (Nasiko's LLM Router, 2026-12-11), and the conversation is the same. The latest turn's first. None when
+    there is none: a conversation is otherwise named by its opening as sent, whether or not it was cut."""
+    ident = identity[2] if len(identity) > 2 else None
+    if not ident:
+        return None
+    for key in [lane.latest, *reversed(lane.threads)]:
+        entry = lane.threads.get(key)
+        first = None if entry is None else next((b for b in entry[0].blocks if b.role in _CONVERSATION), None)
+        if first is not None and first.head == ident:
+            return key
+    return None
 
 
 def _best_parent(lane: _Lane, identity: tuple, compaction: bool = False) -> tuple[tuple, bool, bool]:
     """(the turn to compare with, whether another conversation came between, whether this
     request starts a new one).
 
-    A conversation is known by its opening message. Its previous turn is the lane's latest turn
+    A conversation is known by its opening message (or, failing that, by its opening as cut where a
+    cache entry ended: `_cut_of`). Its previous turn is the lane's latest turn
     when that is the same conversation (the usual case), else this conversation's own latest turn
     if remembered (interleaved subagents). If neither, it is a new conversation only when its
     system prompt differs beyond dates and ids from the latest turn's (a subagent of another
     type); otherwise it is compared with the latest turn as before, so a rewritten first message
     (an edit, a compaction) never passes for a new conversation."""
-    opening, system = identity
+    opening, system = identity[:2]
     latest = lane.threads[lane.latest]
     if opening is None or lane.latest is None or opening == lane.latest:
         return latest, False, False
     mine = lane.threads.get(opening)
+    if mine is None:
+        cut = _cut_of(lane, identity)
+        if cut == lane.latest:
+            return latest, False, False
+        mine = lane.threads.get(cut) if cut is not None else None
     if mine is not None:
         return mine, True, False
     theirs = _identity(latest[0].blocks)[1]
@@ -238,8 +260,9 @@ def _earlier_point(parent_blocks, blocks) -> tuple[int, int] | None:
     theirs = [b for b in parent_blocks if b.role in _WALKED]
     if not mine or len(mine) >= len(theirs):
         return None
-    if any(a.role != b.role or not (a.raw == b.raw or ((a.rebuilt or b.rebuilt) and same_block(a, b)))
-           for a, b in zip(mine, theirs)):
+    # (Each of its blocks kept by the compared turn: `_kept`, the earlier turn's block first, so a message whose
+    # blocks after its marker the compared turn dropped is still the same message.)
+    if any(not _kept(a, b) for a, b in zip(mine, theirs)):
         return None
     return len(mine), len(theirs)
 
@@ -599,6 +622,8 @@ class Collector:
         identity = _identity(fps)
         new_thread, interleaved, parent_facts, forgotten = False, False, None, False
         prior_latest = state.latest if state is not None else None
+        # (this turn opens with the latest turn's opening cut where its cache entry ended: the same conversation)
+        own_cut = state is not None and identity[0] != prior_latest and _cut_of(state, identity) == prior_latest
         prior_threads = len(state.threads) if state is not None else 0  # before this turn is added
         if state is not None:
             # Compare with the previous turn of this request's own conversation: the lane's latest
@@ -938,7 +963,7 @@ class Collector:
         # request fell back to (a same-model side call), nor an edited opening message, which
         # identity alone cannot tell from one.
         own = state is not None and not new_thread and (
-            interleaved or identity[0] == prior_latest
+            interleaved or identity[0] == prior_latest or own_cut
             or (rec.compaction_event and prior_threads <= 1))
         if own and prev_facts is not None and prev is not None and prompt_tokens > 0:
             w5, w1, cw, w12 = unread_write(result.cause.value, cached, prev_facts.write_5m, prev_facts.write_1h,

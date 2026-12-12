@@ -1429,14 +1429,9 @@ class PrefixwiseProxy:
         raw_blocks = extract_blocks(judged, provider)
         if self.request_observer is not None:
             self.request_observer(provider, session_id, raw_blocks)
-        opening = next((i for i, blk in enumerate(raw_blocks) if blk[0] in _CONVERSATION), None)
-        named = self.fingerprinter.fingerprint_blocks(
+        identity = _identity(self.fingerprinter.fingerprint_blocks(
             [blk for blk in raw_blocks if blk[0] in ("system", "system_dynamic")]
-            + ([raw_blocks[opening]] if opening is not None else []))
-        cut = breakpoint_head(judged, provider) if opening is not None else None
-        if cut is not None and cut[0] == opening:  # (the opening is named as the record will name it: its head)
-            named[-1].head = block_identity(self.fingerprinter.fingerprint_block(cut[1], opening, cut[2]))
-        identity = _identity(named)
+            + [blk for blk in raw_blocks if blk[0] in _CONVERSATION][:1]))
         thread_lane = provider == "anthropic" and self._thread_conversation((lane, identity[0]), thread is not None)
         stitched = api == "responses" and bool(body.get("previous_response_id"))
         # The conversation this request continues (a stitched Responses turn sends only its new
