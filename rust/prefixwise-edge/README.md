@@ -7,6 +7,26 @@ It builds the **turn record** the Python edge builds for the same request, respo
 sends it to a `prefixwise collect` server in the background. Prompt text never leaves the gateway's process, and
 nothing in the request path waits. Not published to crates.io (see [Publishing](#publishing)).
 
+## This crate or the copy intake
+
+Two ways for a Rust gateway to use Prefixwise give the same verdicts:
+
+| | This crate | The copy intake (`POST /api/v1/copies` on `prefixwise collect`) |
+|---|---|---|
+| Prompt and response text | Never leaves the gateway's process: hashes, counts and usage are sent | Sent to the collector with each copy, held in its memory until judged |
+| In the gateway | This crate around the provider call (CPU for hashing, off the async runtime) | One background POST per call |
+| What is judged | What this README lists as ported | Everything the proxy judges (message threads, the sub-reasons that compare other sessions' requests, Gemini) |
+| At volume | A few kB per turn, fingerprinted across the gateways | Every prompt and response to one collector (one judging thread; at most 1,000 copies and 256 MB held) |
+
+Use this crate when prompts must not leave the gateway, or at a volume where sending them all would cost too much;
+otherwise the intake is simpler ([GUIDE](https://github.com/tejachavali/prefixwise/blob/main/docs/GUIDE.md)).
+
+Not on crates.io yet; from this repository:
+
+```toml
+prefixwise-edge = { git = "https://github.com/tejachavali/prefixwise", features = ["tower"] }
+```
+
 ## Where it goes: around the provider call
 
 A router translates bodies (an OpenAI request in, an Anthropic request out), places or moves cache markers and picks
