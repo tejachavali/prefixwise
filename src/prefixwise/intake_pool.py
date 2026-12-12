@@ -37,6 +37,9 @@ from .intake import Intake
 
 SESSION_HEADERS = ("x-prefixwise-session-id", "x-session-id", "session-id", "thread-id", "x-claude-code-session-id")
 WATCH_SECONDS = 0.25  # how often the workers are checked for life
+BACKOFF_SECONDS = 0.25  # the first wait before a dead worker is started again; doubled after each failure in a row
+BACKOFF_MAX = 30.0
+DEGRADED_AFTER = 3  # failures in a row of one worker that mark the intake degraded in /health
 STATS_SECONDS = 0.2
 INBOX = 256  # offers waiting for a worker (each a list of copies; the copies are bounded per worker below)
 OUTBOX = 256  # record batches waiting for the collector's process
@@ -148,7 +151,21 @@ def _pool_collector(sender, prices):
 
 
 def _work(index: int, inbox, outbox, options: dict) -> None:
-    """A worker process: the one-process intake, its records sent back to the collector's process."""
+    """A worker process: the one-process intake, its records sent back to the collector's process. An error that
+    ends it is reported first (the collector's process shows it in /health)."""
+    try:
+        _serve(index, inbox, outbox, options)
+    except Exception as exc:  # reported to the collector's process, which prints it once: no traceback per retry
+        try:
+            outbox.put(("error", index, f"{type(exc).__name__}: {exc}"[:300]), timeout=1.0)
+        except Exception:  # noqa: BLE001 - nothing more to say
+            pass
+        raise SystemExit(1) from None
+
+
+def _serve(index: int, inbox, outbox, options: dict) -> None:
+    if index in options.get("fail_at_start", ()):  # (tests: a worker that cannot start)
+        raise RuntimeError("fails at start (a test)")
     from .pricing import PriceTable
     from .transport import Sender
     sender = Sender(_QueueBackend(outbox), batch_size=200, flush_seconds=0.05, max_attempts=3)
@@ -189,7 +206,7 @@ class IntakePool:
 
     def __init__(self, collector, *, workers: int, window: float | None = None, queue_size: int | None = None,
                  max_bytes: int | None = None, hmac_key: bytes | None = None, prices: str | None = None,
-                 otel: str | None = None, close_timeout: float = 5.0):
+                 otel: str | None = None, close_timeout: float = 5.0, _fail_at_start: set | None = None):
         from . import intake as one
         if otel:
             raise ValueError("a span per copy (--otel) needs one intake process: leave out --intake-workers")
@@ -202,12 +219,18 @@ class IntakePool:
             hmac_key = key.encode() if key else None
         options = {"window": self.window, "queue_size": self.per_worker,
                    "max_bytes": max(1, (one.MAX_BYTES if max_bytes is None else max_bytes) // self.workers),
-                   "hmac_key": hmac_key, "prices": prices, "close_timeout": close_timeout}
+                   "hmac_key": hmac_key, "prices": prices, "close_timeout": close_timeout,
+                   "fail_at_start": set(_fail_at_start or ())}
         self._ctx = multiprocessing.get_context("spawn")  # (no fork of a process with threads)
         self._options = options
         self._outbox = self._ctx.Queue(OUTBOX)
         self._inboxes: list = [None] * self.workers
         self._procs: list = [None] * self.workers
+        # Each worker's life, for /health and for its restarts: state (starting, running, restarting), how often it
+        # was started again, failures in a row (a worker that died before it reported counts), its last error, and
+        # when it may be started again.
+        self._life = [{"state": "starting", "restarts": 0, "failures": 0, "last_error": None, "retry_at": 0.0}
+                      for _ in range(self.workers)]
         for i in range(self.workers):
             self._start(i)
         self._partitioner = Partitioner(self.workers)
@@ -236,10 +259,30 @@ class IntakePool:
         self._inboxes[i], self._procs[i] = inbox, proc
 
     def _replace_dead(self) -> None:
-        """A worker that died (killed, out of memory) is replaced; the copies it held are counted lost."""
+        """A worker that died (killed, out of memory, an error as it started) is started again, after a wait that
+        doubles with each failure in a row (BACKOFF_SECONDS up to BACKOFF_MAX); the copies it held are counted lost.
+        Meanwhile its copies are dropped and counted. Each new error is printed once."""
         if self._closed:
             return
+        now = time.monotonic()
         for i, proc in enumerate(self._procs):
+            life = self._life[i]
+            if life["state"] == "restarting":
+                if now < life["retry_at"]:
+                    continue
+                with self._lock:
+                    if self._closed:
+                        return
+                    old = self._inboxes[i]
+                    self._start(i)
+                    life["state"] = "starting"
+                    life["restarts"] += 1
+                    self._counts["restarts"] += 1
+                try:
+                    old.close()
+                except (OSError, ValueError):
+                    pass
+                continue
             if proc.is_alive():
                 continue
             with self._lock:
@@ -247,18 +290,17 @@ class IntakePool:
                     return
                 lost = max(0, self._outstanding(i))
                 self._counts["lost"] += lost
-                self._counts["restarts"] += 1
                 self._sent_base += self._worker[i][1].get("sent", 0)  # (its records already written here)
                 self._handed[i] = 0
                 self._worker[i] = ({}, {})
-                old = self._inboxes[i]
-                self._start(i)
-            try:
-                old.close()
-            except (OSError, ValueError):
-                pass
-            self._warn(f"died-{i}", f"intake worker {i} ended (exit code {proc.exitcode}); started again, and the "
-                                    f"{lost} copies it held are lost (counted in /health: intake.lost)")
+                life["failures"] = life["failures"] + 1 if life["state"] == "starting" else 1
+                life["last_error"] = life["last_error"] or f"exit code {proc.exitcode}"
+                wait = min(BACKOFF_MAX, BACKOFF_SECONDS * 2 ** (life["failures"] - 1))
+                life["state"], life["retry_at"] = "restarting", now + wait
+                error = life["last_error"]
+            self._warn(f"died-{i}-{error}", f"intake worker {i} ended ({error}); starting it again in {wait:g} s "
+                                            f"(and after each failure in a row, twice as long, up to {BACKOFF_MAX:g} "
+                                            f"s); {lost} copies it held are lost (/health: intake.workers, intake.lost)")
 
     # -- the sender's side --------------------------------------------------------------------------------
 
@@ -279,7 +321,12 @@ class IntakePool:
                     out["rejected"] += 1
                     continue
                 i = self._partitioner.worker(raw)
-                if self._closed or self._outstanding(i) + len(batches[i]) >= self.per_worker:
+                life = self._life[i]
+                # A worker that is down takes no copies; nor one started again after failing twice in a row and not
+                # yet working (a crash loop: its copies would only be lost). One started after a single failure (a
+                # kill, out of memory) takes them while it starts.
+                down = life["state"] == "restarting" or (life["state"] == "starting" and life["failures"] >= 2)
+                if self._closed or down or self._outstanding(i) + len(batches[i]) >= self.per_worker:
                     out["dropped"] += 1
                     continue
                 batches[i].append(raw)
@@ -319,7 +366,11 @@ class IntakePool:
                     "held_bytes": sum(s.get("held_bytes", 0) for s in w),
                     "judged": sum(s.get("judged", 0) for s in w), "failed": sum(s.get("failed", 0) for s in w),
                     "late": sum(s.get("late", 0) for s in w), "window_seconds": self.window,
-                    "workers": self.workers, "errors": self._errors}
+                    "errors": self._errors,
+                    "workers": [{"id": i, "state": life["state"], "restarts": life["restarts"],
+                                 "failures_in_a_row": life["failures"], "last_error": life["last_error"]}
+                                for i, life in enumerate(self._life)],
+                    "degraded": any(life["failures"] >= DEGRADED_AFTER for life in self._life)}
 
     def close(self, timeout: float = 5.0) -> None:
         """Stop taking copies; each worker judges what it holds (for at most `timeout`) and sends it back; then
@@ -375,10 +426,17 @@ class IntakePool:
                     self._warn("ingest", f"copies' records not written ({type(exc).__name__}: {exc})")
                 with self._lock:
                     self._ingested += len(batch)
+            elif kind == "error":
+                index, text = rest
+                with self._lock:
+                    self._life[index]["last_error"] = text
             else:
                 index, istats, sstats = rest
                 with self._lock:
                     self._worker[index] = (istats, sstats)
+                    life = self._life[index]
+                    if life["state"] == "starting" and self._procs[index].is_alive():
+                        life["state"], life["failures"] = "running", 0  # (it works: its failures in a row end)
                     if kind == "bye":
                         self._bye.add(index)
 

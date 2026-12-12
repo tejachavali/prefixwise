@@ -283,3 +283,39 @@ def test_the_default_bound_lets_the_intake_judge_more_than_500_a_second():
 def test_otel_needs_one_process(tmp_path):
     with pytest.raises(ValueError):
         IntakePool(Collector(Ledger(str(tmp_path / "l.db")), PriceTable.load()), workers=2, otel="genai")
+
+
+def test_a_worker_that_fails_as_it_starts_is_retried_with_backoff_and_reported(tmp_path):
+    """A worker that cannot start (here, made to fail at once) is not restarted every quarter of a second: the
+    waits double, up to 30 s. /health shows it, with its last error; after 3 failures in a row the intake is
+    degraded. Its copies are dropped and counted, never handed to a worker that is down; the others go on."""
+    led = Ledger(str(tmp_path / "l.db"))
+    pool = IntakePool(Collector(led, PriceTable.load()), workers=2, window=0.2, hmac_key=b"k",
+                      _fail_at_start={0})
+    try:
+        time.sleep(4.0)
+        s = pool.stats()
+        w0, w1 = s["workers"]
+        assert 2 <= w0["restarts"] <= 5, w0  # 0.25, 0.5, 1, 2 s apart: not 16 times in 4 s
+        assert w0["state"] in ("restarting", "starting") and "fails at start" in (w0["last_error"] or "")
+        assert w1["state"] == "running" and w1["restarts"] == 0
+        assert s["degraded"] is True
+        copies = _copies(8)
+        out = pool.offer(copies)
+        mine = [c for c in copies if Partitioner(2).worker(c) == 1]
+        assert out["queued"] == len(mine) and out["dropped"] == len(copies) - len(mine)
+        _settle(pool, len(copies))
+        assert pool.stats()["lost"] == 0
+    finally:
+        pool.close()
+    assert len(_rows(led)) == len(mine)
+
+
+def test_a_healthy_pool_is_not_degraded(tmp_path):
+    pool = IntakePool(Collector(Ledger(str(tmp_path / "l.db")), PriceTable.load()), workers=2, hmac_key=b"k")
+    try:
+        time.sleep(1.0)
+        s = pool.stats()
+        assert s["degraded"] is False and [w["state"] for w in s["workers"]] == ["running", "running"]
+    finally:
+        pool.close()
