@@ -73,7 +73,7 @@ def mode_from(value) -> str | None:
 
 
 def install_provider() -> str:
-    """For Prefixwise's own processes only (serve, run): export over OTLP, configured by the
+    """For Prefixwise's own processes only (serve, run, and collect for its copy intake): export over OTLP, configured by the
     standard variables. Returns where spans go, for the startup banner."""
     from opentelemetry import trace
 
@@ -147,6 +147,8 @@ class Spans:
         headers = ctx.get("headers") or {}
         parent = propagate.extract(headers) if "traceparent" in headers else None  # else: current context
         end = time.time_ns()
+        if ctx.get("span_end"):  # recorded after the fact (wrap, a replay, a copy): when the call itself ended
+            end = min(int(ctx["span_end"] * 1e9), end)
         start = ctx.get("span_start", ctx.get("sent_at"))
         start = min(int(start * 1e9), end) if start else end
         body = ctx.get("body") if isinstance(ctx.get("body"), dict) else {}

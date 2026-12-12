@@ -16,6 +16,17 @@ The program that compares each request an **Edge** recorded with its conversatio
 prices it and keeps the result. One process can be both.
 _Avoid_: server, backend
 
+**Copy**:
+What a gateway sends Prefixwise after one of its calls has finished: the request as it was sent, the response as
+it came back (with usage), when the call started and ended, its headers and its status. A copy is sent in the
+background; the call never waits for it.
+_Avoid_: mirror, shadow request, tap, event
+
+**Intake**:
+Where a **Collector** takes **Copies** in and judges each like the proxy would have judged the call. A copy's
+call is recorded as seen by the gateway that sent it, when the copy names that gateway, else by the **Intake**:
+either is the **Edge** for that call.
+_Avoid_: webhook, receiver, ingest (records come in at ingest, already fingerprinted)
 **Turn record**:
 What an **Edge** hands a **Collector** for one request: hashes of the prompt's blocks, positions and counts, the
 provider's usage, who the request belongs to and which edge saw it. Never prompt text.

@@ -653,21 +653,21 @@ def detail_for(cause: str, prev: Facts | None, curr: Facts, *, prompt_tokens: in
             f"sent; this request {read}")
 
     if cold and cause in ("first_write", "fork_boundary") and curr.fanout_age is not None \
-            and curr.fanout_age <= FANOUT_SECONDS:
+            and 0 <= curr.fanout_age <= FANOUT_SECONDS:
         return None, "sent_before_cache_written", (
             f"sent {curr.fanout_age:.2f} s after another request with the same model, tools and system prompt "
             f"that was still waiting for its response, so its cache entry did not exist yet; this request {read}. "
             "Stagger parallel requests, or warm the prefix first")
 
     if anthropic and cold and cause == "first_write" and curr.shared_age is not None \
-            and curr.shared_age <= SHARED_WINDOW and curr.shared_write_pos is not None \
+            and 0 <= curr.shared_age <= SHARED_WINDOW and curr.shared_write_pos is not None \
             and any(0 <= b - curr.shared_write_pos < LOOKBACK_POSITIONS for b in curr.breakpoints):
         return None, "shared_prefix_not_reused", (
             f"another session's request, sent {curr.shared_age:.0f} s earlier, wrote a cache entry for the same "
             f"model, tools and system prompt, within reach of a breakpoint here, yet this request {read}")
 
     if cold and cause == "first_write" and curr.volatile_shared_age is not None \
-            and curr.volatile_shared_age <= SHARED_WINDOW and (curr.volatile_shared_wrote or not anthropic):
+            and 0 <= curr.volatile_shared_age <= SHARED_WINDOW and (curr.volatile_shared_wrote or not anthropic):
         what, fix = VOLATILE_START_WORDING.get(curr.volatile_shared_kind or "mixed", VOLATILE_START_WORDING["mixed"])
         return None, "volatile_prefix_at_start", (
             f"the first request of this session: {curr.volatile_shared_age:.0f} s earlier another session (a restart "
