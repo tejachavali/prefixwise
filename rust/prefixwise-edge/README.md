@@ -94,6 +94,20 @@ cargo run --example router --features tower -- <provider base URL> <collector UR
 `examples/router.rs` is a provider call through reqwest under `EdgeLayer`, driving a scripted conversation, and
 closing the edge on every exit so what was recorded is sent.
 
+## End to end
+
+```bash
+python rust/prefixwise-edge/e2e.py      # from the repository root, with `pip install -e .` and cargo
+```
+
+It starts a scripted Anthropic provider, a collector (`prefixwise collect`) and a Python edge in front of the
+provider (`prefixwise serve --collector`), then sends one conversation through the Python edge and through the
+example router (this crate's layer around reqwest), each under its own session, both recording to the one
+collector. It passes when every turn's ledger row is the same for both: cause, detail, legitimacy, token counts,
+avoidable tokens and cost, error, status. The conversation makes the collector name a first write, a hit across a
+tool call with a moved marker, a volatile timestamp, a tool added, an edited earlier message, a miss with nothing
+changed, a streamed hit and an upstream error.
+
 ## Byte for byte with the Python edge
 
 The Python edge is the reference. `tools/edge_fixtures.py` (repository root) runs request shapes through it with a
