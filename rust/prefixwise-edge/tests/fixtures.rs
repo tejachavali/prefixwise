@@ -136,3 +136,76 @@ fn every_fixture_fingerprints_the_same() {
         all.len()
     );
 }
+
+fn turn(input: &Value) -> Option<prefixwise_edge::Turn> {
+    let api = match input["api"].as_str() {
+        Some("responses") => prefixwise_edge::Api::Responses,
+        _ => prefixwise_edge::Api::Chat,
+    };
+    let status = input["status"].as_u64().unwrap() as u16;
+    // (A streamed answer is read by the stream reader, which comes with the integration surfaces.)
+    if input["stream"].is_array() {
+        return None;
+    }
+    let response = prefixwise_edge::Response::new(status, input["payload"].clone());
+    let mut t = prefixwise_edge::Turn::new(
+        provider(input),
+        api,
+        input["body"].clone(),
+        response,
+        input["sent_at"].as_f64().unwrap(),
+        input["done_at"].as_f64().unwrap(),
+    );
+    for (k, v) in input["headers"].as_object().unwrap() {
+        t = t.header(k, v.as_str().unwrap());
+    }
+    t.latency_ms = input["latency_ms"].as_f64();
+    t.request_id = input["request_id"].as_str().map(String::from);
+    Some(t)
+}
+
+#[test]
+fn every_fixture_records_the_same_wire_bytes() {
+    let mut failed = Vec::new();
+    let all = cases();
+    for (name, case) in &all {
+        let input = &case["input"];
+        let recorder = prefixwise_edge::Recorder::with_salt(
+            input["hmac_key"].as_str().map(str::as_bytes),
+            input["edge"].as_str().unwrap(),
+            SegmentSalt {
+                key: (0..32)
+                    .map(|i| {
+                        u8::from_str_radix(
+                            &input["segment_salt"].as_str().unwrap()[2 * i..2 * i + 2],
+                            16,
+                        )
+                        .unwrap()
+                    })
+                    .collect(),
+                id: input["segment_salt_id"].as_str().unwrap().into(),
+            },
+        );
+        let Some(turn) = turn(input) else { continue };
+        let record = recorder.build(&turn);
+        let wire = record.to_wire_string();
+        if wire != case["expected"]["wire"].as_str().unwrap() {
+            let got: Value = serde_json::from_str(&wire).unwrap();
+            let want = &case["expected"]["record"];
+            let keys: Vec<String> = want
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(k, v)| got.get(k.as_str()) != Some(v))
+                .map(|(k, _)| k.clone())
+                .collect();
+            failed.push(format!("{name}: {keys:?}"));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {} differ: {failed:#?}",
+        failed.len(),
+        all.len()
+    );
+}

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
 license = "MIT"
-description = "The Prefixwise edge in-process for Rust gateways: fingerprints LLM requests (hashes, never prompt text) as the Python edge does."
+description = "The Prefixwise edge in-process for Rust gateways: fingerprints LLM requests (hashes, never prompt text) and sends turn records to a Prefixwise collector."
 repository = "https://github.com/tejachavali/prefixwise"
 readme = "README.md"
 keywords = ["llm", "prompt-cache", "anthropic", "openai", "gateway"]
@@ -17,3 +17,8 @@ sha2 = "0.10"
 hmac = "0.12"
 fancy-regex = "0.14"
 unicode-normalization = "0.1"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "time"] }

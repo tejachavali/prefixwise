@@ -41,6 +41,12 @@ impl Style {
         ensure_ascii: true,
         compact: false,
     };
+    /// `json.dumps(v, sort_keys=True, separators=(",", ":"))`: request parameters.
+    pub const SORTED_COMPACT_ASCII: Style = Style {
+        sort_keys: true,
+        ensure_ascii: true,
+        compact: true,
+    };
     /// `json.dumps(v, sort_keys=True)`.
     pub const SORTED: Style = Style {
         sort_keys: true,
@@ -215,6 +221,15 @@ pub fn float_repr(x: f64) -> String {
         out.push_str(&format!("{:02}", e.abs()));
     }
     out
+}
+
+/// A float as a JSON number value (`serde_json` with `arbitrary_precision` keeps the literal).
+pub fn float_value(x: f64) -> Value {
+    Value::Number(
+        float_repr(x)
+            .parse::<Number>()
+            .unwrap_or_else(|_| Number::from(0)),
+    )
 }
 
 #[cfg(test)]

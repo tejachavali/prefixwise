@@ -1,21 +1,26 @@
 //! # prefixwise-edge
 //!
 //! The Prefixwise edge, in-process, for gateways written in Rust: it fingerprints the request a gateway sent to an
-//! LLM provider (hashes of its blocks, never the text), as the Python edge does, byte for byte. See the crate
-//! README for what is ported and what is not.
+//! LLM provider (hashes of its blocks, never the text) and builds the turn record the Python edge builds for the
+//! same request, byte for byte, and sends it to a Prefixwise collector in the background. See the crate README
+//! for what is ported and what is not.
 
 mod blocks;
-// (The request facts, which come with the turn record in the next change, use the rest of these.)
-#[allow(dead_code)]
+mod edge;
+mod facts;
 mod fingerprint;
-#[allow(dead_code)]
 mod masks;
 mod py;
-#[allow(dead_code)]
 mod pyjson;
+mod record;
+mod sender;
 
 pub use blocks::{extract_blocks, Api, Provider};
+pub use edge::{random_uuid, unix_seconds, Recorder, Response, Turn, DEFAULT_EDGE};
+pub use facts::Facts;
 pub use fingerprint::{BlockFingerprint, Fingerprinter, SegmentSalt};
+pub use record::{TurnRecord, RECORD_VERSION};
+pub use sender::{Sender, SenderConfig, SenderStats, INGEST_PATH};
 
 /// Every block of a request, fingerprinted: what the edge records for its prompt.
 pub fn fingerprint_request(

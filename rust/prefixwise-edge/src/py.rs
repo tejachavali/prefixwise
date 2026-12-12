@@ -96,6 +96,26 @@ fn repr_str(s: &str) -> String {
     out
 }
 
+/// Python's `int(v or 0)` for a token count. A value Python's `int()` would refuse (text that is not a number,
+/// a list) counts as 0 here: usage is the provider's, and such a usage is not one any provider sends.
+pub fn int_or_zero(v: Option<&Value>) -> i64 {
+    match v {
+        Some(Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                i
+            } else {
+                n.to_string()
+                    .parse::<f64>()
+                    .map(|x| x.trunc() as i64)
+                    .unwrap_or(0)
+            }
+        }
+        Some(Value::Bool(b)) => *b as i64,
+        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 /// `for x in v`: a list's items, a dict's keys, a string's characters; nothing for anything else (Python would
 /// raise on a number; the edge then records nothing it could not read).
 pub fn iter(v: Option<&Value>) -> Vec<Value> {
