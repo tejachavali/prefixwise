@@ -23,8 +23,9 @@ background; the call never waits for it.
 _Avoid_: mirror, shadow request, tap, event
 
 **Intake**:
-Where a **Collector** takes **Copies** in and judges each like the proxy would have judged the call. It is the
-**Edge** for those calls, though the gateway saw them first.
+Where a **Collector** takes **Copies** in and judges each like the proxy would have judged the call. A copy's
+call is recorded as seen by the gateway that sent it, when the copy names that gateway, else by the **Intake**:
+either is the **Edge** for that call.
 _Avoid_: webhook, receiver, ingest (records come in at ingest, already fingerprinted)
 
 ## Who a request belongs to

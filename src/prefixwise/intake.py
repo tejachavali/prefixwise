@@ -45,6 +45,7 @@ import time
 
 from . import __version__
 from .gateway_import import Replay, entry_of, pipeline
+from .records import valid_edge
 
 PATH = "/api/v1/copies"
 EDGE = f"prefixwise-intake/{__version__}"  # the edge a copy's row is recorded as (GLOSSARY.md: Edge, Intake)
@@ -52,6 +53,39 @@ WINDOW = float(os.environ.get("PREFIXWISE_INTAKE_WINDOW", "2"))  # seconds each 
 QUEUE_SIZE = int(os.environ.get("PREFIXWISE_INTAKE_COPIES", "1000"))  # copies held at once, judged or waiting
 MAX_BYTES = int(os.environ.get("PREFIXWISE_INTAKE_BYTES", str(256 * 1024 * 1024)))  # their request bytes
 POLL_SECONDS = 0.05
+# A copy's own fields read as the headers the proxy reads, where neither its recorded headers nor its request body
+# name them (the owner's, team / org / project, are read so by gateway_import already): who sent it, and the
+# gateway's trace context.
+LABEL_FIELDS = {"session_id": "x-prefixwise-session-id", "agent_id": "x-prefixwise-agent-id",
+                "task_id": "x-prefixwise-task-id", "traceparent": "traceparent", "tracestate": "tracestate"}
+EDGE_HEADER = "x-prefixwise-edge"
+# Edge names Prefixwise records its own rows as: a copy cannot take one, so the `edge` dimension keeps them apart.
+RESERVED_EDGES = ("prefixwise-", "import-", "litellm")
+
+
+def sender_edge(value) -> str | None:
+    """A sender's name for itself, with an optional version (records.valid_edge: `my-router/1.4.0`), unless it
+    is one of Prefixwise's own edges' names; None otherwise."""
+    if not valid_edge(value) or value.split("/")[0].lower().startswith(RESERVED_EDGES):
+        return None
+    return value
+
+
+def copy_entry(raw) -> dict | None:
+    """One copy as the replay takes it (gateway_import.entry_of), with its labels and trace context from its own
+    fields where its headers and request body name none, and the sender's edge (its `edge` field, else the
+    X-Prefixwise-Edge header: the first that is one, see sender_edge); otherwise the intake's own (EDGE)."""
+    entry = entry_of(raw, "copy")
+    if entry is None:
+        return None
+    headers, body = entry["headers"], entry["body"]
+    for field, header in LABEL_FIELDS.items():
+        value = raw.get(field)
+        if header not in headers and field not in body and isinstance(value, str) and value:
+            headers[header] = value
+    named = headers.pop(EDGE_HEADER, None)  # Prefixwise's own header: not one of the request's
+    entry["edge"] = sender_edge(raw.get("edge")) or sender_edge(named) or EDGE
+    return entry
 
 
 def parse_copies(data: bytes) -> list:
@@ -70,13 +104,17 @@ class Intake:
     """Copies in, rows out: `offer` (any thread; never blocks), `stats`, `close`. One thread judges."""
 
     def __init__(self, collector, *, window: float = WINDOW, queue_size: int = QUEUE_SIZE,
-                 max_bytes: int = MAX_BYTES, hmac_key: bytes | None = None, prices: str | None = None):
+                 max_bytes: int = MAX_BYTES, hmac_key: bytes | None = None, prices: str | None = None,
+                 otel: str | None = None):
         """collector: the collect process's own (prefixwise.collector.Collector): rows go to its ledger, and a
         conversation's state is the one its edges' records build. hmac_key: as the edges hash (None: from
-        PREFIXWISE_HMAC_KEY, as every edge reads it)."""
+        PREFIXWISE_HMAC_KEY, as every edge reads it). otel: a span per copy (prefixwise.otel: genai or cause; None:
+        PREFIXWISE_OTEL), in the gateway's trace when the copy carries its traceparent."""
         self.window, self.queue_size, self.max_bytes = max(0.0, window), max(1, queue_size), max(1, max_bytes)
-        proxy = pipeline(collector=collector, hmac_key=hmac_key, prices=prices)
+        proxy = pipeline(collector=collector, hmac_key=hmac_key, prices=prices,
+                         otel=otel if otel is not None else os.environ.get("PREFIXWISE_OTEL") or "")
         proxy.edge = EDGE
+        self.spans = proxy.spans  # None when OpenTelemetry export is off
         self._replay = Replay(proxy, shared=True)  # the judging thread's alone
         self._queue: queue.SimpleQueue = queue.SimpleQueue()
         self._lock = threading.Lock()  # guards everything below; a copy is queued under it
@@ -94,7 +132,7 @@ class Intake:
     def offer(self, copies: list, size: int = 0) -> dict:
         """Queue each copy that is one and fits; drop and count the rest. `size`: the request's bytes, shared
         evenly among its copies for the byte bound. Returns {"queued", "dropped", "rejected"}. Never blocks."""
-        entries = [entry_of(raw, "copy") for raw in copies]
+        entries = [copy_entry(raw) if isinstance(raw, dict) else None for raw in copies]
         valid = [e for e in entries if e is not None]
         each = size // len(valid) if valid else 0
         out = {"queued": 0, "dropped": 0, "rejected": len(entries) - len(valid)}

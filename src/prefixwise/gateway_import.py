@@ -247,15 +247,15 @@ def ended(e: dict) -> float:
 
 
 def pipeline(ledger_path: str | None = None, *, collector=None, engine: str | None = None,
-             hmac_key: bytes | None = None, prices: str | None = None):
+             hmac_key: bytes | None = None, prices: str | None = None, otel: str = ""):
     """The proxy a replay runs calls through: its prepare / finalize with no network. No PREFIXWISE_* variable of
     a live deployment (a remote collector, an engine, KV events, fixes, Azure deployments) leaks in: those are
     set empty. hmac_key None reads PREFIXWISE_HMAC_KEY, as every edge does (b"": no key); prices None, the
     built-in table and PREFIXWISE_PRICES. With `collector`, rows go to that collector's ledger (the copy intake,
-    on collect's) and ledger_path is not used."""
+    on collect's) and ledger_path is not used. otel: a span per call (prefixwise.otel; "" off)."""
     from .proxy import PrefixwiseProxy
     proxy = PrefixwiseProxy(ledger_path=ledger_path or ":memory:", mock=False, upstream_url="http://gateway-log.invalid",
-                            hmac_key=hmac_key, engine=engine or "", kv_events="", fixes=(), otel="",
+                            hmac_key=hmac_key, engine=engine or "", kv_events="", fixes=(), otel=otel,
                             collector_url="", prices=prices, azure_deployments="", collector=collector)
     proxy.edge = EDGE
     return proxy
@@ -361,6 +361,8 @@ class Replay:
                 self._failed_at_start(n)
                 return
             ctx["span_start"] = t
+            if e.get("edge"):  # the sender named itself (the copy intake): its rows are its own
+                ctx["edge"] = e["edge"]
             self._ctxs[n] = ctx
             return
         e = self._done(n)

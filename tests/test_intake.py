@@ -382,3 +382,75 @@ def test_a_byte_order_mark_is_not_a_malformed_body(tmp_path):
     finally:
         server.shutdown()
         proxy.intake.close()
+
+
+# -- for a gateway that shows the results to its own customers (Nasiko's router) ----------------------------
+
+def test_a_copys_owner_and_agent_labels_make_it_queryable_per_customer(tmp_path):
+    proxy, server, url = _collector(tmp_path, window=0.05)
+    try:
+        a1, a2 = _lines()  # acme: two turns of one conversation (first_write, then a hit)
+        acme = {"org": "acme", "team": "search", "project": "assist", "agent_id": "planner", "task_id": "t-1",
+                "session_id": "s-acme", "request_headers": {}}  # top-level fields, as a gateway may log them
+        g, _ = _lines()  # globex: the headers the proxy reads
+        g = {**g, "start_time": T0 + 60, "end_time": T0 + 61,
+             "request_headers": {"X-Prefixwise-Org": "globex", "X-Prefixwise-Session-Id": "s-globex",
+                                 "X-Prefixwise-Agent-Id": "coder", "X-Prefixwise-Task-Id": "t-9"}}
+        copies = [{**a1, **acme}, {**a2, **acme}, g]
+        assert _http(url + "/api/v1/copies", json.dumps(copies).encode())[1]["queued"] == 3
+        assert _wait(lambda: proxy.intake.stats()["judged"] == 3)
+        proxy.ledger.flush()
+        rows = _http(url + "/api/v1/requests?org=acme")[1]["requests"]
+        assert {(r["session_id"], r["agent_id"], r["task_id"], r["team"], r["project"]) for r in rows} == \
+            {("s-acme", "planner", "t-1", "search", "assist")} and len(rows) == 2
+        by_cause = _http(url + "/api/v1/breakdown?by=cause&org=acme&metrics=requests")[1]["rows"]
+        assert sorted((r["cause"], r["requests"]) for r in by_cause) == [("first_write", 1), ("none", 1)]
+        assert _http(url + "/api/v1/summary?org=globex&metrics=requests")[1]["summary"]["requests"] == 1
+        rows = _http(url + "/api/v1/requests?org=globex")[1]["requests"]
+        assert [(r["session_id"], r["agent_id"], r["task_id"], r["cause"]) for r in rows] == \
+            [("s-globex", "coder", "t-9", "first_write")]
+    finally:
+        server.shutdown()
+        proxy.intake.close()
+
+
+def test_a_session_in_the_request_body_wins_over_the_copys_own_field():
+    from prefixwise.intake import copy_entry
+    a, _ = _lines()
+    e = copy_entry({**a, "request": {**a["request"], "session_id": "from-body"}, "session_id": "from-copy",
+                    "request_headers": {}})
+    assert "x-prefixwise-session-id" not in e["headers"]  # the proxy reads the body's, as it does live
+
+
+@pytest.mark.parametrize("field, header, edge", [
+    ("my-router/1.4.0", None, "my-router/1.4.0"),
+    (None, "my-router", "my-router"),                   # a version is optional
+    ("my router", "my-router/2", "my-router/2"),        # the field is not one: the header is
+    ("prefixwise-proxy/0.16.0", None, None),            # Prefixwise's own edges are not a sender's to take
+    ("litellm/1.113.2", "import-gateway", None),
+    (7, None, None),
+])
+def test_a_copy_names_its_edge_or_is_recorded_as_the_intake(field, header, edge):
+    from prefixwise.intake import EDGE, copy_entry
+    a, _ = _lines()
+    raw = {**a, "request_headers": {**a["request_headers"], **({"X-Prefixwise-Edge": header} if header else {})}}
+    if field is not None:
+        raw["edge"] = field
+    e = copy_entry(raw)
+    assert e["edge"] == (edge or EDGE)
+    assert "x-prefixwise-edge" not in e["headers"]
+
+
+def test_the_senders_edge_is_the_rows_edge(tmp_path):
+    proxy, server, url = _collector(tmp_path, window=0.05)
+    try:
+        a, b = _lines()
+        assert _http(url + "/api/v1/copies", json.dumps([{**a, "edge": "my-router/1.4.0"}, b]).encode())[0] == 202
+        assert _wait(lambda: proxy.intake.stats()["judged"] == 2)
+        proxy.ledger.flush()
+        with proxy.ledger.reader() as conn:
+            edges = [r[0] for r in conn.execute("SELECT edge FROM entries ORDER BY id")]
+        assert edges[0] == "my-router/1.4.0" and edges[1].startswith("prefixwise-intake/")
+    finally:
+        server.shutdown()
+        proxy.intake.close()

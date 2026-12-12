@@ -3272,13 +3272,14 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
                             mock=True if collect_only else mock,
                             hmac_key=hmac_key.encode() if hmac_key else None, fixes=fixes,
                             prices=prices, engine=engine, kv_events=kv_events, full_attention=full_attention,
-                            otel=otel, collector_url="" if collect_only else collector_url,
+                            # a collector is no edge: only its copy intake's calls get spans
+                            otel="" if collect_only else otel, collector_url="" if collect_only else collector_url,
                             # a collector prices by the zone each record carries: the edges' setting is theirs
                             azure_deployments="" if collect_only else None)
     proxy.collect_only = collect_only
     if collect_only:
         from .intake import Intake
-        proxy.intake = Intake(proxy.collector, prices=prices)
+        proxy.intake = Intake(proxy.collector, prices=prices, otel=otel)
     log_url = log_url if log_url is not None else (os.environ.get("PREFIXWISE_LOG") if collect_only else None)
     if log_url:
         from .log import LogConsumer, parse_partitions
@@ -3292,7 +3293,8 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
             from .sinks import sink_from_url
             proxy.ledger.add_sink(sink_from_url(sink_url.strip()))
     otel_where = None
-    if proxy.spans is not None:  # Prefixwise is the application here: it sets up the exporter
+    if proxy.spans is not None or (proxy.intake is not None and proxy.intake.spans is not None):
+        # Prefixwise is the application here: it sets up the exporter
         from .otel import install_provider
         otel_where = install_provider()
     proxy.auth_token = auth_token or os.environ.get("PREFIXWISE_AUTH_TOKEN") or None
@@ -3330,6 +3332,8 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
                   "(PREFIXWISE_COLLECTOR_TOKEN for the token)")
         print(f"  intake:   POST /api/v1/copies (gateways' copies of their calls; held {proxy.intake.window:g} s "
               "to be put in order)")
+        if proxy.intake.spans is not None:
+            print(f"  otel:     a span per copy ({proxy.intake.spans.mode}), in the gateway's trace -> {otel_where}")
         print("  POST /api/v1/ingest   GET /api/v1/*  GET /metrics  GET /health", flush=True)
     elif not quiet:
         target = "MOCK upstream (synthetic usage, no API calls)" if proxy.mock else proxy.upstream_url
