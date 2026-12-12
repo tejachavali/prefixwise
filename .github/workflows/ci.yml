@@ -97,7 +97,7 @@ jobs:
           python -m pip install -e .
           python -m prefixwise collect --port 8132 --ledger "$RUNNER_TEMP/c.db" & sleep 4
           (cd rust/prefixwise-copy && cargo run --locked -q --example to_intake -- http://127.0.0.1:8132) | tee "$RUNNER_TEMP/out"
-          grep -q "sent: 3, dropped: 0, failed: 0" "$RUNNER_TEMP/out"
+          grep -q "sent: 3, dropped: 0, too_large: 0, failed: 0" "$RUNNER_TEMP/out"
           sleep 4
           python -c "import sqlite3,sys; n=sqlite3.connect(sys.argv[1]).execute('select count(*) from entries where session_id=\'conversation-7\'').fetchone()[0]; assert n == 3, n" "$RUNNER_TEMP/c.db"
       - name: A body cannot forge a row, one bad body fails only its copy, and large copies are cut into posts
