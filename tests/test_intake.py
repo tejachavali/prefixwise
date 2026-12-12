@@ -514,7 +514,14 @@ def test_the_held_bound_holds_under_concurrent_senders(tmp_path):
 
     def watch():  # what is really held: queued, plus taken by the judging thread and not yet recorded
         while not stop.is_set():
-            worst[0] = max(worst[0], intake._queue.qsize() + intake._replay.stats["held"], intake.stats()["held"])
+            # Under the intake's lock no copy is queued and none is let go, but the judging thread still moves
+            # copies from the queue into the replay. Read the replay first: a copy moving between the two reads
+            # is then missed, never counted twice (read the other way round, a batch on the move was counted in
+            # both, and this watcher saw up to twice the bound that the intake kept).
+            with intake._lock:
+                held = intake._replay.stats["held"] + intake._queue.qsize()
+                counted = intake._counts["held"]
+            worst[0] = max(worst[0], held, counted)
 
     threads = [threading.Thread(target=send, args=(n,)) for n in range(8)] + [threading.Thread(target=watch)]
     for t in threads:
