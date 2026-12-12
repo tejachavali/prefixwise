@@ -80,6 +80,10 @@ pub struct TurnRecord {
     pub sent_at: f64,
     pub status: i64,
     pub error: Option<String>,
+    /// Shed under load: the edge skipped this turn's fingerprints, as it did for this share of turns (0 < shed <= 1)
+    /// while its builder's queue was past its high-water mark. No blocks; usage, timing and labels only. None on a
+    /// judged turn (and then not sent).
+    pub shed: Option<f64>,
     /// The provider's usage object, as it came (token counts only).
     pub usage: Value,
     pub response_model: Option<String>,
@@ -307,7 +311,7 @@ impl TurnRecord {
                 }
             }
         }
-        if !tags.is_empty() && blocks.is_empty() && self.failed() {
+        if !tags.is_empty() && blocks.is_empty() && (self.failed() || self.shed.is_some()) {
             let mut carrier = Map::new();
             carrier.insert("role".into(), s(CARRIER_ROLE));
             carrier.insert("index".into(), int(0));
@@ -368,6 +372,9 @@ impl TurnRecord {
         d.insert("engine_block".into(), Value::Null);
         d.insert("status".into(), int(self.status));
         d.insert("error".into(), opt_s(&self.error));
+        if let Some(rate) = self.shed {
+            d.insert("shed".into(), float_value(rate));
+        }
         d.insert("usage".into(), self.usage.clone());
         d.insert("response_model".into(), opt_s(&self.response_model));
         if self.fallback_from.is_some() {

@@ -170,6 +170,7 @@ impl Request {
 }
 
 /// What the edge reads from a request before it is answered (Recorder::prepare).
+#[derive(Debug)]
 struct Prepared {
     given: Option<String>,
     session_id: String,
@@ -190,12 +191,54 @@ struct Prepared {
     project: Option<String>,
 }
 
-/// What the edge remembers across turns: its prefixes (crate::prefixes), and the facts of requests sent and not
-/// yet built (at most MAX_PREFIXES; a turn whose entry went is judged as sent when it completed).
+/// The request bodies [`Recorder::sent`] read, kept for its turn's build so the body is not read twice, up to
+/// this many bytes in all (as sent); past it a turn's body is read again when it is built.
+const PARSED_BYTES: usize = 64 * 1024 * 1024;
+
+/// A request sent and not yet built: its facts, and what was read from its body when it was sent.
+#[derive(Debug)]
+struct Pending {
+    facts: Facts,
+    parsed: Option<Box<Parsed>>,
+}
+
+#[derive(Debug)]
+struct Parsed {
+    body: Value,
+    prepared: Prepared,
+    /// The body's bytes as sent (counted against PARSED_BYTES).
+    bytes: usize,
+}
+
+/// What the edge remembers across turns: its prefixes (crate::prefixes), and the requests sent and not yet built
+/// (at most MAX_PREFIXES; a turn whose entry went is judged as sent when it completed).
 #[derive(Debug, Default)]
 struct State {
     prefixes: Prefixes,
-    pending: Recent<Facts>,
+    pending: Recent<Pending>,
+    /// The bytes of the bodies kept in `pending`.
+    parsed_bytes: usize,
+}
+
+impl State {
+    fn take_pending(&mut self, request_id: &str) -> Option<Pending> {
+        let p = self.pending.remove(request_id)?;
+        if let Some(x) = &p.parsed {
+            self.parsed_bytes -= x.bytes;
+        }
+        Some(p)
+    }
+
+    fn put_pending(&mut self, request_id: String, pending: Pending) {
+        if let Some(x) = &pending.parsed {
+            self.parsed_bytes += x.bytes;
+        }
+        for gone in self.pending.push(request_id, pending) {
+            if let Some(x) = gone.parsed {
+                self.parsed_bytes -= x.bytes;
+            }
+        }
+    }
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -382,8 +425,8 @@ impl Recorder {
 
     /// The request is sent: what this edge's other requests say about it is set now (another request with its
     /// prefix still waiting, another session's write). Call it as the request goes to the provider, with the
-    /// request id the turn will carry; [`Recorder::build`] then takes these facts (it does not read the body's
-    /// prefix again, so `request` must be the turn's request). A turn built without it is judged as sent when it
+    /// request id the turn will carry; [`Recorder::build`] then takes these facts, and the body and headers read
+    /// here (it does not read them again, so `request` must be the turn's request, with the turn's headers). A turn built without it is judged as sent when it
     /// completed, as Prefixwise's after-the-fact recorders (`prefixwise.wrap`, the LiteLLM callback) judge it.
     pub fn sent(&self, request: &Request) {
         let body = request.body.read();
@@ -397,7 +440,16 @@ impl Recorder {
             &p.session_id,
             request.sent_at,
         );
-        state.pending.insert(request.request_id.clone(), facts);
+        // What was read is kept for the turn's build (the same request: see above), within PARSED_BYTES.
+        let bytes = request.body.known_len();
+        let parsed = (bytes > 0 && state.parsed_bytes + bytes <= PARSED_BYTES).then(|| {
+            Box::new(Parsed {
+                body: body.into_owned(),
+                prepared: p,
+                bytes,
+            })
+        });
+        state.put_pending(request.request_id.clone(), Pending { facts, parsed });
     }
 
     /// The provider's answer began (its status and headers came back): the request no longer counts as in flight
@@ -407,7 +459,7 @@ impl Recorder {
         let key = state
             .pending
             .get(request_id)
-            .and_then(|f| f.prefix_key.clone());
+            .and_then(|p| p.facts.prefix_key.clone());
         state.prefixes.started(key.as_deref(), request_id);
     }
 
@@ -415,9 +467,22 @@ impl Recorder {
     pub fn build(&self, turn: &Turn) -> TurnRecord {
         let key = self.fingerprinter.key();
         let (provider, api) = (turn.provider, turn.api);
-        let body = turn.body.read();
-        let body = &*body;
-        let p = self.prepare(provider, body, &turn.headers);
+        let request_id = turn.request_id.clone().unwrap_or_else(random_uuid);
+        let (pending, parsed) = match lock(&self.state).take_pending(&request_id) {
+            Some(Pending { facts, parsed }) => (Some(facts), parsed),
+            None => (None, None),
+        };
+        // The body as Recorder::sent read it, or read now.
+        let read;
+        let fresh;
+        let (body, p): (&Value, &Prepared) = match &parsed {
+            Some(x) => (&x.body, &x.prepared),
+            None => {
+                read = turn.body.read();
+                fresh = self.prepare(provider, &read, &turn.headers);
+                (&*read, &fresh)
+            }
+        };
         let Prepared {
             given,
             session_id,
@@ -430,19 +495,17 @@ impl Recorder {
             judge_body,
             ctx_model,
             ..
-        } = &p;
+        } = p;
         let (session_id, ctx_model) = (session_id.clone(), ctx_model.clone());
         let judged = judge_body.as_ref().unwrap_or(forward);
         let thread_lane = thread.is_some();
-        let request_id = turn.request_id.clone().unwrap_or_else(random_uuid);
-        let pending = lock(&self.state).pending.remove(&request_id);
         let mut facts = match pending {
             Some(facts) => facts,
             // Not told when it was sent: judged as of when it ended, as Prefixwise's after-the-fact recorders
             // judge (sdk.Recorder: prepare at the end, then the send time set on its facts, from which what this
             // turn leaves for later turns is timed).
             None => {
-                let mut facts = self.facts_of(provider, &p);
+                let mut facts = self.facts_of(provider, p);
                 lock(&self.state)
                     .prefixes
                     .sent(&mut facts, &request_id, &session_id, turn.done_at);
@@ -460,22 +523,7 @@ impl Recorder {
         let mut error = None;
         let mut fallback: Option<String> = None;
         if failed {
-            let err = match py::get(&payload, "error") {
-                Some(e @ Value::Object(_)) => e.clone(),
-                _ => Value::Object(Map::new()),
-            };
-            let kind = turn
-                .response
-                .error
-                .as_deref()
-                .map(failure_label)
-                .unwrap_or_else(|| {
-                    py::get(&err, "type")
-                        .filter(|t| py::truthy(t))
-                        .map(py::str_of)
-                        .unwrap_or_else(|| format!("http_{status}"))
-                });
-            error = Some(kind.chars().take(80).collect());
+            error = Some(self.failure_kind(turn, &payload, status));
         } else {
             // finalize, then _record. A response Python cannot read (a payload that is not an object, a usage
             // value its int() refuses) makes the Python edge record the turn as `not_recorded` instead: so here.
@@ -603,6 +651,7 @@ impl Recorder {
             sent_at: turn.sent_at,
             status,
             error,
+            shed: None,
             usage,
             response_model,
             fallback_from: fallback.map(|_| ctx_model),
@@ -612,6 +661,132 @@ impl Recorder {
             overhead_ms: turn.overhead_ms,
             done_at: turn.done_at,
         }
+    }
+
+    /// The record of a turn shed under load ([`crate::Edge`] past its high-water mark): its usage, timing and labels,
+    /// no fingerprints, with `shed` set to `rate`, the share of turns being shed. The request body is never read:
+    /// the session, agent, task and owner come from the headers only (a session the body alone names is recorded
+    /// as `default`), the model from the answer. A failed turn is recorded as a failure, as [`Recorder::build`]
+    /// records it.
+    pub fn shed(&self, turn: &Turn, rate: f64) -> TurnRecord {
+        let header = |name: &str| {
+            turn.headers
+                .iter()
+                .rev()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        };
+        let id_header = |name: &str| {
+            header(name).filter(|v| !v.is_empty() && v.chars().count() <= MAX_ID_CHARS)
+        };
+        let given: Option<String> = id_header("x-prefixwise-session-id")
+            .or_else(|| header("thread-id").filter(|v| !v.is_empty()))
+            .or_else(|| header("session-id").filter(|v| !v.is_empty()))
+            .map(String::from)
+            .or_else(|| {
+                short_id(
+                    header("x-claude-code-session-id")
+                        .map(|v| Value::String(v.into()))
+                        .as_ref(),
+                )
+            })
+            .or_else(|| id_header("x-session-id").map(String::from));
+        let request_id = turn.request_id.clone().unwrap_or_else(random_uuid);
+        {
+            // No longer in flight. Its write, if any, is not claimed for other sessions: it was not judged.
+            let mut state = lock(&self.state);
+            if let Some(p) = state.take_pending(&request_id) {
+                state.prefixes.released(&p.facts, &request_id, None);
+            }
+        }
+        let status = turn.response.status as i64;
+        let payload = turn.response.payload.read();
+        let mut error = (status >= 400 || turn.response.error.is_some())
+            .then(|| self.failure_kind(turn, &payload, status));
+        let mut usage = Value::Object(Map::new());
+        if error.is_none() {
+            let read = || -> PyResult<Value> {
+                let usage = or_empty(dget(&payload, "usage")?);
+                normalize_usage(turn.provider, &usage)?;
+                Ok(usage)
+            };
+            match read() {
+                Ok(u) => usage = u,
+                Err(_) => error = Some("not_recorded".to_string()),
+            }
+        }
+        let failed = error.is_some();
+        let answered = py::get(&payload, "model")
+            .filter(|m| py::truthy(m))
+            .map(py::str_of);
+        let facts = Facts {
+            sent_at: Some(turn.sent_at),
+            done_at: Some(turn.done_at),
+            ..Facts::default()
+        };
+        TurnRecord {
+            provider: turn.provider,
+            api: turn.api,
+            model: answered.clone().unwrap_or_else(|| "unknown".into()),
+            session_shared: given.is_none(),
+            session_id: given.unwrap_or_else(|| "default".into()),
+            agent_id: id_header("x-prefixwise-agent-id")
+                .unwrap_or("proxy")
+                .to_string(),
+            request_id,
+            task_id: id_header("x-prefixwise-task-id").map(String::from),
+            session_is_user: false,
+            fork_of: None,
+            compaction_event: false,
+            stream: false,
+            previous_response_id: None,
+            thread_start_unseen: false,
+            blocks: Vec::new(),
+            params: Vec::new(),
+            has_breakpoint: false,
+            ttl_seconds: None,
+            facts,
+            team: owner_label(header("x-prefixwise-team")),
+            org: owner_label(header("x-prefixwise-org")),
+            project: owner_label(header("x-prefixwise-project")),
+            edge: Some(self.edge.clone()),
+            sent_at: turn.sent_at,
+            status,
+            error,
+            shed: (!failed).then_some(rate),
+            usage,
+            response_model: if failed { None } else { answered },
+            fallback_from: None,
+            response_id: if failed {
+                None
+            } else {
+                py::get(&payload, "id").cloned().filter(|v| !v.is_null())
+            },
+            native_reason: None,
+            latency_ms: turn.latency_ms,
+            overhead_ms: turn.overhead_ms,
+            done_at: turn.done_at,
+        }
+    }
+
+    /// A failed turn's error label (record_failure): the gateway's, the error body's type, or `http_<status>`.
+    fn failure_kind(&self, turn: &Turn, payload: &Value, status: i64) -> String {
+        let err = match py::get(payload, "error") {
+            Some(e @ Value::Object(_)) => e.clone(),
+            _ => Value::Object(Map::new()),
+        };
+        let kind = turn
+            .response
+            .error
+            .as_deref()
+            .map(failure_label)
+            .unwrap_or_else(|| {
+                py::get(&err, "type")
+                    .filter(|t| py::truthy(t))
+                    .map(py::str_of)
+                    .unwrap_or_else(|| format!("http_{status}"))
+            });
+        kind.chars().take(80).collect()
     }
 }
 

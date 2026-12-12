@@ -172,16 +172,21 @@ impl Sender {
     /// Starts the background task on the current tokio runtime; `Err` outside one.
     pub fn spawn(config: SenderConfig) -> Result<Sender, NoRuntime> {
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| NoRuntime)?;
+        Ok(Sender::spawn_on(&runtime, config))
+    }
+
+    /// Starts the background task on the given runtime (the edge's own: [`crate::Edge`]).
+    pub fn spawn_on(runtime: &tokio::runtime::Handle, config: SenderConfig) -> Sender {
         let (tx, rx) = mpsc::channel(config.queue_size.max(1));
         let shared = Arc::new(Shared::default());
         let url = config.url.clone();
         let task = runtime.spawn(run(config, rx, shared.clone()));
-        Ok(Sender {
+        Sender {
             tx: Mutex::new(Some(tx)),
             shared,
             task: Mutex::new(Some(task)),
             url,
-        })
+        }
     }
 
     pub fn url(&self) -> &str {
