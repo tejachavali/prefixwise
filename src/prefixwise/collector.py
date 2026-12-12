@@ -22,6 +22,7 @@ import threading
 import time
 from collections import OrderedDict
 
+from .fingerprint import block_identity
 from .classifier import (FORGOTTEN_PARENT, PROVIDER_SWITCHED, UNSEEN_PARENT, UNSEEN_THREAD, same_block, Classification, MissCause, RequestSnapshot, classify, first_divergence,
                          instructions_after_input, openai_model, served_all, unknown_minimum)
 from .details import (Facts, detail_for, instructions_tokens, last_block_marked, last_marker_shared, marked_tokens,
@@ -173,8 +174,12 @@ class _Lane:
 
 def _identity(blocks) -> tuple:
     """(opening message hash or None, masked system hashes): what names a conversation, and
-    what tells a subagent of another type (its system prompt beyond dates and ids)."""
-    opening = next((b.raw for b in blocks if b.role in _CONVERSATION), None)
+    what tells a subagent of another type (its system prompt beyond dates and ids). The opening is named by
+    its identity (fingerprint.block_identity), or, when the request's cache entry ends inside it, by the
+    identity of what was cached of it (its `head`): a router that adds a block after the marker of the first
+    message, then drops it, keeps the conversation (Nasiko's LLM Router, 2026-12-11)."""
+    first = next((b for b in blocks if b.role in _CONVERSATION), None)
+    opening = None if first is None else (getattr(first, "head", "") or block_identity(first))
     return opening, tuple(b.masked for b in blocks if b.role in ("system", "system_dynamic"))
 
 

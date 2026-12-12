@@ -6,8 +6,11 @@ second text block to the newest user message, after the block carrying the movin
 the next turn sends that message back without it (a string, or a single text block) with the marker on a newer
 message. On Anthropic (Claude Haiku 5.5, 2026-12-11) the cache held: the next turn read 4,431 of 4,616 prompt
 tokens. Prefixwise compared whole messages, so its stand-in provider served nothing and the classifier said
-history_edit. The request bodies here are built by hand in the router's shape (sorted keys, as it writes them);
-the turn shape is the one quoted in the report. Seams: the proxy in mock mode (`prefixwise serve` with no
+history_edit. No compress-on body was captured (the captured run, prefixwise-experiments branch nasiko-demo-kit,
+nasiko-demo/fixtures/mock-through-nasiko-2026-12-11, is compress off), so the bodies here are built by hand: the
+router's sorted keys and the message shape quoted in the report, verbatim in its keys and block order:
+{"role":"user","content":[{"cache_control":{"type":"ephemeral"},"text":"...","type":"text"},
+{"text":"Answer concisely. Lead with ...","type":"text"}]}. Seams: the proxy in mock mode (`prefixwise serve` with no
 upstream, `prefixwise check`), the verdict through a proxy whose upstream is scripted, and the turn record."""
 
 import json
@@ -172,3 +175,50 @@ def test_no_cut_when_the_marker_is_on_the_message_s_last_block():
     p.collector = keeper = _Keeper(p.collector)
     p.handle("anthropic", turn(1, extra=None), S)
     assert not any(b.head for b in keeper.records[0].blocks)
+
+
+def test_a_conversation_whose_opening_message_was_cut_is_still_found_among_others():
+    """Nasiko's first turn: the opening message itself carries the extra block. Its second turn, after another
+    conversation of the session came in between (a subagent on the same system prompt), is compared with its
+    own first turn: the opening message, cut where the cache entry ended, still names the conversation."""
+    p = scripted([claude(write=4300, fresh=100), claude(write=4400, fresh=40), claude(read=4431, write=150, fresh=35)])
+    other = _sorted({"model": MODEL, "max_tokens": 512, "system": SYSTEM, "messages": [
+        {"role": "user", "content": "Summarise the returns policy."},
+        {"role": "assistant", "content": [{"text": "Sixty days.", "type": "text"}]},
+        {"role": "user", "content": [{"cache_control": CC, "text": "And for climbing gear?", "type": "text"}]}]})
+    p.handle("anthropic", turn(1), S)
+    p.handle("anthropic", other, S)
+    entry = p.handle("anthropic", turn(2), S)[1]
+    assert (entry.cause, entry.secondary_causes) == ("none", None)
+
+
+def _record(extra=None):
+    p = mock()
+    p.collector = keeper = _Keeper(p.collector)
+    p.handle("anthropic", turn(1, extra=extra) if extra is not None else turn(1), S)
+    return keeper.records[0].to_dict()
+
+
+def test_a_record_without_the_tag_reads_with_no_head():
+    """As an edge up to 0.16.0 sends it: the message is then compared whole, as before."""
+    wire = _record()
+    for b in wire["blocks"]:
+        b["volatile"] = [k for k in b["volatile"] if not k.startswith("head:")]
+    assert not any(b.head for b in TurnRecord.from_dict(wire).blocks)
+
+
+def test_a_malformed_or_misplaced_head_is_refused():
+    import pytest
+    from prefixwise.records import RecordError
+    wire = _record()
+    at = next(i for i, b in enumerate(wire["blocks"]) if any(k.startswith("head:") for k in b["volatile"]))
+    for bad in (["head:xyz"], ["head:" + "a" * 64, "head:" + "b" * 64]):
+        broken = json.loads(json.dumps(wire))
+        broken["blocks"][at]["volatile"] = [k for k in broken["blocks"][at]["volatile"]
+                                            if not k.startswith("head:")] + bad
+        with pytest.raises(RecordError):
+            TurnRecord.from_dict(broken)
+    keyed = json.loads(json.dumps(wire))
+    keyed["blocks"][at]["head"] = "a" * 64  # (a key of its own: only ever in `volatile`)
+    with pytest.raises(RecordError):
+        TurnRecord.from_dict(keyed)

@@ -124,7 +124,9 @@ that message's fingerprint carries one more digest, `head`: the identity (one SH
 canonical and masked hashes) of the message cut after the marked block, normalised as the whole
 message is. The next turn keeps that message when it sends it whole as before, cut there (identity
 equal to `head`), or cut at the same block with other blocks after it (`head` equal); the role may
-then differ (a tool result followed by text is a tool-result turn once the text is dropped). Every
+then differ (a tool result followed by text is a tool-result turn once the text is dropped). A conversation is named by its opening
+message's identity, or by its `head` when the entry ends inside it, so the first turn of a conversation
+whose opening was cut and its next turn are known as one conversation. Every
 block before it is compared as any other. Not covered: a next turn that keeps the message but changes
 the blocks after the cut without marking it again; a marker inside a tool result's own content, or on
 the system prompt or tools only (messages after it are compared whole, as before). On the wire `head`

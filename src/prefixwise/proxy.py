@@ -102,12 +102,18 @@ def extract_blocks(body: dict, provider: str) -> list[tuple[str, object]]:
         return gemini_blocks(body)
     blocks = [(role, _strip_cache_markers(value)) for role, value in _extract_blocks_raw(body, provider)]
     if provider == "anthropic":
-        blocks = [(role, _anthropic_text_blocks(role, value)) for role, value in blocks]
-        if not keeps_thinking(str(body.get("model") or "")):
-            # Older models drop earlier turns' thinking from the prompt themselves, so a client
-            # that sends or omits it renders the same prompt: it must not look like an edit.
-            blocks = [(role, _without_thinking(value)) for role, value in blocks]
+        drops = not keeps_thinking(str(body.get("model") or ""))
+        blocks = [(role, _anthropic_form(role, value, drops)) for role, value in blocks]
     return blocks
+
+
+def _anthropic_form(role: str, value: object, drops_thinking: bool) -> object:
+    """An Anthropic block (its markers already removed) in the one form Prefixwise fingerprints: a lone text
+    block written as a string is, and, on a model that drops earlier turns' thinking from the prompt itself,
+    without that thinking (a client that sends or omits it renders the same prompt: it must not look like
+    an edit)."""
+    value = _anthropic_text_blocks(role, value)
+    return _without_thinking(value) if drops_thinking else value
 
 
 def breakpoint_head(body: dict, provider: str) -> tuple[int, str, object] | None:
@@ -137,9 +143,8 @@ def breakpoint_head(body: dict, provider: str) -> tuple[int, str, object] | None
               if isinstance(content[k], dict) and isinstance(content[k].get("cache_control"), dict)), None)
     if j is None or j == len(content) - 1 or cache_markers(content[j + 1:]):
         return None
-    value = _anthropic_text_blocks(role, _strip_cache_markers({**message, "content": content[:j + 1]}))
-    if not keeps_thinking(str(body.get("model") or "")):
-        value = _without_thinking(value)
+    value = _anthropic_form(role, _strip_cache_markers({**message, "content": content[:j + 1]}),
+                            not keeps_thinking(str(body.get("model") or "")))
     return last, role, value
 
 
@@ -149,8 +154,6 @@ def fingerprint_request(fingerprinter: Fingerprinter, body: dict, provider: str,
     on the message its cache entry ends inside of (breakpoint_head): what every edge records."""
     pairs = extract_blocks(body, provider) if pairs is None else pairs
     fps = fingerprinter.fingerprint_blocks(pairs)
-    if provider == "gemini":
-        return fps
     cut = breakpoint_head(body, provider)
     if cut is not None and cut[0] < len(fps):
         at, role, value = cut
@@ -1426,9 +1429,14 @@ class PrefixwiseProxy:
         raw_blocks = extract_blocks(judged, provider)
         if self.request_observer is not None:
             self.request_observer(provider, session_id, raw_blocks)
-        identity = _identity(self.fingerprinter.fingerprint_blocks(
+        opening = next((i for i, blk in enumerate(raw_blocks) if blk[0] in _CONVERSATION), None)
+        named = self.fingerprinter.fingerprint_blocks(
             [blk for blk in raw_blocks if blk[0] in ("system", "system_dynamic")]
-            + [blk for blk in raw_blocks if blk[0] in _CONVERSATION][:1]))
+            + ([raw_blocks[opening]] if opening is not None else []))
+        cut = breakpoint_head(judged, provider) if opening is not None else None
+        if cut is not None and cut[0] == opening:  # (the opening is named as the record will name it: its head)
+            named[-1].head = block_identity(self.fingerprinter.fingerprint_block(cut[1], opening, cut[2]))
+        identity = _identity(named)
         thread_lane = provider == "anthropic" and self._thread_conversation((lane, identity[0]), thread is not None)
         stitched = api == "responses" and bool(body.get("previous_response_id"))
         # The conversation this request continues (a stitched Responses turn sends only its new
