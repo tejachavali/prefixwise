@@ -304,20 +304,22 @@ async fn run(
                 _ = &mut stopped => { stopping = true; rx.close(); continue; }
             }
         }
-        let taken: usize = batch
-            .iter()
-            .map(|c| c.request.len() + c.response.len())
-            .sum();
-        counts.queued_bytes.fetch_sub(taken, Relaxed);
-        let (bodies, too_large) = posts_counted(
-            &batch,
+        // One post at a time: built, then sent, before the next is built. A call's bodies are let go (and leave
+        // the queue's byte count) as soon as its copy is written, so the sender holds at most the queue's bytes and
+        // one post.
+        let mut poster = Poster::new(
+            batch.drain(..).collect(),
             config.edge.as_deref(),
             config.post_bytes,
             config.max_post_bytes,
         );
-        batch.clear();
-        counts.too_large.fetch_add(too_large, Relaxed);
-        for (body, n) in bodies {
+        while let Some((body, n)) = poster.next_post() {
+            counts
+                .queued_bytes
+                .fetch_sub(std::mem::take(&mut poster.freed), Relaxed);
+            counts
+                .too_large
+                .fetch_add(std::mem::take(&mut poster.too_large), Relaxed);
             let mut req = client
                 .post(&url)
                 .timeout(config.timeout)
@@ -331,6 +333,8 @@ async fn run(
                 _ => counts.failed.fetch_add(n, Relaxed),
             };
         }
+        counts.queued_bytes.fetch_sub(poster.freed, Relaxed);
+        counts.too_large.fetch_add(poster.too_large, Relaxed);
     }
 }
 
@@ -379,38 +383,93 @@ pub fn posts(
     post_bytes: usize,
     max_post_bytes: usize,
 ) -> (Vec<Vec<u8>>, u64) {
-    let (bodies, too_large) = posts_counted(calls, edge, post_bytes, max_post_bytes);
-    (bodies.into_iter().map(|(b, _)| b).collect(), too_large)
+    let mut poster = Poster::new(
+        calls.iter().cloned().collect(),
+        edge,
+        post_bytes,
+        max_post_bytes,
+    );
+    let mut out = Vec::new();
+    while let Some((body, _)) = poster.next_post() {
+        out.push(body);
+    }
+    (out, poster.too_large)
 }
 
-fn posts_counted(
-    calls: &[Call],
-    edge: Option<&str>,
+/// Cuts calls into posts, one at a time, letting each call go once its copy is written.
+struct Poster<'a> {
+    pending: std::collections::VecDeque<Call>,
+    edge: Option<&'a str>,
     post_bytes: usize,
     max_post_bytes: usize,
-) -> (Vec<(Vec<u8>, u64)>, u64) {
-    let (mut out, mut too_large) = (Vec::new(), 0);
-    let (mut cur, mut n): (Vec<u8>, u64) = (Vec::new(), 0);
-    for c in calls {
-        let one = copy_json(c, edge);
-        if one.len() + 2 > max_post_bytes {
-            too_large += 1;
-            continue;
+    /// A copy written that did not fit in the last post: the next one starts with it.
+    carry: Option<Vec<u8>>,
+    /// Bodies let go since this was last read (for the queue's byte count), and copies too large to post.
+    freed: usize,
+    too_large: u64,
+}
+
+impl<'a> Poster<'a> {
+    fn new(
+        pending: std::collections::VecDeque<Call>,
+        edge: Option<&'a str>,
+        post_bytes: usize,
+        max_post_bytes: usize,
+    ) -> Poster<'a> {
+        Poster {
+            pending,
+            edge,
+            post_bytes,
+            max_post_bytes,
+            carry: None,
+            freed: 0,
+            too_large: 0,
         }
-        if n > 0 && cur.len() + one.len() + 2 > post_bytes {
-            cur.push(b']');
-            out.push((std::mem::take(&mut cur), n));
-            n = 0;
+    }
+
+    /// The next post and the copies in it; None when every call is written.
+    fn next_post(&mut self) -> Option<(Vec<u8>, u64)> {
+        let mut post: Vec<u8> = Vec::new();
+        let mut n = 0u64;
+        loop {
+            let one = match self.carry.take() {
+                Some(one) => one,
+                None => {
+                    let call = self.pending.pop_front()?.taken(&mut self.freed);
+                    let one = copy_json(&call, self.edge);
+                    drop(call); // (the gateway's bodies, let go here)
+                    if one.len() + 2 > self.max_post_bytes {
+                        self.too_large += 1;
+                        continue;
+                    }
+                    one
+                }
+            };
+            if n > 0 && post.len() + one.len() + 2 > self.post_bytes {
+                self.carry = Some(one);
+                break;
+            }
+            post.push(if n == 0 { b'[' } else { b',' });
+            post.extend_from_slice(&one);
+            n += 1;
+            if self.pending.is_empty() {
+                break;
+            }
         }
-        cur.push(if n == 0 { b'[' } else { b',' });
-        cur.extend_from_slice(&one);
-        n += 1;
+        if n == 0 {
+            return None;
+        }
+        post.push(b']');
+        Some((post, n))
     }
-    if n > 0 {
-        cur.push(b']');
-        out.push((cur, n));
+}
+
+impl Call {
+    /// The call, its bodies' bytes added to `freed` (they are let go when it is dropped).
+    fn taken(self, freed: &mut usize) -> Call {
+        *freed += self.request.len() + self.response.len();
+        self
     }
-    (out, too_large)
 }
 
 /// A body as a JSON string; `null` when empty. Bytes that are not UTF-8 are replaced (U+FFFD): such a body is not
@@ -468,6 +527,28 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_post_is_built_only_when_the_last_one_is_out_and_its_calls_are_let_go() {
+        let call = Call {
+            provider: "anthropic",
+            request: Bytes::from(vec![b'x'; 1 << 20]),
+            ..Call::default()
+        };
+        let calls: std::collections::VecDeque<Call> = (0..10).map(|_| call.clone()).collect();
+        let mut poster = Poster::new(calls, None, 3 << 20, 30 << 20);
+        let (_, n) = poster.next_post().unwrap();
+        assert_eq!(n, 2, "two 1 MiB copies fit in a 3 MiB post");
+        // Only what that post needed was taken: the third copy, written, waits; the rest are not written yet.
+        assert_eq!(poster.pending.len(), 7);
+        assert!(poster.carry.is_some());
+        assert_eq!(poster.freed, 3 << 20, "the calls written are let go");
+        let mut posts = 1;
+        while poster.next_post().is_some() {
+            posts += 1;
+        }
+        assert_eq!((posts, poster.freed), (5, 10 << 20));
+    }
 
     #[test]
     fn the_bodies_are_strings_and_the_fields_are_around_them() {
