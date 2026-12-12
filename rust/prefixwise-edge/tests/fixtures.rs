@@ -137,17 +137,24 @@ fn every_fixture_fingerprints_the_same() {
     );
 }
 
-fn turn(input: &Value) -> Option<prefixwise_edge::Turn> {
+fn turn(input: &Value) -> prefixwise_edge::Turn {
     let api = match input["api"].as_str() {
         Some("responses") => prefixwise_edge::Api::Responses,
         _ => prefixwise_edge::Api::Chat,
     };
     let status = input["status"].as_u64().unwrap() as u16;
-    // (A streamed answer is read by the stream reader, which comes with the integration surfaces.)
-    if input["stream"].is_array() {
-        return None;
-    }
-    let response = prefixwise_edge::Response::new(status, input["payload"].clone());
+    let response = match input["stream"].as_array() {
+        // A streamed answer: its lines through the stream reader, split at odd places to test the reassembly.
+        Some(lines) => {
+            let mut reader = prefixwise_edge::StreamReader::new(provider(input), api);
+            let bytes: String = lines.iter().map(|l| l.as_str().unwrap()).collect();
+            for chunk in bytes.as_bytes().chunks(7) {
+                reader.feed(chunk);
+            }
+            reader.finish(status)
+        }
+        None => prefixwise_edge::Response::new(status, input["payload"].clone()),
+    };
     let mut t = prefixwise_edge::Turn::new(
         provider(input),
         api,
@@ -161,7 +168,7 @@ fn turn(input: &Value) -> Option<prefixwise_edge::Turn> {
     }
     t.latency_ms = input["latency_ms"].as_f64();
     t.request_id = input["request_id"].as_str().map(String::from);
-    Some(t)
+    t
 }
 
 #[test]
@@ -186,8 +193,7 @@ fn every_fixture_records_the_same_wire_bytes() {
                 id: input["segment_salt_id"].as_str().unwrap().into(),
             },
         );
-        let Some(turn) = turn(input) else { continue };
-        let record = recorder.build(&turn);
+        let record = recorder.build(&turn(input));
         let wire = record.to_wire_string();
         if wire != case["expected"]["wire"].as_str().unwrap() {
             let got: Value = serde_json::from_str(&wire).unwrap();

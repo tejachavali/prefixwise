@@ -398,7 +398,10 @@ fixture and compare.
 It ports so far: block extraction for Anthropic Messages and OpenAI Chat Completions and Responses, the four hashes
 with their volatile kinds and segment digests, the request facts and the turn record with its wire form (the
 fixture tests compare the bytes sent to the collector), and a sender like `transport.Sender` (one tokio task, a
-bounded queue, batches to `POST /api/v1/ingest`, retries with backoff, drops counted, never blocking the caller). It does not port Gemini, Bedrock, Azure's and Google Cloud's
+bounded queue, batches to `POST /api/v1/ingest`, retries with backoff, drops counted, never blocking the caller),
+a stream reader, and two ways in for a gateway: `Edge::record` (one background thread builds records off the async
+runtime) and a tower layer, which must sit around the outbound provider call, not the inbound route, since a router
+translates the body it receives into the one the provider caches. It does not port Gemini, Bedrock, Azure's and Google Cloud's
 own paths, Anthropic message threads beyond one request, the engine join or the fixes; the crate's README lists
 these and the few inputs where the two can differ.
 

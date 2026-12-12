@@ -203,6 +203,14 @@ impl Sender {
         false
     }
 
+    /// A record lost before it reached the queue (the edge's build queue was full, or building it failed):
+    /// counted as dropped.
+    pub(crate) fn note_dropped(&self, why: &str) {
+        self.shared.dropped.fetch_add(1, Relaxed);
+        self.shared
+            .warn(why, &format!("records are being dropped: {why}"));
+    }
+
     pub fn stats(&self) -> SenderStats {
         let s = &self.shared;
         SenderStats {

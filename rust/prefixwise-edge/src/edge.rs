@@ -29,8 +29,8 @@ const USAGE_COUNTS: [&str; 5] = [
     "cache_creation",
 ];
 
-/// The provider's answer: its HTTP status and its JSON body. For a stream, build `{"id", "model", "usage"}` from
-/// its events (a stream reader comes with the integration surfaces).
+/// The provider's answer: its HTTP status and its JSON body. For a stream, [`crate::StreamReader`] makes one (the
+/// id, model, usage and diagnostics the stream carried).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Response {
     pub status: u16,
