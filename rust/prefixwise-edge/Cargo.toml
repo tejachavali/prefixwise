@@ -1,0 +1,19 @@
+[package]
+name = "prefixwise-edge"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT"
+description = "The Prefixwise edge in-process for Rust gateways: fingerprints LLM requests (hashes, never prompt text) as the Python edge does."
+repository = "https://github.com/tejachavali/prefixwise"
+readme = "README.md"
+keywords = ["llm", "prompt-cache", "anthropic", "openai", "gateway"]
+categories = ["development-tools::debugging", "web-programming"]
+publish = false
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+sha2 = "0.10"
+hmac = "0.12"
+fancy-regex = "0.14"
+unicode-normalization = "0.1"

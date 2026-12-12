@@ -172,6 +172,9 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]}},
 ]
 IMAGE = "iVBORw0KGgo" + "A" * 1400 + "=="
+# A long tool result (a build log), about 120 kB, with dates only at its end: a backtracking regex engine with a
+# search-wide backtrack limit stopped matching the dates there without an error (found in review of the Rust edge).
+LARGE_SOURCE = "".join(f"step {i % 10} of the run: ok\n" for i in range(4500)) + "checked on 2026-11-07 at 10:00.\n" * 3
 # Texts for the volatile masks (fingerprint._MASKS), each where one pattern's edge is: dates with and without a
 # year, in every form the date pattern names; times and zones; ids; paths; numbers; letters and digits outside
 # ASCII (Python's \w and \d are Unicode's); escaped line breaks and backslashes.
@@ -344,7 +347,10 @@ def corpus() -> list[dict]:
                   {"messages": [m for text in MASK_CORPUS for m in ({"role": "user", "content": text},
                                                                     {"role": "assistant", "content": "ok"})]
                    + [{"role": "user", "content": "end"}]}),
-        anthropic("anthropic_image","an image block (base64 over 1 KB: kept out of masking)",
+        anthropic("anthropic_large_tool_result", "a 120 kB tool result with dates at its end: masks on large text",
+                  {"tools": TOOLS, "messages": convo[:2] + [{"role": "user", "content": [
+                      {"type": "tool_result", "tool_use_id": "toolu_01", "content": LARGE_SOURCE}]}]}),
+        anthropic("anthropic_image", "an image block (base64 over 1 KB: kept out of masking)",
                   {"messages": [{"role": "user", "content": [
                       {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": IMAGE}},
                       {"type": "text", "text": "What is in this image from 2026-12-11?"}]}]}),

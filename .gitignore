@@ -18,3 +18,6 @@ experiments/jetty/runs/
 
 # Local research notes (never committed)
 research_notes/
+
+# Rust build output (rust/prefixwise-edge)
+rust/*/target/
