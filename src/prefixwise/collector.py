@@ -309,9 +309,10 @@ class Collector:
         self._seen: OrderedDict = OrderedDict()  # request ids ingested, for idempotent batches
         self.stats = {"records": 0, "failures": 0, "duplicates": 0, "rejected": 0, "errors": 0, "concurrent": 0,
                       "unwritten": 0, "shed": 0}
-        # Per lane, the turns an edge shed under load since the lane's latest judged turn (ingest_shed): the next
-        # judged turn is compared with that one, and says so.
-        self.shed_since: dict[tuple, int] = _SessionMap(MAX_SESSIONS)
+        # Per session, the turns an edge shed under load since its latest judged turn (ingest_shed): the next judged
+        # turn is compared with the one before them, and says so. By session, not lane: a shed record names the model
+        # the answer gave (a dated id), a judged one the model as requested.
+        self.shed_since: dict[str, int] = _SessionMap(MAX_SESSIONS)
         # Rows the ledger's writer could not commit (disk full, locked), by request id: counted, and
         # written as they were judged if their record is delivered again (an edge's retry, the log).
         # Its own lock, taken last and holding nothing: the ledger calls in with its lock held.
@@ -512,8 +513,9 @@ class Collector:
         """A turn an edge shed under load (TurnRecord.shed): its usage, timing and labels, no fingerprints. A row with
         its tokens and cost, so spend stays whole, and no verdict: cause `unknown`, detail `shed_under_load`, and
         evidence that says so with the rate the edge was shedding at (findings.unexplained_share leaves it out). The
-        conversation's state is left as it was: the lane's next judged turn is compared with its latest judged turn
-        and says that turns between them were shed."""
+        conversation's state is left as it was: the session's next judged turn is compared with its latest judged turn
+        and says that turns between them were shed. The row's model is the record's: an edge that sheds reads it from
+        the answer (a dated id where the request named an alias)."""
         provider, usage = rec.provider, rec.usage
         prompt_tokens, cached = normalize_usage(provider, usage)
         parts = breakdown(provider, usage)
@@ -537,8 +539,7 @@ class Collector:
         with self._lock:
             self.ledger.record(entry, at, throttle=False)  # queued in order, as for verdicts
             self.stats["shed"] += 1
-            lane = (rec.session_id, rec.model)
-            self.shed_since[lane] = self.shed_since.get(lane, 0) + 1
+            self.shed_since[rec.session_id] = self.shed_since.get(rec.session_id, 0) + 1
         self.ledger.throttle()
         self.metrics.observe(entry)
         return entry
@@ -1019,7 +1020,7 @@ class Collector:
         if lifetime_evidence == 0 and detail == "cache_key_changed":
             lifetime_evidence = None  # a changed cache key explains the cold read, not the cache's lifetime
         entry.lifetime_evidence = lifetime_evidence
-        shed = self.shed_since.get(lane, 0) if write and state is not None else 0
+        shed = self.shed_since.get(session_id, 0) if write and state is not None else 0
         if shed:  # turns of this lane were shed since the turn this one is compared with (ingest_shed)
             note = (f"{shed} turn{'s' if shed > 1 else ''} before this one {'were' if shed > 1 else 'was'} shed under "
                     "load (not fingerprinted), so it is compared with the latest turn that was judged")
@@ -1033,7 +1034,7 @@ class Collector:
                 self.read_steps.observe(provider, rec.model, cached)
             self.metrics.observe(entry)
             self.stats["records"] += 1
-            self.shed_since.pop(lane, None)
+            self.shed_since.pop(session_id, None)
             if concurrent_verdict:
                 self.stats["concurrent"] += 1
             if result.score:  # a verdict overriding the compared pair is not an (dis)agreement
