@@ -91,6 +91,17 @@ def copy_entry(raw) -> dict | None:
     return entry
 
 
+def _read(raw):
+    """A copy as the replay takes it, or None when it is not one, whatever it holds: one copy that cannot be read
+    is refused and counted, never the others with it."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return copy_entry(raw)
+    except Exception:  # noqa: BLE001 - a copy built to break the reader is refused like any other
+        return None
+
+
 def parse_copies(data: bytes) -> list:
     """The copies in a request body: a JSON array, one JSON object, or NDJSON. Raises ValueError."""
     text = data.decode("utf-8-sig").strip()  # (a byte order mark, as some writers add, is not JSON)
@@ -136,7 +147,7 @@ class Intake:
     def offer(self, copies: list) -> dict:
         """Queue each copy that is one and fits; drop and count the rest. A copy's size, for the byte bound, is
         its own compact JSON. Returns {"queued", "dropped", "rejected"}. Never blocks."""
-        entries = [copy_entry(raw) if isinstance(raw, dict) else None for raw in copies]
+        entries = [_read(raw) for raw in copies]
         valid = [(e, raw) for e, raw in zip(entries, copies) if e is not None]
         for entry, raw in valid:
             entry["size"] = len(json.dumps(raw, separators=(",", ":"), default=str))  # ASCII: chars are bytes

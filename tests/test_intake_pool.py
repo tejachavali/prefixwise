@@ -297,7 +297,7 @@ def test_a_worker_that_fails_as_it_starts_is_retried_with_backoff_and_reported(t
         s = pool.stats()
         w0, w1 = s["workers"]
         assert 2 <= w0["restarts"] <= 5, w0  # 0.25, 0.5, 1, 2 s apart: not 16 times in 4 s
-        assert w0["state"] in ("restarting", "starting") and "fails at start" in (w0["last_error"] or "")
+        assert w0["state"] in ("restarting", "starting") and w0["last_error"] == "RuntimeError"
         assert w1["state"] == "running" and w1["restarts"] == 0
         assert s["degraded"] is True
         copies = _copies(8)
@@ -319,3 +319,125 @@ def test_a_healthy_pool_is_not_degraded(tmp_path):
         assert s["degraded"] is False and [w["state"] for w in s["workers"]] == ["running", "running"]
     finally:
         pool.close()
+
+
+def _keep_offering(pool, seconds):
+    """Copies of new conversations without a session (all to worker 0), every 0.1 s, for `seconds`."""
+    end, n = time.monotonic() + seconds, 0
+    while time.monotonic() < end:
+        batch = _conversation(1000 + n)[:1]
+        batch[0]["request_headers"] = {}
+        pool.offer(batch)
+        n += 1
+        time.sleep(0.1)
+    return n
+
+
+def test_a_worker_that_dies_soon_after_it_starts_working_backs_off_and_shows_degraded(tmp_path):
+    """Adversarial: the worker starts, reports, and dies 0.7 s later, again and again. One report is not proof it
+    works: the streak ends only after it stays up STABLE_SECONDS. So its waits grow, the intake shows degraded,
+    and once it has failed twice in a row its copies are dropped and counted, not handed to it and lost."""
+    led = Ledger(str(tmp_path / "l.db"))
+    pool = IntakePool(Collector(led, PriceTable.load()), workers=2, window=0.2, hmac_key=b"k",
+                      _die_after={0: 0.7})
+    try:
+        sent = _keep_offering(pool, 12.0)
+        s = pool.stats()
+        w0 = s["workers"][0]
+        assert w0["failures_in_a_row"] >= 3 and s["degraded"] is True, w0
+        assert w0["restarts"] <= 7, w0  # (0.25, 0.5, 1, 2, 4 s ...: not 14 times)
+        assert s["lost"] <= 30, s  # at most what it took before its second failure in a row
+        assert s["dropped"] >= sent - 60, s
+    finally:
+        pool.close(timeout=5)
+
+
+@pytest.mark.parametrize("field,bad", [("status", float("nan")), ("status", float("inf")), ("status", 10 ** 400),
+                                       ("start_time", float("nan")), ("end_time", float("inf")),
+                                       ("start_time", 10 ** 400)])
+def test_a_copy_whose_numbers_are_not_numbers_is_refused_alone(tmp_path, field, bad):
+    """Python's json reads NaN, Infinity and integers of any size: such a copy is refused, counted, and kills
+    nothing."""
+    copies = _copies(2)
+    led = Ledger(str(tmp_path / "l.db"))
+    pool = IntakePool(Collector(led, PriceTable.load()), workers=2, window=0.2, hmac_key=b"k")
+    try:
+        pool.offer([dict(copies[0], **{field: bad})] + copies)
+        end = time.monotonic() + 15
+        while time.monotonic() < end and (pool.stats()["held"] or pool.stats()["rejected"] < 1):
+            time.sleep(0.05)
+        s = pool.stats()
+        assert s["rejected"] == 1 and s["lost"] == 0 and s["restarts"] == 0, s
+        assert all(w["state"] == "running" for w in s["workers"])
+    finally:
+        pool.close()
+    assert len(_rows(led)) == len(copies)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), 10 ** 400])
+def test_the_one_process_intake_refuses_such_a_copy_and_answers(tmp_path, bad):
+    copies = _copies(2)
+    led = Ledger(str(tmp_path / "l.db"))
+    intake = Intake(Collector(led, PriceTable.load()), window=0.2, hmac_key=b"k")
+    try:
+        out = intake.offer([dict(copies[0], status=bad)] + copies)
+        assert out["rejected"] == 1 and out["queued"] == len(copies)
+        _settle(intake, len(copies))
+    finally:
+        intake.close()
+    assert len(_rows(led)) == len(copies)
+
+
+def test_health_shows_the_kind_of_error_not_its_text(tmp_path):
+    """/health is not behind the token: an exception's message can name paths or settings. It shows the
+    exception's class; stderr has the whole message."""
+    pool = IntakePool(Collector(Ledger(str(tmp_path / "l.db")), PriceTable.load()), workers=2, hmac_key=b"k",
+                      _fail_at_start={0})
+    try:
+        time.sleep(1.5)
+        assert pool.stats()["workers"][0]["last_error"] == "RuntimeError"
+    finally:
+        pool.close()
+
+
+def test_the_latest_error_is_reported_not_the_first(tmp_path):
+    pool = IntakePool(Collector(Ledger(str(tmp_path / "l.db")), PriceTable.load()), workers=2, hmac_key=b"k",
+                      _fail_at_start={0})
+    try:
+        time.sleep(1.5)
+        assert pool.stats()["workers"][0]["last_error"] == "RuntimeError"
+        pool._options["fail_at_start"] = set()  # (it starts the next time; then it is killed)
+        end = time.monotonic() + 15
+        while pool.stats()["workers"][0]["state"] != "running" and time.monotonic() < end:
+            time.sleep(0.05)
+        os.kill(pool._procs[0].pid, signal.SIGKILL)
+        end = time.monotonic() + 5
+        while pool.stats()["workers"][0]["last_error"] == "RuntimeError" and time.monotonic() < end:
+            time.sleep(0.05)
+        assert pool.stats()["workers"][0]["last_error"] == "exit code -9"
+    finally:
+        pool.close()
+
+
+def test_a_dead_workers_last_stats_do_not_count_for_the_next_one(tmp_path):
+    """Stats still in the outbox from a worker that died must not overwrite its replacement's (each start has its
+    own number)."""
+    pool = IntakePool(Collector(Ledger(str(tmp_path / "l.db")), PriceTable.load()), workers=2, hmac_key=b"k")
+    try:
+        time.sleep(1.0)
+        gen = pool._gen[0]
+        pool._outbox.put(("stats", 0, gen - 1, {"received": 999, "judged": 999}, {}))  # (from an earlier start)
+        time.sleep(0.5)
+        assert pool._worker[0][0].get("received", 0) != 999
+    finally:
+        pool.close()
+
+
+def test_close_does_not_wait_for_a_goodbye_from_a_dead_worker(tmp_path):
+    pool = IntakePool(Collector(Ledger(str(tmp_path / "l.db")), PriceTable.load()), workers=2, hmac_key=b"k")
+    time.sleep(1.0)
+    os.kill(pool._procs[0].pid, signal.SIGKILL)
+    pool._procs[0].join(5)
+    start = time.monotonic()
+    pool.close(timeout=5)
+    assert time.monotonic() - start < 4
