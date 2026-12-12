@@ -331,3 +331,45 @@ def test_trace_context_reaches_the_upstream_and_the_span_names_it(spans):
     a = dict(spans()[0].attributes)
     assert a["server.address"] == "127.0.0.1" and a["server.port"] == up.server_address[1]
     assert a["openai.response.service_tier"] == "default" and a["gen_ai.response.finish_reasons"] == ("stop",)
+
+
+@pytest.mark.parametrize("where", ["field", "header"])
+def test_a_copys_span_joins_the_gateways_trace(spans, tmp_path, where):
+    """The copy intake on collect: a copy carrying the gateway's W3C traceparent (in its headers, or as a
+    top-level field) gets its span in that trace, parented by the gateway's span, timed at the call's own times,
+    with the verdict and, on a miss that was waste, what it cost."""
+    from prefixwise.intake import Intake
+
+    collector = PrefixwiseProxy(ledger_path=str(tmp_path / "c.db"), mock=True, hmac_key=b"", engine="",
+                                kv_events="", fixes=(), otel="", collector_url="", azure_deployments="").collector
+    intake = Intake(collector, hmac_key=b"", window=0.0, otel="genai")
+    start = time.time() - 60
+    body = {"model": "claude-haiku-5-5", "max_tokens": 8, "system": [{"type": "text", "text": SYSTEM,
+                                                                      "cache_control": {"type": "ephemeral"}}],
+            "messages": [{"role": "user", "content": "hi"}]}
+
+    def response(i, read, write):
+        return {"id": f"msg_{i}", "type": "message", "content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": 9, "cache_read_input_tokens": read, "cache_creation_input_tokens": write,
+                          "output_tokens": 2}}
+
+    tp = {"traceparent": f"00-{TRACE_ID}-00f067aa0ba902b7-01"}
+    copies = []
+    for i, (t, read, write) in enumerate([(start, 0, 1200), (start + 10, 0, 1200)]):  # then the same, unread
+        copy = {"provider": "anthropic", "start_time": t, "end_time": t + 2, "request": body,
+                "response": response(i, read, write), "request_headers": {"x-prefixwise-session-id": "s1"}}
+        if where == "field":
+            copy.update(tp)
+        else:
+            copy["request_headers"].update(tp)
+        copies.append(copy)
+    intake.offer(copies)
+    intake.close()
+    first, second = spans()
+    for span in (first, second):
+        assert format(span.context.trace_id, "032x") == TRACE_ID
+        assert format(span.parent.span_id, "016x") == "00f067aa0ba902b7"
+    assert first.attributes["prefixwise.cache.cause"] == "first_write"
+    assert abs(first.start_time / 1e9 - start) < 0.01 and abs(first.end_time / 1e9 - (start + 2)) < 0.01
+    a = dict(second.attributes)
+    assert a["prefixwise.cache.legit"] is False and a["prefixwise.cache.avoidable_cost_usd"] > 0

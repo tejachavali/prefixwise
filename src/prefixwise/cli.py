@@ -174,7 +174,7 @@ def cmd_collect(args) -> int:
     ledger = args.ledger or os.environ.get("PREFIXWISE_LEDGER_PATH") or DEFAULT_LEDGER
     try:
         serve(host=args.host, port=args.port, ledger_path=ledger, prices=args.prices,
-              allow_unauthenticated=args.allow_unauthenticated, otel="", collect_only=True,
+              allow_unauthenticated=args.allow_unauthenticated, otel=args.otel, collect_only=True,
               log_url=args.log, log_partitions=args.partitions, sinks=args.sink)
     except (ValueError, ImportError, OSError, OverflowError) as exc:  # bad --partitions, --sink or port; no redis-py
         sys.exit(f"prefixwise: {_listen_error(exc, args.host, args.port)}")
@@ -1166,6 +1166,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sink", action="append", metavar="URL",
                    help="also send every row to a sink (repeatable): file:///path.jsonl, or "
                         "clickhouse://user:pass@host:8123/db.table (default: $PREFIXWISE_SINKS, comma-separated)")
+    p.add_argument("--otel", action="store_const", const="genai", default=None,
+                   help="export a span per copy the intake judges over OpenTelemetry, in the gateway's trace when "
+                        "the copy carries its traceparent (OTLP, configured by OTEL_* variables; needs: pip install "
+                        "'prefixwise[otel]'). Default: $PREFIXWISE_OTEL, else off")
     ledger_opt(p)
     p.set_defaults(func=cmd_collect)
 
