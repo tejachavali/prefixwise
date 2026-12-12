@@ -499,6 +499,20 @@ class BlockFingerprint:
     # block's identity (two fingerprints of one block compare equal under any salt). On the wire it
     # rides in `volatile` (records.SEGMENTS_TAG), never as a key of its own.
     segments: str = field(default="", compare=False, repr=False)
+    # Where the previous turn's cache entry ends, when it ends inside this message: set on the one message that
+    # carries the request's last cache marker on a content block before its last one (proxy.breakpoint_head).
+    # The identity (block_identity) of the message cut after that block: Anthropic caches the prompt up to and
+    # including the marked block, so the blocks after it were never cached, and a next turn that sends the
+    # message without them (or with others after the same cut) still reads the entry. "" for every other block.
+    # Not part of the block's identity. On the wire it rides in `volatile` (records.HEAD_TAG).
+    head: str = field(default="", compare=False, repr=False)
+
+
+def block_identity(fp: "BlockFingerprint") -> str:
+    """One digest of a block's raw, canonical and masked hashes together: two blocks with the same identity are
+    the same block as the classifier compares blocks (classifier._same). Made from the hashes alone, so a
+    collector can make it from a record; keyed when they are."""
+    return hashlib.sha256(f"{fp.raw}:{fp.canonical}:{fp.masked}".encode("ascii")).hexdigest()
 
 
 @dataclass

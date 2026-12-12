@@ -12,6 +12,7 @@ use crate::pyjson::{self, float_value, Style};
 pub const RECORD_VERSION: i64 = 1;
 const UNSPACED_TAG: &str = "unspaced:";
 const SEGMENTS_TAG: &str = "segments:";
+const HEAD_TAG: &str = "head:";
 const INSTRUCTIONS_TAG: &str = "instructions:top-level";
 const WAITED_TAG: &str = "waited:";
 const WAIT_TOOL_TAG: &str = "wait-tool:";
@@ -233,6 +234,9 @@ impl TurnRecord {
         }
         if !b.segments.is_empty() {
             volatile.push(s(&format!("{SEGMENTS_TAG}{}", b.segments)));
+        }
+        if !b.head.is_empty() {
+            volatile.push(s(&format!("{HEAD_TAG}{}", b.head)));
         }
         // (`volatile` sits between hmac and token_estimate in the dataclass)
         let mut ordered = Map::new();

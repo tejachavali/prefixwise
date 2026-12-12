@@ -30,11 +30,35 @@ pub use record::{TurnRecord, RECORD_VERSION};
 pub use sender::{NoRuntime, Sender, SenderConfig, SenderStats, INGEST_PATH};
 pub use stream::StreamReader;
 
-/// Every block of a request, fingerprinted: what the edge records for its prompt.
+/// Every block of a request, fingerprinted: what the edge records for its prompt (`proxy.fingerprint_request`),
+/// with `head` set on the message the request's cache entry ends inside of.
 pub fn fingerprint_request(
     fingerprinter: &Fingerprinter,
     provider: Provider,
     body: &json::Value,
 ) -> Vec<BlockFingerprint> {
-    fingerprinter.fingerprint_blocks(&extract_blocks(body, provider))
+    fingerprint_pairs(
+        fingerprinter,
+        provider,
+        body,
+        &extract_blocks(body, provider),
+    )
+}
+
+/// `fingerprint_request` from blocks the caller already extracted from `body`.
+pub(crate) fn fingerprint_pairs(
+    fingerprinter: &Fingerprinter,
+    provider: Provider,
+    body: &json::Value,
+    pairs: &[(String, json::Value)],
+) -> Vec<BlockFingerprint> {
+    let mut fps = fingerprinter.fingerprint_blocks(pairs);
+    if let Some((at, role, value)) = blocks::breakpoint_head(body, provider) {
+        if at < fps.len() {
+            fps[at].head = fingerprinter
+                .fingerprint_block(&role, at, &value)
+                .identity();
+        }
+    }
+    fps
 }

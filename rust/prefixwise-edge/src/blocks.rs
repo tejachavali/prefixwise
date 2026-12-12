@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use crate::json::{Map, Value};
 use fancy_regex::Regex;
 
-use crate::fingerprint::without_cache_markers;
+use crate::fingerprint::{cache_markers, without_cache_markers};
 use crate::py;
 
 /// The provider a request was sent to, by the shape of its API.
@@ -95,6 +95,49 @@ pub fn extract_blocks(body: &Value, provider: Provider) -> Vec<(String, Value)> 
         }
     }
     blocks
+}
+
+fn has_markers(value: &Value) -> bool {
+    let mut out = Vec::new();
+    cache_markers(value, &mut out);
+    !out.is_empty()
+}
+
+/// `proxy.breakpoint_head`: (index in `extract_blocks`, role, value) of the message cut where the request's cache
+/// entry ends, when it ends inside a message: the last cache marker sits on a content block of a message that is
+/// not the message's last block. The value is normalised as `extract_blocks` normalises a message. Anthropic only.
+pub fn breakpoint_head(body: &Value, provider: Provider) -> Option<(usize, String, Value)> {
+    if provider != Provider::Anthropic || py::opt_truthy(py::get(body, "cache_control")) {
+        return None;
+    }
+    let raw = extract_blocks_raw(body, provider);
+    let last = (0..raw.len()).rev().find(|&k| has_markers(&raw[k].1))?;
+    let (role, message) = &raw[last];
+    if role != "messages" && role != "tool_results" {
+        return None;
+    }
+    let map = message.as_object()?;
+    let content = map.get("content")?.as_array()?;
+    let j = (0..content.len()).rev().find(|&k| {
+        matches!(
+            content[k].as_object().and_then(|b| b.get("cache_control")),
+            Some(Value::Object(_))
+        )
+    })?;
+    if j + 1 == content.len() || has_markers(&Value::Array(content[j + 1..].to_vec())) {
+        return None;
+    }
+    let mut cut = map.clone();
+    cut.insert("content".into(), Value::Array(content[..=j].to_vec()));
+    let mut value = anthropic_text_blocks(role, without_cache_markers(&Value::Object(cut)));
+    let model = py::get(body, "model")
+        .filter(|m| py::truthy(m))
+        .map(py::str_of)
+        .unwrap_or_default();
+    if !keeps_thinking(&model) {
+        value = without_thinking(value);
+    }
+    Some((last, role.clone(), value))
 }
 
 fn without_thinking(value: Value) -> Value {

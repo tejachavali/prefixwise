@@ -367,6 +367,31 @@ def corpus() -> list[dict]:
         anthropic("anthropic_sorted_key_string_then_marker", "#313 the other way: a string, then the same message "
                   "as a sorted-key marker block", t2_reverse(),
                   payload=anthropic_payload(model="claude-haiku-5-5", inp=60, read=2000, write=40)),
+        anthropic("anthropic_block_after_marker", "a router's instruction block after the marked block of the newest "
+                  "message (Nasiko, compression on): the message carries `head:`, where its cache entry ends",
+                  {**t2, "messages": t2["messages"][:-1] + [
+                      {"content": [{"cache_control": CC, "text": "q2", "type": "text"},
+                                   {"text": "Answer concisely.", "type": "text"}], "role": "user"}]},
+                  payload=anthropic_payload(model="claude-haiku-5-5", inp=60, read=2000, write=40)),
+        anthropic("anthropic_tool_result_after_marker", "a tool result marked, a text block after it, on a model "
+                  "that drops thinking: `head:` on the cut message (a tool-result turn once cut)",
+                  {"model": "claude-sonnet-4-5", "messages": [
+                      {"role": "user", "content": "Look it up."},
+                      {"role": "assistant", "content": [
+                          {"type": "thinking", "thinking": "lookup", "signature": "c2ln"},
+                          {"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {"id": "NW-1"}}]},
+                      {"role": "user", "content": [
+                          {"type": "tool_result", "tool_use_id": "toolu_1", "content": "shipped",
+                           "cache_control": CC},
+                          {"type": "text", "text": "Answer concisely."}]}]},
+                  payload=anthropic_payload(model="claude-sonnet-4-5", inp=60, write=2000)),
+        anthropic("anthropic_marker_then_nested_marker", "a marker inside a later block's tool result: no `head:` "
+                  "(the entry ends inside that block's own content)",
+                  {"messages": [{"role": "user", "content": [
+                      {"type": "text", "text": "first", "cache_control": CC},
+                      {"type": "tool_result", "tool_use_id": "toolu_1",
+                       "content": [{"type": "text", "text": "x", "cache_control": CC}]},
+                      {"type": "text", "text": "after"}]}]}),
         anthropic("anthropic_nfc", "precomposed text: the canonical hash equals the NFD case's",
                   {"system": "caf\u00e9 na\u00efve", "messages": [{"role": "user", "content": "\u00c5ngstr\u00f6m"}]}),
         anthropic("anthropic_nfd", "decomposed text: a different raw hash, the same canonical hash as the NFC case",

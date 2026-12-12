@@ -483,7 +483,8 @@ impl Recorder {
                 let mut usage = or_empty(dget(&payload, "usage")?);
                 normalize_usage(provider, &usage)?;
                 let pairs = extract_blocks(judged, provider);
-                let mut blocks = self.fingerprinter.fingerprint_blocks(&pairs);
+                let mut blocks =
+                    crate::fingerprint_pairs(&self.fingerprinter, provider, judged, &pairs);
                 if thread_lane {
                     for ((role, value), fp) in pairs.iter().zip(blocks.iter_mut()) {
                         if role == "messages"

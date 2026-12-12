@@ -201,7 +201,7 @@ The Python edge is the reference. `tools/edge_fixtures.py` (repository root) run
 fixed key, salt and clock and saves what it built, byte for byte, as
 [conformance fixtures](https://github.com/tejachavali/prefixwise/blob/main/tests/edge_fixtures/README.md). `cargo test` replays every fixture through this crate
 and compares: the blocks extracted from each request, each block's four hashes (`raw`, `canonical`, `masked`,
-`unspaced`), its size, its volatile kinds and its segment digests, and the record's wire bytes as the Python edge
+`unspaced`), its size, its volatile kinds, its segment digests and its `head`, and the record's wire bytes as the Python edge
 sends them (`json.dumps(record.to_dict())`). Sequence fixtures (`tests/edge_fixtures/sequences`) run several turns
 through one Python edge, with the order each was sent, began answering and ended, and this crate must record each
 turn the same: calls that overlap, other sessions' writes, prefixes that differ only in a date or an id, a failed
@@ -251,7 +251,7 @@ What makes that hold:
 |---|---|
 | Anthropic Messages | blocks in prefix order (tools, system, messages), cache markers removed (a `cache_control` inside a schema or a tool call's input is content and stays), a string and a block of only `type` and `text` as one form, thinking dropped on the models that drop it |
 | OpenAI Chat Completions, Responses | tools, the leading system and developer messages (or `instructions`), the conversation; a function call's output as a tool result |
-| Hashes | all four, keyed with the per-install key when set; volatile kinds; segment digests of large system and tool blocks (keyed with a random per-process salt, never sent) |
+| Hashes | all four, keyed with the per-install key when set; volatile kinds; segment digests of large system and tool blocks (keyed with a random per-process salt, never sent); where the cache entry ends inside a message (`head:`, on the message whose last marker sits on a content block before its last one) |
 | The record | a response Python cannot read (a usage value its `int()` refuses, a usage or payload that is not an object) recorded as `not_recorded`, as the Python edge records it; the request facts (prefix keys, positions and breakpoints, per-message digests, cache key, wait tool, what the turn waited on), parameter digests, the cache lifetime, usage facts, server-side fallback, the provider's own miss reason, failure records (with the owner tags' carrier block), and identity from headers and body as the proxy reads it (session, agent, task, Claude Code's session, an end-user id, owner labels, the credential's digest) |
 | Streams | Anthropic's `message_start` / `message_delta` / `message_stop`, OpenAI chat's usage chunk (with `stream_options.include_usage`) and `[DONE]`, Responses' `response.completed`; an error event or a stream that ends before the model finished is a failure (`upstream_dropped`), as in the Python edge |
 | Other calls | what one turn's record says about the edge's other calls (`fanout_age`, `shared_age` and `shared_write_pos`, `volatile_shared_*`), with the proxy's rules: requests in flight forgotten after 60 seconds, a failed call not counted as a write, 10,000 prefixes remembered per map, the least recently stored going first; per edge process, as each Python edge keeps its own |

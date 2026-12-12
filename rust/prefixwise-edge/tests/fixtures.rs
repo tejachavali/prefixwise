@@ -63,6 +63,7 @@ fn fingerprint_dicts(fps: &[prefixwise_edge::BlockFingerprint]) -> Value {
                     "role": b.role, "index": b.index, "raw": b.raw, "canonical": b.canonical, "masked": b.masked,
                     "byte_length": b.byte_length, "hmac": b.hmac, "volatile": b.volatile, "token_estimate": null,
                     "rebuilt": b.rebuilt, "rendered": b.rendered, "unspaced": b.unspaced, "segments": b.segments,
+                    "head": b.head,
                 }))
             })
             .collect(),
