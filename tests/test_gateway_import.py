@@ -10,7 +10,7 @@ import random
 
 import pytest
 
-from prefixwise.gateway_import import _Clock, _replay_clock, parse_time, read_log, replay
+from prefixwise.gateway_import import _Clock, parse_time, read_log, replay
 from prefixwise.ledger import Ledger
 from prefixwise.proxy import PrefixwiseProxy
 from test_invariants import MUTATIONS, _append_turn, _body
@@ -59,18 +59,18 @@ def _traffic(seed, n_turns=8):
 
 def _live(traffic, ledger_path):
     clock = _Clock()
-    with _replay_clock(clock):
-        p = PrefixwiseProxy(ledger_path=ledger_path, mock=False, upstream_url="http://live.invalid",
-                            engine="", kv_events="", fixes=(), otel="", collector_url="")
-        for e in traffic:
-            clock.now = e["start"]
+    p = PrefixwiseProxy(ledger_path=ledger_path, mock=False, upstream_url="http://live.invalid",
+                        engine="", kv_events="", fixes=(), otel="", collector_url="")
+    p.clock = clock  # the live proxy, at each request's logged start and end
+    for e in traffic:
+        clock.now = e["start"]
 
-            def fake(provider, body, request_id, session_id, client_headers, api="chat", e=e):
-                clock.now = e["end"]
-                return 200, e["response"]
-            p._forward = fake
-            p.handle(e["provider"], e["body"], dict(e["headers"]))
-        p.close()
+        def fake(provider, body, request_id, session_id, client_headers, api="chat", e=e):
+            clock.now = e["end"]
+            return 200, e["response"]
+        p._forward = fake
+        p.handle(e["provider"], e["body"], dict(e["headers"]))
+    p.close()
 
 
 def _rows(path):
