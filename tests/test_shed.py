@@ -121,3 +121,33 @@ def test_replay_skips_a_shed_record():
     col = Collector(led, PriceTable.load())
     assert col.ingest_many([_wire()], replay=True)["accepted"] == 1
     assert _rows(led) == []
+
+
+def test_the_note_reaches_the_next_judged_turn_when_the_shed_row_names_the_dated_model():
+    """An edge that sheds reads the model from the answer (claude-sonnet-4-5-20250929); the judged turns name the
+    model as requested (claude-sonnet-4-5). The note follows the session, not the model's spelling."""
+    led = Ledger(":memory:")
+    col = Collector(led, PriceTable.load())
+    col.ingest(_judged("r1", "hi", {"input_tokens": 1000, "cache_read_input_tokens": 0,
+                                    "cache_creation_input_tokens": 0, "output_tokens": 5}, at=10.0))
+    wire = _wire("r2")
+    wire["model"] = "claude-sonnet-4-5-20250929"
+    col.ingest_many([wire])
+    col.ingest(_judged("r3", "hi", {"input_tokens": 0, "cache_read_input_tokens": 1000,
+                                    "cache_creation_input_tokens": 0, "output_tokens": 5}, at=30.0))
+    assert "shed under load" in _rows(led)[2][2]
+
+
+def test_the_report_says_turns_were_not_judged_because_they_were_shed(tmp_path, capsys):
+    from prefixwise.cli import main
+    path = str(tmp_path / "l.db")
+    led = Ledger(path)
+    col = Collector(led, PriceTable.load())
+    col.ingest(_judged("r1", "hi", {"input_tokens": 1000, "cache_read_input_tokens": 0,
+                                    "cache_creation_input_tokens": 0, "output_tokens": 5}, at=10.0))
+    col.ingest_many([_wire("r2"), _wire("r3", at=21.0)])
+    led.flush()
+    main(["report", "--ledger", path])
+    out = capsys.readouterr().out
+    assert "Not judged: 2 requests shed under load" in out
+    assert "Cause not determined" not in out  # they were not judged at all

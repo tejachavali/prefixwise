@@ -448,13 +448,18 @@ containers:
     resources: {requests: {cpu: "2"}, limits: {cpu: "2"}}
   - name: prefixwise
     image: prefixwise:latest
-    args: ["collect", "--port", "8081", "--ledger", "/data/prefixwise.db",
-           "--sink", "clickhouse://user:pass@clickhouse:8123/prefixwise.rows"]
-    resources: {requests: {cpu: "500m", memory: 512Mi}, limits: {cpu: "1", memory: 1Gi}}
+    args: ["collect", "--port", "8081", "--ledger", "/data/prefixwise.db"]
+    env:
+      # the sink's URL holds its password: from a Secret, never in args (they show in `ps` and the pod spec)
+      - {name: PREFIXWISE_SINKS, valueFrom: {secretKeyRef: {name: prefixwise-sink, key: url}}}
+      - {name: PREFIXWISE_INTAKE_BYTES, value: "268435456"}   # 256 MB of copies' JSON held (the default)
+    resources: {requests: {cpu: "1", memory: 1Gi}, limits: {cpu: "1", memory: 2Gi}}
     volumeMounts: [{name: data, mountPath: /data}]
 volumes:
   - {name: data, emptyDir: {}}
 ```
+
+Size the collector's memory limit to what the intake may hold: `PREFIXWISE_INTAKE_BYTES` of copies' JSON (256 MB by default), parsed (about 1.2 times its size for typical chat bodies, measured on the benchmark's conversations; more for JSON of many small values), plus the process itself and its conversation state (a few hundred MB). A limit below that gets the collector killed under load, and the copies it held are lost. Lower `PREFIXWISE_INTAKE_BYTES` to fit a smaller limit: past it, copies are dropped and counted.
 
 On one host without Kubernetes, the same separation comes from pinning: the gateway on its cores and the collector on others (`taskset -c 0-1 my-router`, `taskset -c 2 prefixwise collect`), or a cgroup per service. A Rust gateway that runs the edge crate in its own process can do the same for the crate's threads (`Options::on_thread_start` in the crate's README).
 
