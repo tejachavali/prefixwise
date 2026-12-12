@@ -19,7 +19,7 @@
 //! An answer whose body is dropped before it ended (the client left) is recorded as `client_disconnected` with
 //! status 499 unless what arrived is already whole, as the Python edge records it; an error from the body is
 //! `upstream_dropped`; a call the provider never answered (the service returned an error) is
-//! `prefixwise_proxy_error` with status 502.
+//! `prefixwise_proxy_error` with status 502, and one dropped before the provider answered is `client_disconnected`.
 //!
 //! The API is told by the path: `/v1/messages` (Anthropic: `.../v1/messages` or exactly `/messages`),
 //! `/chat/completions` and `/responses` (OpenAI), with any prefix. Other calls pass through unrecorded.
@@ -121,7 +121,9 @@ impl Call {
     pub(crate) fn into_turn(self) -> Option<Turn> {
         let body: Value = serde_json::from_slice(&self.request).ok()?;
         let response = match self.status {
-            None => Response::failed(502, "prefixwise_proxy_error"),
+            None if self.broken => Response::failed(502, "prefixwise_proxy_error"),
+            // (the call was dropped before the provider answered: the client left, a timeout above the layer)
+            None => Response::failed(499, "client_disconnected"),
             Some(status) if self.broken => Response::failed(status, "upstream_dropped"),
             Some(status) if self.streamed && status < 400 => {
                 let mut reader = StreamReader::new(self.provider, self.api);
@@ -254,8 +256,15 @@ where
             })));
         }
         let future = self.inner.call(req);
+        // Recorded even when this future is dropped before the provider answers (Unanswered's Drop).
+        let mut waiting = Unanswered {
+            call,
+            edge: edge.clone(),
+        };
         Box::pin(async move {
-            match future.await {
+            let outcome = future.await;
+            let call = waiting.call.take();
+            match outcome {
                 Ok(resp) => {
                     if let Some(c) = &call {
                         edge.hint(Job::Started(c.request_id.clone()));
@@ -276,13 +285,29 @@ where
                     }))
                 }
                 Err(e) => {
-                    if let Some(c) = call {
+                    if let Some(mut c) = call {
+                        c.broken = true; // (never reached the provider: the service failed)
                         c.finish(&edge);
                     }
                     Err(e)
                 }
             }
         })
+    }
+}
+
+/// A call whose provider has not answered yet: recorded as `client_disconnected` if it is dropped so (so the edge
+/// does not count it in flight, for others with its prefix, until it is forgotten).
+struct Unanswered {
+    call: Option<Call>,
+    edge: Arc<Edge>,
+}
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        if let Some(call) = self.call.take() {
+            call.finish(&self.edge);
+        }
     }
 }
 

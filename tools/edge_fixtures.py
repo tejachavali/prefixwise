@@ -13,7 +13,7 @@ blocks it extracted, their fingerprints, the request facts, the record (`TurnRec
 A sequence is several turns through one edge, driven by events in a fixed order (sent, answer began, answer ended),
 for what one turn's record says about the edge's other requests (run_sequence).
 
-Another edge (the Rust crate in rust/prefixwise-edge) replays every case and produce the same wire
+Another edge (the Rust crate in rust/prefixwise-edge) replays every case and produces the same wire
 bytes. tests/test_edge_fixtures.py runs --check, so a change to the Python edge that changes a record shows up as a
 fixture change in the same pull request. The bodies are built by hand in the shapes the tests and the providers'
 docs use; none is a captured prompt.
@@ -163,7 +163,8 @@ def fixture(case: dict) -> dict:
 def run_sequence(inputs: dict) -> list[dict]:
     """The records one edge makes of several turns, driven by events in a fixed order: `send` (the request goes
     upstream: proxy.prepare at that time), `first_byte` (proxy.response_started) and `done` (finalize, or
-    record_failure for an error, at that time). What one turn's record says about the others (a request with the same
+    record_failure for an error, at that time); or `record` (sent and ended at the two times given, recorded only
+    when it ended, as prefixwise.wrap records it). What one turn's record says about the others (a request with the same
     prefix still in flight, another session's write, another session's prefix that differs only in volatile values)
     depends on this order. One record per `done`, in that order."""
     proxy = proxy_mod.PrefixwiseProxy(hmac_key=(inputs["hmac_key"] or "").encode(), mock=True, fixes="",
@@ -182,6 +183,25 @@ def run_sequence(inputs: dict) -> list[dict]:
                 ctx = ctxs[i] = proxy.prepare(turn["provider"], copy.deepcopy(turn["body"]), dict(turn["headers"]),
                                               api=turn["api"])
                 ctx.pop("t0", None)
+            elif op == "record":
+                # Recorded only when it ended, as prefixwise.wrap records (sdk.Recorder.record): prepared at its
+                # end, then its send time set on its facts, its answer begun and finalized at once.
+                sent, done = at
+                clock[0] = done
+                proxy_mod.uuid.uuid4 = lambda rid=turn["request_id"]: uuid.UUID(rid)
+                ctx = ctxs[i] = proxy.prepare(turn["provider"], copy.deepcopy(turn["body"]), dict(turn["headers"]),
+                                              api=turn["api"])
+                ctx.pop("t0", None)
+                ctx["span_start"], ctx["span_end"] = sent, done  # (sdk.Recorder.record, given its times)
+                ctx["facts"].sent_at = sent
+                proxy.response_started(ctx)
+                status, payload = turn["status"], copy.deepcopy(turn["payload"])
+                if status >= 400:
+                    proxy.record_failure(ctx, status, payload)
+                else:
+                    finalize(proxy, ctx, status, payload)
+                rec = proxy.collector.records[-1]
+                out.append({"turn": i, "record": rec.to_dict(), "wire": json.dumps(rec.to_dict())})
             elif op == "first_byte":
                 proxy.response_started(ctxs[i])
             elif op == "done":
@@ -688,12 +708,14 @@ def sequences() -> list[dict]:
                    seq_turn(4, "s4", SYS)],
          "events": [["send", 0, T], ["done", 0, T + 1], ["send", 1, T + 2], ["send", 2, T + 63],
                     ["done", 2, T + 64], ["send", 3, T + 65], ["done", 3, T + 66], ["done", 1, T + 70]]},
-        {"name": "after_the_fact", "about": "calls recorded only when they end (send and done together, as "
-                                            "prefixwise.wrap and the LiteLLM callback record them)",
+        {"name": "after_the_fact", "about": "calls recorded only when they end, as prefixwise.wrap and the LiteLLM "
+                                            "callback record them: judged at their end, timed from their send; "
+                                            "the second overlaps the first and is not a fanout",
          "turns": [seq_turn(1, "s1", SYS), seq_turn(2, "s2", SYS, read=2400, write=0),
-                   seq_turn(3, "s3", LONG_SYSTEM + "Today is 2026-12-14. Session token 7f3a9c21.")],
-         "events": [["send", 0, T], ["done", 0, T], ["send", 1, T + 20], ["done", 1, T + 20],
-                    ["send", 2, T + 40], ["done", 2, T + 40]]},
+                   seq_turn(3, "s3", LONG_SYSTEM + "Today is 2026-12-14. Session token 7f3a9c21."),
+                   seq_turn(4, "s4", SYS)],
+         "events": [["record", 0, T, T + 3], ["record", 1, T + 1, T + 4.5], ["record", 2, T + 40, T + 47],
+                    ["record", 3, T + 45, T + 46]]},
     ]
 
 

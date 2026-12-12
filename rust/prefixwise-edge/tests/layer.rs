@@ -376,3 +376,63 @@ async fn a_call_sent_while_another_with_its_prefix_waits_has_a_fanout_age() {
         .as_f64()
         .is_some_and(|x| x >= 0.0));
 }
+
+#[tokio::test]
+async fn a_call_dropped_before_the_provider_answers_is_recorded_and_not_left_in_flight() {
+    let (url, records) = collector().await;
+    let edge = edge(&url);
+    let answer = Arc::new(Mutex::new(false));
+    let answers = answer.clone();
+    let provider = service_fn(move |_req: http::Request<Bytes>| {
+        let answers = *answers.lock().unwrap();
+        async move {
+            if !answers {
+                std::future::pending::<()>().await; // (this provider never answers the first call)
+            }
+            let body = json!({"id": "msg_2", "model": "claude-sonnet-5-5", "type": "message",
+                              "usage": {"input_tokens": 10, "cache_read_input_tokens": 0,
+                                        "cache_creation_input_tokens": 2400, "output_tokens": 5}});
+            Ok::<_, std::convert::Infallible>(
+                http::Response::builder()
+                    .status(200)
+                    .body(Full::new(Bytes::from(body.to_string())))
+                    .unwrap(),
+            )
+        }
+    });
+    let mut svc = EdgeLayer::new(edge.clone()).layer(provider);
+    let system = "You are a careful coding agent.\n".repeat(80);
+    let body = json!({"model": "claude-sonnet-5-5", "max_tokens": 8,
+                      "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                      "messages": [{"role": "user", "content": "hi"}]});
+    let call = |session: &str| {
+        let mut req = messages_request(&body);
+        req.extensions_mut()
+            .insert(Identity::default().with("x-prefixwise-session-id", session));
+        req
+    };
+    let first = svc.ready().await.unwrap().call(call("a"));
+    let gone = tokio::time::timeout(Duration::from_millis(50), first).await;
+    assert!(
+        gone.is_err(),
+        "the provider never answered: the caller gave up"
+    );
+    *answer.lock().unwrap() = true;
+    let resp = svc.ready().await.unwrap().call(call("b")).await.unwrap();
+    resp.into_body().collect().await.unwrap();
+    edge.close(Duration::from_secs(5)).await;
+    let records = records.lock().unwrap();
+    let by = |s: &str| {
+        records
+            .iter()
+            .find(|r| r["session_id"] == s)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by("a")["status"], 499);
+    assert_eq!(by("a")["error"], "client_disconnected");
+    assert!(
+        by("b")["facts"]["fanout_age"].is_null(),
+        "the dropped call is not in flight"
+    );
+}

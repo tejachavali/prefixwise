@@ -1,7 +1,9 @@
 //! `Edge`: the edge in a gateway, a [`Recorder`] and a [`Sender`] behind one call that never waits.
 
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
+
+use crate::edge::lock;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -22,10 +24,6 @@ pub(crate) enum Job {
     Call(Box<crate::layer::Call>),
     #[cfg(feature = "tower")]
     SentCall(Box<crate::layer::Sent>),
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Why an [`Edge`] could not start.

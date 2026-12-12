@@ -74,9 +74,11 @@ edge.close(Duration::from_secs(5)).await;           // records what is queued, s
 The layer wraps a service that takes `http::Request<Bytes>` (a router has the provider's body in hand before it
 sends it) and answers with any `http::Response<B>`, `B: http_body::Body<Data = Bytes>` (`reqwest::Body`, axum's
 `Body`). The answer passes through chunk by chunk, so a streamed answer still streams. On the request path the
-layer only keeps references (the request's `Bytes`, its headers, each chunk); the JSON and the stream's events are
+layer keeps the request's `Bytes` (a reference, not a copy), a copy of its headers, each chunk (a reference), and
+queues two short notes for the edge (sent, answer began); the JSON and the stream's events are
 read on the edge's builder thread once the answer has ended. An answer dropped before its end (the client left) is
-recorded as `client_disconnected` (status 499) unless what arrived was already whole, as the Python edge records it.
+recorded as `client_disconnected` (status 499) unless what arrived was already whole, as the Python edge records it;
+so is a call dropped before the provider answered.
 
 The API is told by the path: `.../v1/messages` (or exactly `/messages`), `.../chat/completions`, `.../responses`.
 Other calls pass through unrecorded. The credential's workspace comes from the request's own `x-api-key` /
@@ -121,9 +123,11 @@ edge.started(&id);
 // ... and when the answer ended, the turn as above, with turn.request_id = Some(id).
 ```
 
-Without `sent`, a turn is judged as if it was sent when it completed, as Prefixwise's after-the-fact recorders
-(`prefixwise.wrap`, the LiteLLM callback) judge theirs: other sessions' writes and prefixes still count, but no two
-calls overlap, so `fanout_age` is never set.
+Without `sent`, a turn is judged as of when it completed, as Prefixwise's after-the-fact recorders
+(`prefixwise.wrap`, the LiteLLM callback) judge theirs: other sessions' writes and prefixes still count (their ages
+measured to its end), but it was never in flight for others, so it sets no other turn's `fanout_age`. The facts of
+a request sent and not yet built are held until its turn is built (10,000 at most, the oldest going first; a turn
+whose facts went is judged as of when it completed).
 
 `Edge::record` hands the turn to one background thread, which fingerprints it (CPU work, kept off the async
 runtime: hashing and masking the whole prompt) and queues its record for the sender, in the order turns were

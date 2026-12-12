@@ -1,6 +1,6 @@
 {
  "name": "after_the_fact",
- "about": "calls recorded only when they end (send and done together, as prefixwise.wrap and the LiteLLM callback record them)",
+ "about": "calls recorded only when they end, as prefixwise.wrap and the LiteLLM callback record them: judged at their end, timed from their send; the second overlaps the first and is not a fanout",
  "input": {
   "hmac_key": "prefixwise-conformance-key",
   "segment_salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
@@ -267,38 +267,119 @@
      "x-api-key": "sk-ant-test-0001",
      "x-prefixwise-session-id": "s3"
     }
+   },
+   {
+    "provider": "anthropic",
+    "api": "chat",
+    "body": {
+     "model": "claude-sonnet-5-5",
+     "max_tokens": 64,
+     "tools": [
+      {
+       "name": "read_file",
+       "description": "Read a file from the workspace.",
+       "input_schema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "limit": {
+          "type": [
+           "integer",
+           "null"
+          ]
+         }
+        },
+        "required": [
+         "path",
+         "limit"
+        ]
+       }
+      },
+      {
+       "name": "run",
+       "description": "Run a shell command.",
+       "input_schema": {
+        "type": "object",
+        "properties": {
+         "cmd": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "cmd"
+        ]
+       }
+      }
+     ],
+     "system": [
+      {
+       "type": "text",
+       "text": "You are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nYou are a careful coding agent. Follow the repository's conventions.\nToday is 2026-12-11. Session token 7f3a9c21.",
+       "cache_control": {
+        "type": "ephemeral"
+       }
+      }
+     ],
+     "messages": [
+      {
+       "role": "user",
+       "content": "go"
+      }
+     ]
+    },
+    "status": 200,
+    "payload": {
+     "id": "msg_4",
+     "type": "message",
+     "role": "assistant",
+     "model": "claude-sonnet-5-5",
+     "content": [
+      {
+       "type": "text",
+       "text": "ok"
+      }
+     ],
+     "stop_reason": "end_turn",
+     "usage": {
+      "input_tokens": 10,
+      "cache_creation_input_tokens": 2400,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 40
+     }
+    },
+    "request_id": "00000000-0000-4000-8000-000000000004",
+    "headers": {
+     "x-api-key": "sk-ant-test-0001",
+     "x-prefixwise-session-id": "s4"
+    }
    }
   ],
   "events": [
    [
-    "send",
+    "record",
     0,
-    1765432100.0
+    1765432100.0,
+    1765432103.0
    ],
    [
-    "done",
-    0,
-    1765432100.0
-   ],
-   [
-    "send",
+    "record",
     1,
-    1765432120.0
+    1765432101.0,
+    1765432104.5
    ],
    [
-    "done",
-    1,
-    1765432120.0
-   ],
-   [
-    "send",
+    "record",
     2,
-    1765432140.0
+    1765432140.0,
+    1765432147.0
    ],
    [
-    "done",
-    2,
-    1765432140.0
+    "record",
+    3,
+    1765432145.0,
+    1765432146.0
    ]
   ]
  },
@@ -404,7 +485,7 @@
      "server_tools": false,
      "cache_key": null,
      "sent_at": 1765432100.0,
-     "done_at": 1765432100.0,
+     "done_at": 1765432103.0,
      "write_5m": 2400,
      "write_1h": 0,
      "cache_write": 2400,
@@ -436,10 +517,10 @@
     "native_reason": null,
     "latency_ms": null,
     "overhead_ms": null,
-    "done_at": 1765432100.0,
+    "done_at": 1765432103.0,
     "version": 1
    },
-   "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"s1\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000001\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"tools\", \"index\": 0, \"raw\": \"cf1f52bd83bbc3d958e7043f11255ce3f49a638184132f1935d397b54b129642\", \"canonical\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"masked\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"byte_length\": 222, \"hmac\": true, \"volatile\": [\"unspaced:cc0d2eec9b542839ddd8a7169bf75c11162e60955b0a5e00ba7ed11975369e02\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"tools\", \"index\": 1, \"raw\": \"7b9ff81e01ed087c9aa6f9a081ee042ad905b2fae732a6cb3259e8b260811128\", \"canonical\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"masked\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"byte_length\": 154, \"hmac\": true, \"volatile\": [\"unspaced:51bfd65fa2a26460a90fcf0c144868cc58094503a1636d45f5531b5d48b8a75e\"], \"token_estimate\": null}, {\"role\": \"system\", \"index\": 2, \"raw\": \"73ce3cd295e87bef2111540cd22aad0cf7675336b6b0f76115571c092e172ff4\", \"canonical\": \"306b66d964f33510323baabe5ca2e4220ecd2f0a73f07e95c21c66b493dbe1a2\", \"masked\": \"47351b5bbfec7072cc24882e874a86ee0335a4b37d617cd8e546ba06d562d19c\", \"byte_length\": 4274, \"hmac\": true, \"volatile\": [\"date\", \"id\", \"unspaced:cec45a1ba6f89dd3f839d15ee69d6902d9e66ad5b881f27eed0cead1796c22c6\", \"segments:c0ffee00c0ffee00/64/64.2f7c88f13a79,80.19529f483308,144.0e27f7b0404a,150.b581bd59f32f,214.0e27f7b0404a,220.b581bd59f32f,284.0e27f7b0404a,290.b581bd59f32f,354.0e27f7b0404a,360.b581bd59f32f,424.0e27f7b0404a,430.b581bd59f32f,494.0e27f7b0404a,500.b581bd59f32f,564.0e27f7b0404a,570.b581bd59f32f,634.0e27f7b0404a,640.b581bd59f32f,704.0e27f7b0404a,710.b581bd59f32f,774.0e27f7b0404a,780.b581bd59f32f,844.0e27f7b0404a,850.b581bd59f32f,914.0e27f7b0404a,920.b581bd59f32f,984.0e27f7b0404a,990.b581bd59f32f,1054.0e27f7b0404a,1060.b581bd59f32f,1124.0e27f7b0404a,1130.b581bd59f32f,1194.0e27f7b0404a,1200.b581bd59f32f,1264.0e27f7b0404a,1270.b581bd59f32f,1334.0e27f7b0404a,1340.b581bd59f32f,1404.0e27f7b0404a,1410.b581bd59f32f,1474.0e27f7b0404a,1480.b581bd59f32f,1544.0e27f7b0404a,1550.b581bd59f32f,1614.0e27f7b0404a,1620.b581bd59f32f,1684.0e27f7b0404a,1690.b581bd59f32f,1754.0e27f7b0404a,1760.b581bd59f32f,1824.0e27f7b0404a,1830.b581bd59f32f,1894.0e27f7b0404a,1900.b581bd59f32f,1964.0e27f7b0404a,1970.b581bd59f32f,2034.0e27f7b0404a,2040.b581bd59f32f,2104.0e27f7b0404a,2110.b581bd59f32f,2174.0e27f7b0404a,2180.b581bd59f32f,2244.0e27f7b0404a,2250.b581bd59f32f,2314.0e27f7b0404a,2320.b581bd59f32f,2384.0e27f7b0404a,2390.b581bd59f32f,2454.0e27f7b0404a,2460.b581bd59f32f,2524.0e27f7b0404a,2530.b581bd59f32f,2594.0e27f7b0404a,2600.b581bd59f32f,2664.0e27f7b0404a,2670.b581bd59f32f,2734.0e27f7b0404a,2740.b581bd59f32f,2804.0e27f7b0404a,2810.b581bd59f32f,2874.0e27f7b0404a,2880.b581bd59f32f,2944.0e27f7b0404a,2950.b581bd59f32f,3014.0e27f7b0404a,3020.b581bd59f32f,3084.0e27f7b0404a,3090.b581bd59f32f,3154.0e27f7b0404a,3160.b581bd59f32f,3224.0e27f7b0404a,3230.b581bd59f32f,3294.0e27f7b0404a,3300.b581bd59f32f,3364.0e27f7b0404a,3370.b581bd59f32f,3434.0e27f7b0404a,3440.b581bd59f32f,3504.0e27f7b0404a,3510.b581bd59f32f,3574.0e27f7b0404a,3580.b581bd59f32f,3644.0e27f7b0404a,3650.b581bd59f32f,3714.0e27f7b0404a,3720.b581bd59f32f,3784.0e27f7b0404a,3790.b581bd59f32f,3854.0e27f7b0404a,3860.b581bd59f32f,3924.0e27f7b0404a,3930.b581bd59f32f,3994.0e27f7b0404a,4000.b581bd59f32f,4064.0e27f7b0404a,4070.b581bd59f32f,4134.0e27f7b0404a,4140.b581bd59f32f,4204.0e27f7b0404a,4210.b581bd59f32f,4271.256ee7f1ec26\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 3, \"raw\": \"cfccac90f5023a360c791b71985aa7ab2cddf16eee198bb19bf7459ef15297fb\", \"canonical\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"masked\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"byte_length\": 61, \"hmac\": true, \"volatile\": [\"unspaced:5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"waited:message\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": true, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": \"9ad3463aefd9a2fe\", \"prefix_key_canonical\": \"b0f6408de9367683\", \"prefix_key_masked\": \"8fd406eedd17609e\", \"prefix_key_masked_time\": \"a88e5ee358614db8\", \"prefix_key_masked_id\": \"aefb6faaf1e1dbfd\", \"sys_end\": 3, \"breakpoints\": [2], \"n_pos\": 4, \"msgs\": [\"158bd22b4f7a2cde\"], \"nothink\": [\"4c5d169e31efb0bf\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432100.0, \"done_at\": 1765432100.0, \"write_5m\": 2400, \"write_1h\": 0, \"cache_write\": 2400, \"prompt_tokens\": 2410, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432100.0, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 10, \"cache_creation_input_tokens\": 2400, \"cache_read_input_tokens\": 0, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_1\", \"native_reason\": null, \"latency_ms\": null, \"overhead_ms\": null, \"done_at\": 1765432100.0, \"version\": 1}"
+   "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"s1\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000001\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"tools\", \"index\": 0, \"raw\": \"cf1f52bd83bbc3d958e7043f11255ce3f49a638184132f1935d397b54b129642\", \"canonical\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"masked\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"byte_length\": 222, \"hmac\": true, \"volatile\": [\"unspaced:cc0d2eec9b542839ddd8a7169bf75c11162e60955b0a5e00ba7ed11975369e02\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"tools\", \"index\": 1, \"raw\": \"7b9ff81e01ed087c9aa6f9a081ee042ad905b2fae732a6cb3259e8b260811128\", \"canonical\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"masked\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"byte_length\": 154, \"hmac\": true, \"volatile\": [\"unspaced:51bfd65fa2a26460a90fcf0c144868cc58094503a1636d45f5531b5d48b8a75e\"], \"token_estimate\": null}, {\"role\": \"system\", \"index\": 2, \"raw\": \"73ce3cd295e87bef2111540cd22aad0cf7675336b6b0f76115571c092e172ff4\", \"canonical\": \"306b66d964f33510323baabe5ca2e4220ecd2f0a73f07e95c21c66b493dbe1a2\", \"masked\": \"47351b5bbfec7072cc24882e874a86ee0335a4b37d617cd8e546ba06d562d19c\", \"byte_length\": 4274, \"hmac\": true, \"volatile\": [\"date\", \"id\", \"unspaced:cec45a1ba6f89dd3f839d15ee69d6902d9e66ad5b881f27eed0cead1796c22c6\", \"segments:c0ffee00c0ffee00/64/64.2f7c88f13a79,80.19529f483308,144.0e27f7b0404a,150.b581bd59f32f,214.0e27f7b0404a,220.b581bd59f32f,284.0e27f7b0404a,290.b581bd59f32f,354.0e27f7b0404a,360.b581bd59f32f,424.0e27f7b0404a,430.b581bd59f32f,494.0e27f7b0404a,500.b581bd59f32f,564.0e27f7b0404a,570.b581bd59f32f,634.0e27f7b0404a,640.b581bd59f32f,704.0e27f7b0404a,710.b581bd59f32f,774.0e27f7b0404a,780.b581bd59f32f,844.0e27f7b0404a,850.b581bd59f32f,914.0e27f7b0404a,920.b581bd59f32f,984.0e27f7b0404a,990.b581bd59f32f,1054.0e27f7b0404a,1060.b581bd59f32f,1124.0e27f7b0404a,1130.b581bd59f32f,1194.0e27f7b0404a,1200.b581bd59f32f,1264.0e27f7b0404a,1270.b581bd59f32f,1334.0e27f7b0404a,1340.b581bd59f32f,1404.0e27f7b0404a,1410.b581bd59f32f,1474.0e27f7b0404a,1480.b581bd59f32f,1544.0e27f7b0404a,1550.b581bd59f32f,1614.0e27f7b0404a,1620.b581bd59f32f,1684.0e27f7b0404a,1690.b581bd59f32f,1754.0e27f7b0404a,1760.b581bd59f32f,1824.0e27f7b0404a,1830.b581bd59f32f,1894.0e27f7b0404a,1900.b581bd59f32f,1964.0e27f7b0404a,1970.b581bd59f32f,2034.0e27f7b0404a,2040.b581bd59f32f,2104.0e27f7b0404a,2110.b581bd59f32f,2174.0e27f7b0404a,2180.b581bd59f32f,2244.0e27f7b0404a,2250.b581bd59f32f,2314.0e27f7b0404a,2320.b581bd59f32f,2384.0e27f7b0404a,2390.b581bd59f32f,2454.0e27f7b0404a,2460.b581bd59f32f,2524.0e27f7b0404a,2530.b581bd59f32f,2594.0e27f7b0404a,2600.b581bd59f32f,2664.0e27f7b0404a,2670.b581bd59f32f,2734.0e27f7b0404a,2740.b581bd59f32f,2804.0e27f7b0404a,2810.b581bd59f32f,2874.0e27f7b0404a,2880.b581bd59f32f,2944.0e27f7b0404a,2950.b581bd59f32f,3014.0e27f7b0404a,3020.b581bd59f32f,3084.0e27f7b0404a,3090.b581bd59f32f,3154.0e27f7b0404a,3160.b581bd59f32f,3224.0e27f7b0404a,3230.b581bd59f32f,3294.0e27f7b0404a,3300.b581bd59f32f,3364.0e27f7b0404a,3370.b581bd59f32f,3434.0e27f7b0404a,3440.b581bd59f32f,3504.0e27f7b0404a,3510.b581bd59f32f,3574.0e27f7b0404a,3580.b581bd59f32f,3644.0e27f7b0404a,3650.b581bd59f32f,3714.0e27f7b0404a,3720.b581bd59f32f,3784.0e27f7b0404a,3790.b581bd59f32f,3854.0e27f7b0404a,3860.b581bd59f32f,3924.0e27f7b0404a,3930.b581bd59f32f,3994.0e27f7b0404a,4000.b581bd59f32f,4064.0e27f7b0404a,4070.b581bd59f32f,4134.0e27f7b0404a,4140.b581bd59f32f,4204.0e27f7b0404a,4210.b581bd59f32f,4271.256ee7f1ec26\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 3, \"raw\": \"cfccac90f5023a360c791b71985aa7ab2cddf16eee198bb19bf7459ef15297fb\", \"canonical\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"masked\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"byte_length\": 61, \"hmac\": true, \"volatile\": [\"unspaced:5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"waited:message\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": true, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": \"9ad3463aefd9a2fe\", \"prefix_key_canonical\": \"b0f6408de9367683\", \"prefix_key_masked\": \"8fd406eedd17609e\", \"prefix_key_masked_time\": \"a88e5ee358614db8\", \"prefix_key_masked_id\": \"aefb6faaf1e1dbfd\", \"sys_end\": 3, \"breakpoints\": [2], \"n_pos\": 4, \"msgs\": [\"158bd22b4f7a2cde\"], \"nothink\": [\"4c5d169e31efb0bf\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432100.0, \"done_at\": 1765432103.0, \"write_5m\": 2400, \"write_1h\": 0, \"cache_write\": 2400, \"prompt_tokens\": 2410, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432100.0, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 10, \"cache_creation_input_tokens\": 2400, \"cache_read_input_tokens\": 0, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_1\", \"native_reason\": null, \"latency_ms\": null, \"overhead_ms\": null, \"done_at\": 1765432103.0, \"version\": 1}"
   },
   {
    "turn": 1,
@@ -541,22 +622,22 @@
      "all_1h": false,
      "server_tools": false,
      "cache_key": null,
-     "sent_at": 1765432120.0,
-     "done_at": 1765432120.0,
+     "sent_at": 1765432101.0,
+     "done_at": 1765432104.5,
      "write_5m": 0,
      "write_1h": 0,
      "cache_write": 0,
      "prompt_tokens": 2410,
      "completion_tokens": 40,
      "fanout_age": null,
-     "shared_age": 20.0,
+     "shared_age": 4.5,
      "shared_write_pos": 2,
      "volatile_shared_age": null,
      "volatile_shared_wrote": false,
      "volatile_shared_kind": null
     },
     "fixes_applied": [],
-    "sent_at": 1765432120.0,
+    "sent_at": 1765432101.0,
     "engine": null,
     "engine_caches": 1,
     "engine_verdict": null,
@@ -574,10 +655,10 @@
     "native_reason": null,
     "latency_ms": null,
     "overhead_ms": null,
-    "done_at": 1765432120.0,
+    "done_at": 1765432104.5,
     "version": 1
    },
-   "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"s2\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000002\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"tools\", \"index\": 0, \"raw\": \"cf1f52bd83bbc3d958e7043f11255ce3f49a638184132f1935d397b54b129642\", \"canonical\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"masked\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"byte_length\": 222, \"hmac\": true, \"volatile\": [\"unspaced:cc0d2eec9b542839ddd8a7169bf75c11162e60955b0a5e00ba7ed11975369e02\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"tools\", \"index\": 1, \"raw\": \"7b9ff81e01ed087c9aa6f9a081ee042ad905b2fae732a6cb3259e8b260811128\", \"canonical\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"masked\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"byte_length\": 154, \"hmac\": true, \"volatile\": [\"unspaced:51bfd65fa2a26460a90fcf0c144868cc58094503a1636d45f5531b5d48b8a75e\"], \"token_estimate\": null}, {\"role\": \"system\", \"index\": 2, \"raw\": \"73ce3cd295e87bef2111540cd22aad0cf7675336b6b0f76115571c092e172ff4\", \"canonical\": \"306b66d964f33510323baabe5ca2e4220ecd2f0a73f07e95c21c66b493dbe1a2\", \"masked\": \"47351b5bbfec7072cc24882e874a86ee0335a4b37d617cd8e546ba06d562d19c\", \"byte_length\": 4274, \"hmac\": true, \"volatile\": [\"date\", \"id\", \"unspaced:cec45a1ba6f89dd3f839d15ee69d6902d9e66ad5b881f27eed0cead1796c22c6\", \"segments:c0ffee00c0ffee00/64/64.2f7c88f13a79,80.19529f483308,144.0e27f7b0404a,150.b581bd59f32f,214.0e27f7b0404a,220.b581bd59f32f,284.0e27f7b0404a,290.b581bd59f32f,354.0e27f7b0404a,360.b581bd59f32f,424.0e27f7b0404a,430.b581bd59f32f,494.0e27f7b0404a,500.b581bd59f32f,564.0e27f7b0404a,570.b581bd59f32f,634.0e27f7b0404a,640.b581bd59f32f,704.0e27f7b0404a,710.b581bd59f32f,774.0e27f7b0404a,780.b581bd59f32f,844.0e27f7b0404a,850.b581bd59f32f,914.0e27f7b0404a,920.b581bd59f32f,984.0e27f7b0404a,990.b581bd59f32f,1054.0e27f7b0404a,1060.b581bd59f32f,1124.0e27f7b0404a,1130.b581bd59f32f,1194.0e27f7b0404a,1200.b581bd59f32f,1264.0e27f7b0404a,1270.b581bd59f32f,1334.0e27f7b0404a,1340.b581bd59f32f,1404.0e27f7b0404a,1410.b581bd59f32f,1474.0e27f7b0404a,1480.b581bd59f32f,1544.0e27f7b0404a,1550.b581bd59f32f,1614.0e27f7b0404a,1620.b581bd59f32f,1684.0e27f7b0404a,1690.b581bd59f32f,1754.0e27f7b0404a,1760.b581bd59f32f,1824.0e27f7b0404a,1830.b581bd59f32f,1894.0e27f7b0404a,1900.b581bd59f32f,1964.0e27f7b0404a,1970.b581bd59f32f,2034.0e27f7b0404a,2040.b581bd59f32f,2104.0e27f7b0404a,2110.b581bd59f32f,2174.0e27f7b0404a,2180.b581bd59f32f,2244.0e27f7b0404a,2250.b581bd59f32f,2314.0e27f7b0404a,2320.b581bd59f32f,2384.0e27f7b0404a,2390.b581bd59f32f,2454.0e27f7b0404a,2460.b581bd59f32f,2524.0e27f7b0404a,2530.b581bd59f32f,2594.0e27f7b0404a,2600.b581bd59f32f,2664.0e27f7b0404a,2670.b581bd59f32f,2734.0e27f7b0404a,2740.b581bd59f32f,2804.0e27f7b0404a,2810.b581bd59f32f,2874.0e27f7b0404a,2880.b581bd59f32f,2944.0e27f7b0404a,2950.b581bd59f32f,3014.0e27f7b0404a,3020.b581bd59f32f,3084.0e27f7b0404a,3090.b581bd59f32f,3154.0e27f7b0404a,3160.b581bd59f32f,3224.0e27f7b0404a,3230.b581bd59f32f,3294.0e27f7b0404a,3300.b581bd59f32f,3364.0e27f7b0404a,3370.b581bd59f32f,3434.0e27f7b0404a,3440.b581bd59f32f,3504.0e27f7b0404a,3510.b581bd59f32f,3574.0e27f7b0404a,3580.b581bd59f32f,3644.0e27f7b0404a,3650.b581bd59f32f,3714.0e27f7b0404a,3720.b581bd59f32f,3784.0e27f7b0404a,3790.b581bd59f32f,3854.0e27f7b0404a,3860.b581bd59f32f,3924.0e27f7b0404a,3930.b581bd59f32f,3994.0e27f7b0404a,4000.b581bd59f32f,4064.0e27f7b0404a,4070.b581bd59f32f,4134.0e27f7b0404a,4140.b581bd59f32f,4204.0e27f7b0404a,4210.b581bd59f32f,4271.256ee7f1ec26\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 3, \"raw\": \"cfccac90f5023a360c791b71985aa7ab2cddf16eee198bb19bf7459ef15297fb\", \"canonical\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"masked\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"byte_length\": 61, \"hmac\": true, \"volatile\": [\"unspaced:5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"waited:message\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": true, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": \"9ad3463aefd9a2fe\", \"prefix_key_canonical\": \"b0f6408de9367683\", \"prefix_key_masked\": \"8fd406eedd17609e\", \"prefix_key_masked_time\": \"a88e5ee358614db8\", \"prefix_key_masked_id\": \"aefb6faaf1e1dbfd\", \"sys_end\": 3, \"breakpoints\": [2], \"n_pos\": 4, \"msgs\": [\"158bd22b4f7a2cde\"], \"nothink\": [\"4c5d169e31efb0bf\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432120.0, \"done_at\": 1765432120.0, \"write_5m\": 0, \"write_1h\": 0, \"cache_write\": 0, \"prompt_tokens\": 2410, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": 20.0, \"shared_write_pos\": 2, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432120.0, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 10, \"cache_creation_input_tokens\": 0, \"cache_read_input_tokens\": 2400, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_2\", \"native_reason\": null, \"latency_ms\": null, \"overhead_ms\": null, \"done_at\": 1765432120.0, \"version\": 1}"
+   "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"s2\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000002\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"tools\", \"index\": 0, \"raw\": \"cf1f52bd83bbc3d958e7043f11255ce3f49a638184132f1935d397b54b129642\", \"canonical\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"masked\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"byte_length\": 222, \"hmac\": true, \"volatile\": [\"unspaced:cc0d2eec9b542839ddd8a7169bf75c11162e60955b0a5e00ba7ed11975369e02\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"tools\", \"index\": 1, \"raw\": \"7b9ff81e01ed087c9aa6f9a081ee042ad905b2fae732a6cb3259e8b260811128\", \"canonical\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"masked\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"byte_length\": 154, \"hmac\": true, \"volatile\": [\"unspaced:51bfd65fa2a26460a90fcf0c144868cc58094503a1636d45f5531b5d48b8a75e\"], \"token_estimate\": null}, {\"role\": \"system\", \"index\": 2, \"raw\": \"73ce3cd295e87bef2111540cd22aad0cf7675336b6b0f76115571c092e172ff4\", \"canonical\": \"306b66d964f33510323baabe5ca2e4220ecd2f0a73f07e95c21c66b493dbe1a2\", \"masked\": \"47351b5bbfec7072cc24882e874a86ee0335a4b37d617cd8e546ba06d562d19c\", \"byte_length\": 4274, \"hmac\": true, \"volatile\": [\"date\", \"id\", \"unspaced:cec45a1ba6f89dd3f839d15ee69d6902d9e66ad5b881f27eed0cead1796c22c6\", \"segments:c0ffee00c0ffee00/64/64.2f7c88f13a79,80.19529f483308,144.0e27f7b0404a,150.b581bd59f32f,214.0e27f7b0404a,220.b581bd59f32f,284.0e27f7b0404a,290.b581bd59f32f,354.0e27f7b0404a,360.b581bd59f32f,424.0e27f7b0404a,430.b581bd59f32f,494.0e27f7b0404a,500.b581bd59f32f,564.0e27f7b0404a,570.b581bd59f32f,634.0e27f7b0404a,640.b581bd59f32f,704.0e27f7b0404a,710.b581bd59f32f,774.0e27f7b0404a,780.b581bd59f32f,844.0e27f7b0404a,850.b581bd59f32f,914.0e27f7b0404a,920.b581bd59f32f,984.0e27f7b0404a,990.b581bd59f32f,1054.0e27f7b0404a,1060.b581bd59f32f,1124.0e27f7b0404a,1130.b581bd59f32f,1194.0e27f7b0404a,1200.b581bd59f32f,1264.0e27f7b0404a,1270.b581bd59f32f,1334.0e27f7b0404a,1340.b581bd59f32f,1404.0e27f7b0404a,1410.b581bd59f32f,1474.0e27f7b0404a,1480.b581bd59f32f,1544.0e27f7b0404a,1550.b581bd59f32f,1614.0e27f7b0404a,1620.b581bd59f32f,1684.0e27f7b0404a,1690.b581bd59f32f,1754.0e27f7b0404a,1760.b581bd59f32f,1824.0e27f7b0404a,1830.b581bd59f32f,1894.0e27f7b0404a,1900.b581bd59f32f,1964.0e27f7b0404a,1970.b581bd59f32f,2034.0e27f7b0404a,2040.b581bd59f32f,2104.0e27f7b0404a,2110.b581bd59f32f,2174.0e27f7b0404a,2180.b581bd59f32f,2244.0e27f7b0404a,2250.b581bd59f32f,2314.0e27f7b0404a,2320.b581bd59f32f,2384.0e27f7b0404a,2390.b581bd59f32f,2454.0e27f7b0404a,2460.b581bd59f32f,2524.0e27f7b0404a,2530.b581bd59f32f,2594.0e27f7b0404a,2600.b581bd59f32f,2664.0e27f7b0404a,2670.b581bd59f32f,2734.0e27f7b0404a,2740.b581bd59f32f,2804.0e27f7b0404a,2810.b581bd59f32f,2874.0e27f7b0404a,2880.b581bd59f32f,2944.0e27f7b0404a,2950.b581bd59f32f,3014.0e27f7b0404a,3020.b581bd59f32f,3084.0e27f7b0404a,3090.b581bd59f32f,3154.0e27f7b0404a,3160.b581bd59f32f,3224.0e27f7b0404a,3230.b581bd59f32f,3294.0e27f7b0404a,3300.b581bd59f32f,3364.0e27f7b0404a,3370.b581bd59f32f,3434.0e27f7b0404a,3440.b581bd59f32f,3504.0e27f7b0404a,3510.b581bd59f32f,3574.0e27f7b0404a,3580.b581bd59f32f,3644.0e27f7b0404a,3650.b581bd59f32f,3714.0e27f7b0404a,3720.b581bd59f32f,3784.0e27f7b0404a,3790.b581bd59f32f,3854.0e27f7b0404a,3860.b581bd59f32f,3924.0e27f7b0404a,3930.b581bd59f32f,3994.0e27f7b0404a,4000.b581bd59f32f,4064.0e27f7b0404a,4070.b581bd59f32f,4134.0e27f7b0404a,4140.b581bd59f32f,4204.0e27f7b0404a,4210.b581bd59f32f,4271.256ee7f1ec26\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 3, \"raw\": \"cfccac90f5023a360c791b71985aa7ab2cddf16eee198bb19bf7459ef15297fb\", \"canonical\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"masked\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"byte_length\": 61, \"hmac\": true, \"volatile\": [\"unspaced:5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"waited:message\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": true, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": \"9ad3463aefd9a2fe\", \"prefix_key_canonical\": \"b0f6408de9367683\", \"prefix_key_masked\": \"8fd406eedd17609e\", \"prefix_key_masked_time\": \"a88e5ee358614db8\", \"prefix_key_masked_id\": \"aefb6faaf1e1dbfd\", \"sys_end\": 3, \"breakpoints\": [2], \"n_pos\": 4, \"msgs\": [\"158bd22b4f7a2cde\"], \"nothink\": [\"4c5d169e31efb0bf\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432101.0, \"done_at\": 1765432104.5, \"write_5m\": 0, \"write_1h\": 0, \"cache_write\": 0, \"prompt_tokens\": 2410, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": 4.5, \"shared_write_pos\": 2, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432101.0, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 10, \"cache_creation_input_tokens\": 0, \"cache_read_input_tokens\": 2400, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_2\", \"native_reason\": null, \"latency_ms\": null, \"overhead_ms\": null, \"done_at\": 1765432104.5, \"version\": 1}"
   },
   {
    "turn": 2,
@@ -680,7 +761,7 @@
      "server_tools": false,
      "cache_key": null,
      "sent_at": 1765432140.0,
-     "done_at": 1765432140.0,
+     "done_at": 1765432147.0,
      "write_5m": 2400,
      "write_1h": 0,
      "cache_write": 2400,
@@ -689,7 +770,7 @@
      "fanout_age": null,
      "shared_age": null,
      "shared_write_pos": null,
-     "volatile_shared_age": 20.0,
+     "volatile_shared_age": 46.0,
      "volatile_shared_wrote": false,
      "volatile_shared_kind": "date"
     },
@@ -712,10 +793,148 @@
     "native_reason": null,
     "latency_ms": null,
     "overhead_ms": null,
-    "done_at": 1765432140.0,
+    "done_at": 1765432147.0,
     "version": 1
    },
-   "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"s3\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000003\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"tools\", \"index\": 0, \"raw\": \"cf1f52bd83bbc3d958e7043f11255ce3f49a638184132f1935d397b54b129642\", \"canonical\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"masked\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"byte_length\": 222, \"hmac\": true, \"volatile\": [\"unspaced:cc0d2eec9b542839ddd8a7169bf75c11162e60955b0a5e00ba7ed11975369e02\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"tools\", \"index\": 1, \"raw\": \"7b9ff81e01ed087c9aa6f9a081ee042ad905b2fae732a6cb3259e8b260811128\", \"canonical\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"masked\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"byte_length\": 154, \"hmac\": true, \"volatile\": [\"unspaced:51bfd65fa2a26460a90fcf0c144868cc58094503a1636d45f5531b5d48b8a75e\"], \"token_estimate\": null}, {\"role\": \"system\", \"index\": 2, \"raw\": \"b9dd27a63e532b90e6ef04f934dbefb0e936a16d48155c32c22f9da6cb6d2ddb\", \"canonical\": \"ebdae06c834908dc2569786f777442387893fff952659094d356cbf0479080e9\", \"masked\": \"47351b5bbfec7072cc24882e874a86ee0335a4b37d617cd8e546ba06d562d19c\", \"byte_length\": 4274, \"hmac\": true, \"volatile\": [\"date\", \"id\", \"unspaced:f671a50bb90d241ed14c27827e50d36810c1922bee4c9290d14af3f603c00161\", \"segments:c0ffee00c0ffee00/64/64.2f7c88f13a79,80.19529f483308,144.0e27f7b0404a,150.b581bd59f32f,214.0e27f7b0404a,220.b581bd59f32f,284.0e27f7b0404a,290.b581bd59f32f,354.0e27f7b0404a,360.b581bd59f32f,424.0e27f7b0404a,430.b581bd59f32f,494.0e27f7b0404a,500.b581bd59f32f,564.0e27f7b0404a,570.b581bd59f32f,634.0e27f7b0404a,640.b581bd59f32f,704.0e27f7b0404a,710.b581bd59f32f,774.0e27f7b0404a,780.b581bd59f32f,844.0e27f7b0404a,850.b581bd59f32f,914.0e27f7b0404a,920.b581bd59f32f,984.0e27f7b0404a,990.b581bd59f32f,1054.0e27f7b0404a,1060.b581bd59f32f,1124.0e27f7b0404a,1130.b581bd59f32f,1194.0e27f7b0404a,1200.b581bd59f32f,1264.0e27f7b0404a,1270.b581bd59f32f,1334.0e27f7b0404a,1340.b581bd59f32f,1404.0e27f7b0404a,1410.b581bd59f32f,1474.0e27f7b0404a,1480.b581bd59f32f,1544.0e27f7b0404a,1550.b581bd59f32f,1614.0e27f7b0404a,1620.b581bd59f32f,1684.0e27f7b0404a,1690.b581bd59f32f,1754.0e27f7b0404a,1760.b581bd59f32f,1824.0e27f7b0404a,1830.b581bd59f32f,1894.0e27f7b0404a,1900.b581bd59f32f,1964.0e27f7b0404a,1970.b581bd59f32f,2034.0e27f7b0404a,2040.b581bd59f32f,2104.0e27f7b0404a,2110.b581bd59f32f,2174.0e27f7b0404a,2180.b581bd59f32f,2244.0e27f7b0404a,2250.b581bd59f32f,2314.0e27f7b0404a,2320.b581bd59f32f,2384.0e27f7b0404a,2390.b581bd59f32f,2454.0e27f7b0404a,2460.b581bd59f32f,2524.0e27f7b0404a,2530.b581bd59f32f,2594.0e27f7b0404a,2600.b581bd59f32f,2664.0e27f7b0404a,2670.b581bd59f32f,2734.0e27f7b0404a,2740.b581bd59f32f,2804.0e27f7b0404a,2810.b581bd59f32f,2874.0e27f7b0404a,2880.b581bd59f32f,2944.0e27f7b0404a,2950.b581bd59f32f,3014.0e27f7b0404a,3020.b581bd59f32f,3084.0e27f7b0404a,3090.b581bd59f32f,3154.0e27f7b0404a,3160.b581bd59f32f,3224.0e27f7b0404a,3230.b581bd59f32f,3294.0e27f7b0404a,3300.b581bd59f32f,3364.0e27f7b0404a,3370.b581bd59f32f,3434.0e27f7b0404a,3440.b581bd59f32f,3504.0e27f7b0404a,3510.b581bd59f32f,3574.0e27f7b0404a,3580.b581bd59f32f,3644.0e27f7b0404a,3650.b581bd59f32f,3714.0e27f7b0404a,3720.b581bd59f32f,3784.0e27f7b0404a,3790.b581bd59f32f,3854.0e27f7b0404a,3860.b581bd59f32f,3924.0e27f7b0404a,3930.b581bd59f32f,3994.0e27f7b0404a,4000.b581bd59f32f,4064.0e27f7b0404a,4070.b581bd59f32f,4134.0e27f7b0404a,4140.b581bd59f32f,4204.0e27f7b0404a,4210.b581bd59f32f,4271.3e690a6c3572\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 3, \"raw\": \"cfccac90f5023a360c791b71985aa7ab2cddf16eee198bb19bf7459ef15297fb\", \"canonical\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"masked\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"byte_length\": 61, \"hmac\": true, \"volatile\": [\"unspaced:5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"waited:message\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": true, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": \"b55493117a954114\", \"prefix_key_canonical\": \"97984b96e9f3203f\", \"prefix_key_masked\": \"8fd406eedd17609e\", \"prefix_key_masked_time\": \"a88e5ee358614db8\", \"prefix_key_masked_id\": \"720f1a9f832b3943\", \"sys_end\": 3, \"breakpoints\": [2], \"n_pos\": 4, \"msgs\": [\"158bd22b4f7a2cde\"], \"nothink\": [\"4c5d169e31efb0bf\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432140.0, \"done_at\": 1765432140.0, \"write_5m\": 2400, \"write_1h\": 0, \"cache_write\": 2400, \"prompt_tokens\": 2410, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": 20.0, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": \"date\"}, \"fixes_applied\": [], \"sent_at\": 1765432140.0, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 10, \"cache_creation_input_tokens\": 2400, \"cache_read_input_tokens\": 0, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_3\", \"native_reason\": null, \"latency_ms\": null, \"overhead_ms\": null, \"done_at\": 1765432140.0, \"version\": 1}"
+   "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"s3\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000003\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"tools\", \"index\": 0, \"raw\": \"cf1f52bd83bbc3d958e7043f11255ce3f49a638184132f1935d397b54b129642\", \"canonical\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"masked\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"byte_length\": 222, \"hmac\": true, \"volatile\": [\"unspaced:cc0d2eec9b542839ddd8a7169bf75c11162e60955b0a5e00ba7ed11975369e02\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"tools\", \"index\": 1, \"raw\": \"7b9ff81e01ed087c9aa6f9a081ee042ad905b2fae732a6cb3259e8b260811128\", \"canonical\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"masked\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"byte_length\": 154, \"hmac\": true, \"volatile\": [\"unspaced:51bfd65fa2a26460a90fcf0c144868cc58094503a1636d45f5531b5d48b8a75e\"], \"token_estimate\": null}, {\"role\": \"system\", \"index\": 2, \"raw\": \"b9dd27a63e532b90e6ef04f934dbefb0e936a16d48155c32c22f9da6cb6d2ddb\", \"canonical\": \"ebdae06c834908dc2569786f777442387893fff952659094d356cbf0479080e9\", \"masked\": \"47351b5bbfec7072cc24882e874a86ee0335a4b37d617cd8e546ba06d562d19c\", \"byte_length\": 4274, \"hmac\": true, \"volatile\": [\"date\", \"id\", \"unspaced:f671a50bb90d241ed14c27827e50d36810c1922bee4c9290d14af3f603c00161\", \"segments:c0ffee00c0ffee00/64/64.2f7c88f13a79,80.19529f483308,144.0e27f7b0404a,150.b581bd59f32f,214.0e27f7b0404a,220.b581bd59f32f,284.0e27f7b0404a,290.b581bd59f32f,354.0e27f7b0404a,360.b581bd59f32f,424.0e27f7b0404a,430.b581bd59f32f,494.0e27f7b0404a,500.b581bd59f32f,564.0e27f7b0404a,570.b581bd59f32f,634.0e27f7b0404a,640.b581bd59f32f,704.0e27f7b0404a,710.b581bd59f32f,774.0e27f7b0404a,780.b581bd59f32f,844.0e27f7b0404a,850.b581bd59f32f,914.0e27f7b0404a,920.b581bd59f32f,984.0e27f7b0404a,990.b581bd59f32f,1054.0e27f7b0404a,1060.b581bd59f32f,1124.0e27f7b0404a,1130.b581bd59f32f,1194.0e27f7b0404a,1200.b581bd59f32f,1264.0e27f7b0404a,1270.b581bd59f32f,1334.0e27f7b0404a,1340.b581bd59f32f,1404.0e27f7b0404a,1410.b581bd59f32f,1474.0e27f7b0404a,1480.b581bd59f32f,1544.0e27f7b0404a,1550.b581bd59f32f,1614.0e27f7b0404a,1620.b581bd59f32f,1684.0e27f7b0404a,1690.b581bd59f32f,1754.0e27f7b0404a,1760.b581bd59f32f,1824.0e27f7b0404a,1830.b581bd59f32f,1894.0e27f7b0404a,1900.b581bd59f32f,1964.0e27f7b0404a,1970.b581bd59f32f,2034.0e27f7b0404a,2040.b581bd59f32f,2104.0e27f7b0404a,2110.b581bd59f32f,2174.0e27f7b0404a,2180.b581bd59f32f,2244.0e27f7b0404a,2250.b581bd59f32f,2314.0e27f7b0404a,2320.b581bd59f32f,2384.0e27f7b0404a,2390.b581bd59f32f,2454.0e27f7b0404a,2460.b581bd59f32f,2524.0e27f7b0404a,2530.b581bd59f32f,2594.0e27f7b0404a,2600.b581bd59f32f,2664.0e27f7b0404a,2670.b581bd59f32f,2734.0e27f7b0404a,2740.b581bd59f32f,2804.0e27f7b0404a,2810.b581bd59f32f,2874.0e27f7b0404a,2880.b581bd59f32f,2944.0e27f7b0404a,2950.b581bd59f32f,3014.0e27f7b0404a,3020.b581bd59f32f,3084.0e27f7b0404a,3090.b581bd59f32f,3154.0e27f7b0404a,3160.b581bd59f32f,3224.0e27f7b0404a,3230.b581bd59f32f,3294.0e27f7b0404a,3300.b581bd59f32f,3364.0e27f7b0404a,3370.b581bd59f32f,3434.0e27f7b0404a,3440.b581bd59f32f,3504.0e27f7b0404a,3510.b581bd59f32f,3574.0e27f7b0404a,3580.b581bd59f32f,3644.0e27f7b0404a,3650.b581bd59f32f,3714.0e27f7b0404a,3720.b581bd59f32f,3784.0e27f7b0404a,3790.b581bd59f32f,3854.0e27f7b0404a,3860.b581bd59f32f,3924.0e27f7b0404a,3930.b581bd59f32f,3994.0e27f7b0404a,4000.b581bd59f32f,4064.0e27f7b0404a,4070.b581bd59f32f,4134.0e27f7b0404a,4140.b581bd59f32f,4204.0e27f7b0404a,4210.b581bd59f32f,4271.3e690a6c3572\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 3, \"raw\": \"cfccac90f5023a360c791b71985aa7ab2cddf16eee198bb19bf7459ef15297fb\", \"canonical\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"masked\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"byte_length\": 61, \"hmac\": true, \"volatile\": [\"unspaced:5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"waited:message\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": true, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": \"b55493117a954114\", \"prefix_key_canonical\": \"97984b96e9f3203f\", \"prefix_key_masked\": \"8fd406eedd17609e\", \"prefix_key_masked_time\": \"a88e5ee358614db8\", \"prefix_key_masked_id\": \"720f1a9f832b3943\", \"sys_end\": 3, \"breakpoints\": [2], \"n_pos\": 4, \"msgs\": [\"158bd22b4f7a2cde\"], \"nothink\": [\"4c5d169e31efb0bf\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432140.0, \"done_at\": 1765432147.0, \"write_5m\": 2400, \"write_1h\": 0, \"cache_write\": 2400, \"prompt_tokens\": 2410, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": 46.0, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": \"date\"}, \"fixes_applied\": [], \"sent_at\": 1765432140.0, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 10, \"cache_creation_input_tokens\": 2400, \"cache_read_input_tokens\": 0, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_3\", \"native_reason\": null, \"latency_ms\": null, \"overhead_ms\": null, \"done_at\": 1765432147.0, \"version\": 1}"
+  },
+  {
+   "turn": 3,
+   "record": {
+    "provider": "anthropic",
+    "api": "chat",
+    "model": "claude-sonnet-5-5",
+    "session_id": "s4",
+    "agent_id": "proxy",
+    "request_id": "00000000-0000-4000-8000-000000000004",
+    "task_id": null,
+    "session_is_user": false,
+    "fork_of": null,
+    "compaction_event": false,
+    "stream": false,
+    "previous_response_id": null,
+    "blocks": [
+     {
+      "role": "tools",
+      "index": 0,
+      "raw": "cf1f52bd83bbc3d958e7043f11255ce3f49a638184132f1935d397b54b129642",
+      "canonical": "f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a",
+      "masked": "f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a",
+      "byte_length": 222,
+      "hmac": true,
+      "volatile": [
+       "unspaced:cc0d2eec9b542839ddd8a7169bf75c11162e60955b0a5e00ba7ed11975369e02",
+       "edge:prefixwise-conformance/1.0"
+      ],
+      "token_estimate": null
+     },
+     {
+      "role": "tools",
+      "index": 1,
+      "raw": "7b9ff81e01ed087c9aa6f9a081ee042ad905b2fae732a6cb3259e8b260811128",
+      "canonical": "95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7",
+      "masked": "95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7",
+      "byte_length": 154,
+      "hmac": true,
+      "volatile": [
+       "unspaced:51bfd65fa2a26460a90fcf0c144868cc58094503a1636d45f5531b5d48b8a75e"
+      ],
+      "token_estimate": null
+     },
+     {
+      "role": "system",
+      "index": 2,
+      "raw": "73ce3cd295e87bef2111540cd22aad0cf7675336b6b0f76115571c092e172ff4",
+      "canonical": "306b66d964f33510323baabe5ca2e4220ecd2f0a73f07e95c21c66b493dbe1a2",
+      "masked": "47351b5bbfec7072cc24882e874a86ee0335a4b37d617cd8e546ba06d562d19c",
+      "byte_length": 4274,
+      "hmac": true,
+      "volatile": [
+       "date",
+       "id",
+       "unspaced:cec45a1ba6f89dd3f839d15ee69d6902d9e66ad5b881f27eed0cead1796c22c6",
+       "segments:c0ffee00c0ffee00/64/64.2f7c88f13a79,80.19529f483308,144.0e27f7b0404a,150.b581bd59f32f,214.0e27f7b0404a,220.b581bd59f32f,284.0e27f7b0404a,290.b581bd59f32f,354.0e27f7b0404a,360.b581bd59f32f,424.0e27f7b0404a,430.b581bd59f32f,494.0e27f7b0404a,500.b581bd59f32f,564.0e27f7b0404a,570.b581bd59f32f,634.0e27f7b0404a,640.b581bd59f32f,704.0e27f7b0404a,710.b581bd59f32f,774.0e27f7b0404a,780.b581bd59f32f,844.0e27f7b0404a,850.b581bd59f32f,914.0e27f7b0404a,920.b581bd59f32f,984.0e27f7b0404a,990.b581bd59f32f,1054.0e27f7b0404a,1060.b581bd59f32f,1124.0e27f7b0404a,1130.b581bd59f32f,1194.0e27f7b0404a,1200.b581bd59f32f,1264.0e27f7b0404a,1270.b581bd59f32f,1334.0e27f7b0404a,1340.b581bd59f32f,1404.0e27f7b0404a,1410.b581bd59f32f,1474.0e27f7b0404a,1480.b581bd59f32f,1544.0e27f7b0404a,1550.b581bd59f32f,1614.0e27f7b0404a,1620.b581bd59f32f,1684.0e27f7b0404a,1690.b581bd59f32f,1754.0e27f7b0404a,1760.b581bd59f32f,1824.0e27f7b0404a,1830.b581bd59f32f,1894.0e27f7b0404a,1900.b581bd59f32f,1964.0e27f7b0404a,1970.b581bd59f32f,2034.0e27f7b0404a,2040.b581bd59f32f,2104.0e27f7b0404a,2110.b581bd59f32f,2174.0e27f7b0404a,2180.b581bd59f32f,2244.0e27f7b0404a,2250.b581bd59f32f,2314.0e27f7b0404a,2320.b581bd59f32f,2384.0e27f7b0404a,2390.b581bd59f32f,2454.0e27f7b0404a,2460.b581bd59f32f,2524.0e27f7b0404a,2530.b581bd59f32f,2594.0e27f7b0404a,2600.b581bd59f32f,2664.0e27f7b0404a,2670.b581bd59f32f,2734.0e27f7b0404a,2740.b581bd59f32f,2804.0e27f7b0404a,2810.b581bd59f32f,2874.0e27f7b0404a,2880.b581bd59f32f,2944.0e27f7b0404a,2950.b581bd59f32f,3014.0e27f7b0404a,3020.b581bd59f32f,3084.0e27f7b0404a,3090.b581bd59f32f,3154.0e27f7b0404a,3160.b581bd59f32f,3224.0e27f7b0404a,3230.b581bd59f32f,3294.0e27f7b0404a,3300.b581bd59f32f,3364.0e27f7b0404a,3370.b581bd59f32f,3434.0e27f7b0404a,3440.b581bd59f32f,3504.0e27f7b0404a,3510.b581bd59f32f,3574.0e27f7b0404a,3580.b581bd59f32f,3644.0e27f7b0404a,3650.b581bd59f32f,3714.0e27f7b0404a,3720.b581bd59f32f,3784.0e27f7b0404a,3790.b581bd59f32f,3854.0e27f7b0404a,3860.b581bd59f32f,3924.0e27f7b0404a,3930.b581bd59f32f,3994.0e27f7b0404a,4000.b581bd59f32f,4064.0e27f7b0404a,4070.b581bd59f32f,4134.0e27f7b0404a,4140.b581bd59f32f,4204.0e27f7b0404a,4210.b581bd59f32f,4271.256ee7f1ec26"
+      ],
+      "token_estimate": null
+     },
+     {
+      "role": "messages",
+      "index": 3,
+      "raw": "cfccac90f5023a360c791b71985aa7ab2cddf16eee198bb19bf7459ef15297fb",
+      "canonical": "5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3",
+      "masked": "5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3",
+      "byte_length": 61,
+      "hmac": true,
+      "volatile": [
+       "unspaced:5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3",
+       "waited:message"
+      ],
+      "token_estimate": null
+     }
+    ],
+    "params": {},
+    "has_breakpoint": true,
+    "ttl_seconds": 300.0,
+    "facts": {
+     "provider": "anthropic",
+     "model": "claude-sonnet-5-5",
+     "prefix_key": "9ad3463aefd9a2fe",
+     "prefix_key_canonical": "b0f6408de9367683",
+     "prefix_key_masked": "8fd406eedd17609e",
+     "prefix_key_masked_time": "a88e5ee358614db8",
+     "prefix_key_masked_id": "aefb6faaf1e1dbfd",
+     "sys_end": 3,
+     "breakpoints": [
+      2
+     ],
+     "n_pos": 4,
+     "msgs": [
+      "158bd22b4f7a2cde"
+     ],
+     "nothink": [
+      "4c5d169e31efb0bf"
+     ],
+     "had_thinking": false,
+     "all_1h": false,
+     "server_tools": false,
+     "cache_key": null,
+     "sent_at": 1765432145.0,
+     "done_at": 1765432146.0,
+     "write_5m": 2400,
+     "write_1h": 0,
+     "cache_write": 2400,
+     "prompt_tokens": 2410,
+     "completion_tokens": 40,
+     "fanout_age": null,
+     "shared_age": 46.0,
+     "shared_write_pos": 2,
+     "volatile_shared_age": 6.0,
+     "volatile_shared_wrote": true,
+     "volatile_shared_kind": "date"
+    },
+    "fixes_applied": [],
+    "sent_at": 1765432145.0,
+    "engine": null,
+    "engine_caches": 1,
+    "engine_verdict": null,
+    "engine_block": null,
+    "status": 200,
+    "error": null,
+    "usage": {
+     "input_tokens": 10,
+     "cache_creation_input_tokens": 2400,
+     "cache_read_input_tokens": 0,
+     "output_tokens": 40
+    },
+    "response_model": "claude-sonnet-5-5",
+    "response_id": "msg_4",
+    "native_reason": null,
+    "latency_ms": null,
+    "overhead_ms": null,
+    "done_at": 1765432146.0,
+    "version": 1
+   },
+   "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"s4\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000004\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"tools\", \"index\": 0, \"raw\": \"cf1f52bd83bbc3d958e7043f11255ce3f49a638184132f1935d397b54b129642\", \"canonical\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"masked\": \"f097267112ad2002e2d749b42f63a7c7d22bbf519f26a8d5500d168584ef370a\", \"byte_length\": 222, \"hmac\": true, \"volatile\": [\"unspaced:cc0d2eec9b542839ddd8a7169bf75c11162e60955b0a5e00ba7ed11975369e02\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"tools\", \"index\": 1, \"raw\": \"7b9ff81e01ed087c9aa6f9a081ee042ad905b2fae732a6cb3259e8b260811128\", \"canonical\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"masked\": \"95d00cbad3f0762d7938851fb68351452c32d68d56574dab9dec27ab2c7f2ca7\", \"byte_length\": 154, \"hmac\": true, \"volatile\": [\"unspaced:51bfd65fa2a26460a90fcf0c144868cc58094503a1636d45f5531b5d48b8a75e\"], \"token_estimate\": null}, {\"role\": \"system\", \"index\": 2, \"raw\": \"73ce3cd295e87bef2111540cd22aad0cf7675336b6b0f76115571c092e172ff4\", \"canonical\": \"306b66d964f33510323baabe5ca2e4220ecd2f0a73f07e95c21c66b493dbe1a2\", \"masked\": \"47351b5bbfec7072cc24882e874a86ee0335a4b37d617cd8e546ba06d562d19c\", \"byte_length\": 4274, \"hmac\": true, \"volatile\": [\"date\", \"id\", \"unspaced:cec45a1ba6f89dd3f839d15ee69d6902d9e66ad5b881f27eed0cead1796c22c6\", \"segments:c0ffee00c0ffee00/64/64.2f7c88f13a79,80.19529f483308,144.0e27f7b0404a,150.b581bd59f32f,214.0e27f7b0404a,220.b581bd59f32f,284.0e27f7b0404a,290.b581bd59f32f,354.0e27f7b0404a,360.b581bd59f32f,424.0e27f7b0404a,430.b581bd59f32f,494.0e27f7b0404a,500.b581bd59f32f,564.0e27f7b0404a,570.b581bd59f32f,634.0e27f7b0404a,640.b581bd59f32f,704.0e27f7b0404a,710.b581bd59f32f,774.0e27f7b0404a,780.b581bd59f32f,844.0e27f7b0404a,850.b581bd59f32f,914.0e27f7b0404a,920.b581bd59f32f,984.0e27f7b0404a,990.b581bd59f32f,1054.0e27f7b0404a,1060.b581bd59f32f,1124.0e27f7b0404a,1130.b581bd59f32f,1194.0e27f7b0404a,1200.b581bd59f32f,1264.0e27f7b0404a,1270.b581bd59f32f,1334.0e27f7b0404a,1340.b581bd59f32f,1404.0e27f7b0404a,1410.b581bd59f32f,1474.0e27f7b0404a,1480.b581bd59f32f,1544.0e27f7b0404a,1550.b581bd59f32f,1614.0e27f7b0404a,1620.b581bd59f32f,1684.0e27f7b0404a,1690.b581bd59f32f,1754.0e27f7b0404a,1760.b581bd59f32f,1824.0e27f7b0404a,1830.b581bd59f32f,1894.0e27f7b0404a,1900.b581bd59f32f,1964.0e27f7b0404a,1970.b581bd59f32f,2034.0e27f7b0404a,2040.b581bd59f32f,2104.0e27f7b0404a,2110.b581bd59f32f,2174.0e27f7b0404a,2180.b581bd59f32f,2244.0e27f7b0404a,2250.b581bd59f32f,2314.0e27f7b0404a,2320.b581bd59f32f,2384.0e27f7b0404a,2390.b581bd59f32f,2454.0e27f7b0404a,2460.b581bd59f32f,2524.0e27f7b0404a,2530.b581bd59f32f,2594.0e27f7b0404a,2600.b581bd59f32f,2664.0e27f7b0404a,2670.b581bd59f32f,2734.0e27f7b0404a,2740.b581bd59f32f,2804.0e27f7b0404a,2810.b581bd59f32f,2874.0e27f7b0404a,2880.b581bd59f32f,2944.0e27f7b0404a,2950.b581bd59f32f,3014.0e27f7b0404a,3020.b581bd59f32f,3084.0e27f7b0404a,3090.b581bd59f32f,3154.0e27f7b0404a,3160.b581bd59f32f,3224.0e27f7b0404a,3230.b581bd59f32f,3294.0e27f7b0404a,3300.b581bd59f32f,3364.0e27f7b0404a,3370.b581bd59f32f,3434.0e27f7b0404a,3440.b581bd59f32f,3504.0e27f7b0404a,3510.b581bd59f32f,3574.0e27f7b0404a,3580.b581bd59f32f,3644.0e27f7b0404a,3650.b581bd59f32f,3714.0e27f7b0404a,3720.b581bd59f32f,3784.0e27f7b0404a,3790.b581bd59f32f,3854.0e27f7b0404a,3860.b581bd59f32f,3924.0e27f7b0404a,3930.b581bd59f32f,3994.0e27f7b0404a,4000.b581bd59f32f,4064.0e27f7b0404a,4070.b581bd59f32f,4134.0e27f7b0404a,4140.b581bd59f32f,4204.0e27f7b0404a,4210.b581bd59f32f,4271.256ee7f1ec26\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 3, \"raw\": \"cfccac90f5023a360c791b71985aa7ab2cddf16eee198bb19bf7459ef15297fb\", \"canonical\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"masked\": \"5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"byte_length\": 61, \"hmac\": true, \"volatile\": [\"unspaced:5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3\", \"waited:message\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": true, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": \"9ad3463aefd9a2fe\", \"prefix_key_canonical\": \"b0f6408de9367683\", \"prefix_key_masked\": \"8fd406eedd17609e\", \"prefix_key_masked_time\": \"a88e5ee358614db8\", \"prefix_key_masked_id\": \"aefb6faaf1e1dbfd\", \"sys_end\": 3, \"breakpoints\": [2], \"n_pos\": 4, \"msgs\": [\"158bd22b4f7a2cde\"], \"nothink\": [\"4c5d169e31efb0bf\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432145.0, \"done_at\": 1765432146.0, \"write_5m\": 2400, \"write_1h\": 0, \"cache_write\": 2400, \"prompt_tokens\": 2410, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": 46.0, \"shared_write_pos\": 2, \"volatile_shared_age\": 6.0, \"volatile_shared_wrote\": true, \"volatile_shared_kind\": \"date\"}, \"fixes_applied\": [], \"sent_at\": 1765432145.0, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 10, \"cache_creation_input_tokens\": 2400, \"cache_read_input_tokens\": 0, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_4\", \"native_reason\": null, \"latency_ms\": null, \"overhead_ms\": null, \"done_at\": 1765432146.0, \"version\": 1}"
   }
  ]
 }

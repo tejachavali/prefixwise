@@ -193,7 +193,7 @@ struct State {
     pending: Recent<Facts>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -431,12 +431,15 @@ impl Recorder {
         let pending = lock(&self.state).pending.remove(&request_id);
         let mut facts = match pending {
             Some(facts) => facts,
+            // Not told when it was sent: judged as of when it ended, as Prefixwise's after-the-fact recorders
+            // judge (sdk.Recorder: prepare at the end, then the send time set on its facts, from which what this
+            // turn leaves for later turns is timed).
             None => {
                 let mut facts = self.facts_of(provider, &p);
-                facts.sent_at = Some(turn.sent_at);
                 lock(&self.state)
                     .prefixes
-                    .sent(&mut facts, &request_id, &session_id, turn.sent_at);
+                    .sent(&mut facts, &request_id, &session_id, turn.done_at);
+                facts.sent_at = Some(turn.sent_at);
                 facts
             }
         };

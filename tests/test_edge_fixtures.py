@@ -71,12 +71,12 @@ SEQUENCES = CASES.parent / "sequences"
 
 
 def test_every_sequence_records_each_turn_and_names_the_cross_request_facts():
-    # Several turns through one edge: each `done` gives one record, and between them the sequences set every fact
+    # Several turns through one edge: each `done` or `record` gives one record, and between them the sequences set every fact
     # that needs the edge's other requests (else they would not test it).
     seen = set()
     for f in sorted(SEQUENCES.glob("*.json")):
         data = json.loads(f.read_text())
-        dones = [e for e in data["input"]["events"] if e[0] == "done"]
+        dones = [e for e in data["input"]["events"] if e[0] in ("done", "record")]
         assert [e["turn"] for e in data["expected"]] == [e[1] for e in dones], f.name
         assert data["input"]["hmac_key"] == "prefixwise-conformance-key", f.name
         for e in data["expected"]:

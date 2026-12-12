@@ -119,10 +119,11 @@ impl Prefixes {
             flying.retain(|_, t| sent - *t <= STALE_SECONDS);
             // Only what was sent before this request bears on it (a turn recorded late is not "another request,
             // earlier" for the ones sent after it).
+            // (never the request itself: a turn whose `sent` was forgotten is told again when it is built)
             let before = flying
-                .values()
-                .copied()
-                .filter(|t| *t <= sent)
+                .iter()
+                .filter(|(rid, t)| rid.as_str() != request_id && **t <= sent)
+                .map(|(_, t)| *t)
                 .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.max(t))));
             if let Some(latest) = before {
                 facts.fanout_age = Some(sent - latest);
@@ -222,6 +223,24 @@ impl Prefixes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_told_twice_is_not_its_own_fanout() {
+        let mut p = Prefixes::default();
+        let mut facts = Facts {
+            prefix_key: Some("k".into()),
+            ..Facts::default()
+        };
+        p.sent(&mut facts.clone(), "r1", "s", 10.0);
+        p.sent(&mut facts, "r1", "s", 12.0);
+        assert_eq!(facts.fanout_age, None);
+        let mut other = Facts {
+            prefix_key: Some("k".into()),
+            ..Facts::default()
+        };
+        p.sent(&mut other, "r2", "s2", 13.0);
+        assert_eq!(other.fanout_age, Some(1.0));
+    }
 
     #[test]
     fn the_least_recently_stored_key_goes_first() {

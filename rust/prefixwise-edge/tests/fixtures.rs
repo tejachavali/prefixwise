@@ -241,8 +241,9 @@ fn sequences() -> Vec<(String, Value)> {
 }
 
 /// One edge's records of a sequence's turns, driven by its events: `send` (Recorder::sent), `first_byte`
-/// (Recorder::started), `done` (Recorder::build). Without `sent`, each turn is judged when it completes.
-fn run_sequence(input: &Value, call_sent: bool) -> Vec<(usize, String)> {
+/// (Recorder::started), `done` (Recorder::build); `record`: a turn built with no `sent` before it (judged when it
+/// ended, timed from when it was sent).
+fn run_sequence(input: &Value) -> Vec<(usize, String)> {
     let recorder = prefixwise_edge::Recorder::with_salt(
         input["hmac_key"].as_str().map(str::as_bytes),
         input["edge"].as_str().unwrap(),
@@ -284,7 +285,7 @@ fn run_sequence(input: &Value, call_sent: bool) -> Vec<(usize, String)> {
         match op {
             "send" => {
                 sent_at[i] = event[2].as_f64().unwrap();
-                if call_sent {
+                {
                     let mut req = prefixwise_edge::Request::new(
                         provider(t),
                         api(t),
@@ -297,7 +298,11 @@ fn run_sequence(input: &Value, call_sent: bool) -> Vec<(usize, String)> {
                 }
             }
             "first_byte" => recorder.started(rid),
-            "done" => {
+            "done" | "record" => {
+                if op == "record" {
+                    sent_at[i] = event[2].as_f64().unwrap();
+                }
+                let done_at = event[if op == "record" { 3 } else { 2 }].as_f64().unwrap();
                 let mut turn = prefixwise_edge::Turn::new(
                     provider(t),
                     api(t),
@@ -307,7 +312,7 @@ fn run_sequence(input: &Value, call_sent: bool) -> Vec<(usize, String)> {
                         t["payload"].clone(),
                     ),
                     sent_at[i],
-                    event[2].as_f64().unwrap(),
+                    done_at,
                 );
                 turn.headers = headers(t);
                 turn.request_id = Some(rid.to_string());
@@ -335,7 +340,7 @@ fn every_sequence_records_the_same_wire_bytes() {
                 )
             })
             .collect();
-        let got = run_sequence(&case["input"], true);
+        let got = run_sequence(&case["input"]);
         for ((i, want), (_, wire)) in expected.iter().zip(&got) {
             if want != wire {
                 let got: Value = serde_json::from_str(wire).unwrap();
@@ -353,24 +358,4 @@ fn every_sequence_records_the_same_wire_bytes() {
         assert_eq!(got.len(), expected.len(), "{name}");
     }
     assert!(failed.is_empty(), "{failed:#?}");
-}
-
-#[test]
-fn a_turn_recorded_only_when_it_ends_is_judged_as_sent_then() {
-    // Recorded after the fact (no `sent`), calls sent and answered at once come out the same.
-    let (_, case) = sequences()
-        .into_iter()
-        .find(|(n, _)| n == "after_the_fact")
-        .unwrap();
-    let want: Vec<String> = case["expected"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["wire"].as_str().unwrap().to_string())
-        .collect();
-    let got: Vec<String> = run_sequence(&case["input"], false)
-        .into_iter()
-        .map(|(_, w)| w)
-        .collect();
-    assert_eq!(got, want);
 }
