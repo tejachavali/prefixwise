@@ -28,13 +28,25 @@ fn main() {
     let mut cfg = Config::new(&url);
     cfg.edge = Some("copy-example/0.1".into());
     let copies = Copies::spawn(cfg).unwrap();
-    let body = |i: usize| format!("{{\"model\":\"claude-haiku-4-5\",\"max_tokens\":8,\"system\":\"be brief\",\"messages\":[{{\"role\":\"user\",\"content\":\"question {i}\"}}]}}");
+    let body = |i: usize| {
+        format!("{{\"model\":\"claude-haiku-4-5\",\"max_tokens\":8,\"system\":\"be brief\",\"messages\":[{{\"role\":\"user\",\"content\":\"question {i}\"}}]}}")
+    };
     for i in 0..3 {
         copies.hand_off(call(body(i), ANSWER, 200, "conversation-7"));
     }
     if mode == "hostile" {
-        copies.hand_off(call(INJECTION.into(), b"{\"type\":\"error\"}", 400, "attacker"));
-        copies.hand_off(call(body(9), b"<html><body>502 Bad Gateway</body></html>", 502, "html-502"));
+        copies.hand_off(call(
+            INJECTION.into(),
+            b"{\"type\":\"error\"}",
+            400,
+            "attacker",
+        ));
+        copies.hand_off(call(
+            body(9),
+            b"<html><body>502 Bad Gateway</body></html>",
+            502,
+            "html-502",
+        ));
     }
     if mode == "large" {
         let big = "lorem ipsum ".repeat(42_000);
