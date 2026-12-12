@@ -71,7 +71,10 @@ pub struct SegmentSalt {
 }
 
 impl SegmentSalt {
-    /// A fresh random salt (from the OS's randomness, through std's hasher seeds: no extra dependency).
+    /// A fresh random salt. Its key comes from SipHash outputs under `RandomState`'s keys, which std seeds from the
+    /// operating system's randomness once per process: unpredictable from outside the process, which is all a
+    /// segment salt needs (it only keeps short lines' digests from being looked up in a dictionary), and no extra
+    /// dependency. It is not a general-purpose source of key material.
     pub fn random() -> SegmentSalt {
         let mut bytes = Vec::with_capacity(40);
         while bytes.len() < 40 {

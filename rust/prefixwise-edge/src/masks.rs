@@ -8,7 +8,7 @@
 
 use std::sync::OnceLock;
 
-use fancy_regex::{Captures, Regex};
+use fancy_regex::{Regex, RegexBuilder};
 
 const W: &str = r"[\p{L}\p{N}_]";
 
@@ -47,7 +47,15 @@ fn masks() -> &'static Masks {
             r"(?i)(?<!\d)(?:{weekday})?(?:\d{{4}}[-/]\d{{1,2}}[-/]\d{{1,2}}|\d{{1,2}}[-/]\d{{1,2}}[-/]\d{{4}}|{month}\s+{day}\s+{clock}(?:\s+{zone})?\s+\d{{4}}|{month}\s+{day},?\s+\d{{4}}|{day}\.?\s+{month},?\s+\d{{4}}|(?-i:{month})\s+{day31}(?![\d:])|(?<![\d.]){day31}\.?\s+(?-i:{month}))(?:(?:[T ]|,\s*|\s+at\s+)?{clock})?{tz}"
         );
         let wc = r"\p{L}\p{N}_";
-        let re = |p: &str| Regex::new(p).unwrap_or_else(|e| panic!("mask pattern {p}: {e}"));
+        // No backtrack limit: fancy-regex counts backtracks over a whole search, and its default (1,000,000)
+        // stops a search through an ordinary 40 kB prompt with an error. Python's `re` has no such limit; each
+        // pattern here is linear in practice (a bounded run of alternatives at each position).
+        let re = |p: &str| {
+            RegexBuilder::new(p)
+                .backtrack_limit(usize::MAX)
+                .build()
+                .unwrap_or_else(|e| panic!("mask pattern {p}: {e}"))
+        };
         Masks {
             date: re(&date),
             time: re(&format!(r"(?i){b}{clock}{tz}")),
@@ -82,20 +90,37 @@ fn is_unicode_digit(c: char) -> bool {
         .unwrap_or(false)
 }
 
+/// Every match of `re` in `text`, in order. A search that fails (it cannot, with no backtrack limit, but an error
+/// must never reach the request path) ends the list there: the rest of the text is left as it is.
+fn matches(re: &Regex, text: &str) -> Vec<(usize, usize)> {
+    re.find_iter(text)
+        .map_while(|m| m.ok())
+        .map(|m| (m.start(), m.end()))
+        .collect()
+}
+
 /// `pattern.subn(token, text)`.
 fn subn(re: &Regex, text: &str, token: &str) -> (String, usize) {
-    let mut n = 0;
-    let out = re
-        .replace_all(text, |_: &Captures| {
-            n += 1;
-            token.to_string()
-        })
-        .into_owned();
-    (out, n)
+    let found = matches(re, text);
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for &(start, end) in &found {
+        out.push_str(&text[last..start]);
+        out.push_str(token);
+        last = end;
+    }
+    out.push_str(&text[last..]);
+    (out, found.len())
 }
 
 fn found(re: &Regex, text: &str) -> bool {
-    re.is_match(text).unwrap_or(false)
+    !matches(re, text).is_empty()
+}
+
+/// The date pattern is not run on text with no digit (Python's `_DATE_HINT_RE`): every date has one, and it is
+/// the costliest pattern.
+fn skipped(re: &Regex, text: &str) -> bool {
+    std::ptr::eq(re, &masks().date) && !has_digit(text)
 }
 
 /// (the text with volatile values replaced, the kinds found, in order: date, time, id, path, number).
@@ -113,7 +138,7 @@ fn mask_plain(text: &str) -> (String, Vec<&'static str>) {
         (&m.token_with_digit, Some("<ID>"), "id"),
     ];
     for (re, token, kind) in steps {
-        if std::ptr::eq(re, &m.date) && !has_digit(&text) {
+        if skipped(re, &text) {
             continue;
         }
         match token {
@@ -153,7 +178,7 @@ fn mask_only_plain(text: &str, kinds: &[&str]) -> String {
             _ => vec![(&m.number, "<N>")],
         };
         for (re, token) in patterns {
-            if std::ptr::eq(re, &m.date) && !has_digit(&text) {
+            if skipped(re, &text) {
                 continue;
             }
             text = subn(re, &text, token).0;
@@ -189,20 +214,16 @@ fn mark_breaks(text: &str) -> String {
 /// mask(text), with JSON text's data strings kept out of it and its line breaks marked (`_masking_json`).
 fn masking_json(text: &str, mask: impl FnOnce(&str) -> String) -> String {
     let m = masks();
-    let data: Vec<String> = if text.chars().count() >= 1024 {
-        m.data
-            .find_iter(text)
-            .filter_map(|r| r.ok().map(|x| x.as_str().to_string()))
-            .collect()
+    let spans = if text.chars().count() >= 1024 {
+        matches(&m.data, text)
     } else {
         Vec::new()
     };
+    let data: Vec<String> = spans.iter().map(|&(a, b)| text[a..b].to_string()).collect();
     let text = if data.is_empty() {
         text.to_string()
     } else {
-        m.data
-            .replace_all(text, DATA_MARK.to_string().as_str())
-            .into_owned()
+        subn(&m.data, text, &DATA_MARK.to_string()).0
     };
     let masked: String = mask(&mark_breaks(&text))
         .chars()
@@ -274,4 +295,30 @@ pub fn unspaced_text(canonical: &str) -> String {
         rest = &rest[c.len_utf8()..];
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_block_is_masked_to_its_end() {
+        // fancy-regex's default backtrack limit, counted over a whole search, made the date pattern stop matching
+        // about 85 kB into a block, with no error: these dates stayed unmasked.
+        let text = format!(
+            "\"{}{}\"",
+            "step 9 of the run.\\n".repeat(6000),
+            "checked on 2026-11-07 at 10:00.\\n".repeat(3)
+        );
+        let start = std::time::Instant::now();
+        let (masked, kinds) = mask_volatiles_kinds_json(&text);
+        let want = format!(
+            "\"{}{}\"",
+            "step <N> of the run.\\n".repeat(6000),
+            "checked on <DATE>.\\n".repeat(3)
+        );
+        assert_eq!(masked, want);
+        assert_eq!(kinds, ["date", "number"]);
+        assert!(start.elapsed().as_secs() < 30, "took {:?}", start.elapsed());
+    }
 }

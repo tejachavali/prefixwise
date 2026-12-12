@@ -383,8 +383,9 @@ fails when the Python edge changes a record and the fixtures were not regenerate
 fixture and compare.
 
 It ports so far: block extraction for Anthropic Messages and OpenAI Chat Completions and Responses, and the four
-hashes with their volatile kinds and segment digests. It does not port Gemini, Bedrock, the engine join or the fixes
-(the crate's README has the list).
+hashes with their volatile kinds and segment digests. It does not port Gemini, Bedrock, Azure's and Google Cloud's
+own paths, Anthropic message threads beyond one request, the engine join or the fixes; the crate's README lists
+these and the few inputs where the two can differ.
 
 ## Extending it
 
