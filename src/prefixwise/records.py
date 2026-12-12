@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, field, fields
 
@@ -218,6 +219,11 @@ class TurnRecord:
     # -- the response ---------------------------------------------------------------------
     status: int = 200
     error: str | None = None  # set on a failure record (no verdict)
+    # Shed under load (prefixwise-edge, after 0.1): the edge kept this turn's usage, timing and labels and skipped its
+    # fingerprints, as it did for this fraction of turns (0 < shed <= 1) while its queue was past its high-water mark.
+    # No blocks: the turn is a row with its tokens and cost and no verdict. None on every judged turn (and then not
+    # sent, so an older collector still reads those; it refuses a shed record).
+    shed: float | None = None
     usage: dict = field(default_factory=dict)
     response_model: str | None = None  # the model the provider says answered (priced by it)
     # Google Cloud (Vertex AI): the location the request was sent to (global, us, eu, us-east5), from
@@ -264,6 +270,8 @@ class TurnRecord:
             d.pop("thread_start_unseen", None)
         if d.get("fallback_from") is None:
             d.pop("fallback_from", None)
+        if d.get("shed") is None:
+            d.pop("shed", None)
         if d.get("cache_markers_from") is None:  # likewise (after 0.13.2): only the LiteLLM callback sets it
             d.pop("cache_markers_from", None)
         d.pop("gateway_note", None)  # never sent: for a collector in the same process only
@@ -300,7 +308,7 @@ class TurnRecord:
                 if d.get(name) is not None and _VALID_TAG[name](d[name])]
         for name in ROW_TAGS:
             d.pop(name, None)
-        if tags and not d["blocks"] and self.failed:  # a failure: one block to carry them (CARRIER_ROLE)
+        if tags and not d["blocks"] and (self.failed or self.shed is not None):  # one block to carry them (CARRIER_ROLE)
             d["blocks"] = [{"role": CARRIER_ROLE, "index": 0, "raw": _ZERO, "canonical": _ZERO, "masked": _ZERO,
                             "byte_length": 0, "volatile": []}]
         if tags and d["blocks"]:
@@ -380,18 +388,25 @@ class TurnRecord:
                  for name, tag in ROW_TAGS.items()}
         carried = any(b.role == CARRIER_ROLE for b in blocks)  # a failure's tags (CARRIER_ROLE): not a prompt block
         if carried and (len(blocks) != 1 or blocks[0].volatile or blocks[0].byte_length):
-            raise RecordError("a carrier block is only the one block of a failure record, carrying its tags alone")
+            raise RecordError("a carrier block is only the one block of a failure or shed record, carrying its tags alone")
         if d.get("vertex_location") is not None and not isinstance(d["vertex_location"], str):
             raise RecordError("record field 'vertex_location' must be a string")
         for name in ("azure_zone", "azure_model", "azure_deployment", "cache_markers_from"):
             if d.get(name) is not None and not isinstance(d[name], str):
                 raise RecordError(f"record field {name!r} must be a string")
+        shed = d.get("shed")
+        if shed is not None:
+            if (isinstance(shed, bool) or not isinstance(shed, (int, float)) or not math.isfinite(shed)
+                    or not 0 < shed <= 1):
+                raise RecordError("record field 'shed' must be a number above 0 and at most 1")
+            if blocks and not carried:
+                raise RecordError("a shed record carries no prompt blocks: it was not fingerprinted")
         rest = {k: v for k, v in d.items() if k not in ("blocks", "facts")}
         if not isinstance(rest.get("usage", {}), dict) or not isinstance(rest.get("params", {}), dict):
             raise RecordError("usage and params must be objects")
         rec = cls(blocks=[] if carried else blocks, facts=facts, **rest, **owner)
-        if carried and not rec.failed:  # (the edge adds one only to a failure: TurnRecord.failed, the same rule)
-            raise RecordError("a carrier block is only the one block of a failure record, carrying its tags alone")
+        if carried and not (rec.failed or rec.shed is not None):  # (the edge adds one only to these: the same rule)
+            raise RecordError("a carrier block is only the one block of a failure or shed record, carrying its tags alone")
         if rec.engine_verdict is not None:
             rec.engine_verdict = list(rec.engine_verdict)
         return rec
