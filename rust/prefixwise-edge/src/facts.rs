@@ -1,6 +1,6 @@
 //! The request's facts beyond its block fingerprints (details.body_facts, usage_facts, waited_on).
 
-use serde_json::Value;
+use crate::json::Value;
 
 use crate::blocks::Provider;
 use crate::fingerprint::{

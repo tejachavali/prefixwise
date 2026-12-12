@@ -7,11 +7,10 @@
 //! stays an integer (`-0` is `0`), any literal with a fraction or an exponent is a float written as Python's
 //! `repr` writes it (`1e+16`, `1e-05`, `100.0`, `Infinity`).
 //!
-//! Values are `serde_json::Value`s parsed with `preserve_order` (a JSON object keeps its keys in the order sent, as
-//! a Python dict does) and `arbitrary_precision` (a number keeps the literal it was written with, so it can be
-//! read as Python would read it).
+//! Values are the crate's own JSON values (`crate::json`): an object keeps its keys in the order sent, as a Python
+//! dict does, and a number keeps the literal it was written with, so it can be read as Python would read it.
 
-use serde_json::{Number, Value};
+use crate::json::{Number, Value};
 
 /// How `json.dumps` was called.
 #[derive(Clone, Copy, Debug)]
@@ -135,19 +134,18 @@ fn push_u(out: &mut String, unit: u32) {
 
 /// Is this number one Python reads as a float (its literal has a fraction or an exponent)?
 pub fn is_float(n: &Number) -> bool {
-    let s = n.to_string();
-    s.contains(['.', 'e', 'E'])
+    n.is_f64()
 }
 
 fn write_number(out: &mut String, n: &Number) {
-    let literal = n.to_string();
-    if literal.contains(['.', 'e', 'E']) {
+    let literal = n.as_str();
+    if n.is_f64() {
         out.push_str(&float_repr(literal.parse::<f64>().unwrap_or(f64::NAN)));
     } else {
         // An integer: Python's int keeps every digit; `-0` is 0.
         let (neg, digits) = match literal.strip_prefix('-') {
             Some(d) => (true, d),
-            None => (false, literal.as_str()),
+            None => (false, literal),
         };
         let digits = digits.trim_start_matches('0');
         if digits.is_empty() {
@@ -223,12 +221,12 @@ pub fn float_repr(x: f64) -> String {
     out
 }
 
-/// A float as a JSON number value (`serde_json` with `arbitrary_precision` keeps the literal).
+/// A float as a JSON number value, written as Python's `repr` writes it.
 pub fn float_value(x: f64) -> Value {
     Value::Number(
         float_repr(x)
             .parse::<Number>()
-            .unwrap_or_else(|_| Number::from(0)),
+            .unwrap_or_else(|_| Number::from(0i64)),
     )
 }
 

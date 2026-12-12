@@ -30,9 +30,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Instant, SystemTime};
 
+use crate::json::Value;
 use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
-use serde_json::Value;
 use tower::{Layer, Service};
 
 use crate::handle::Job;
@@ -82,7 +82,7 @@ pub(crate) struct Sent {
 impl Sent {
     /// None when the request body is not JSON.
     pub(crate) fn into_request(self) -> Option<Request> {
-        let body: Value = serde_json::from_slice(&self.request).ok()?;
+        let body: Value = crate::json::from_slice(&self.request).ok()?;
         let mut request = Request::new(
             self.provider,
             self.api,
@@ -108,18 +108,28 @@ pub(crate) struct Call {
     status: Option<u16>,
     streamed: bool,
     chunks: Vec<Bytes>,
+    /// The bytes of `chunks`, kept as they come (a sum over them on every chunk would be quadratic).
+    kept: usize,
     /// The answer's body ended (false: dropped before its end).
     ended: bool,
     /// The answer's body failed.
     broken: bool,
+    /// The answer passed the edge's limit (`Limits::max_body_bytes`): its chunks were let go, and the call is not
+    /// recorded.
+    too_large: bool,
     done_at: f64,
     latency_ms: f64,
 }
 
 impl Call {
+    /// The bytes it holds: its request and the answer kept so far.
+    pub(crate) fn bytes(&self) -> usize {
+        self.request.len() + self.kept
+    }
+
     /// The turn, read from the bytes; None when the request body is not JSON (not a turn to record).
     pub(crate) fn into_turn(self) -> Option<Turn> {
-        let body: Value = serde_json::from_slice(&self.request).ok()?;
+        let body: Value = crate::json::from_slice(&self.request).ok()?;
         let response = match self.status {
             None if self.broken => Response::failed(502, "prefixwise_proxy_error"),
             // (the call was dropped before the provider answered: the client left, a timeout above the layer)
@@ -138,7 +148,7 @@ impl Call {
             }
             Some(status) => {
                 let whole: Vec<u8> = self.chunks.concat();
-                match serde_json::from_slice::<Value>(&whole) {
+                match crate::json::from_slice(&whole) {
                     Ok(payload) => Response::new(status, payload),
                     Err(_) if !self.ended => Response::failed(499, "client_disconnected"),
                     Err(_) if status >= 400 => Response::new(status, Value::Null),
@@ -162,6 +172,10 @@ impl Call {
     }
 
     fn finish(mut self, edge: &Edge) {
+        if self.too_large {
+            edge.note_too_large();
+            return;
+        }
         self.done_at = unix_seconds(SystemTime::now());
         self.latency_ms = self.started.elapsed().as_secs_f64() * 1000.0;
         edge.submit(Job::Call(Box::new(self)));
@@ -214,34 +228,42 @@ where
 
     fn call(&mut self, mut req: http::Request<Bytes>) -> Self::Future {
         let identity = req.extensions_mut().remove::<Identity>();
-        let call = api_of_path(req.uri().path()).map(|(provider, api)| {
-            let mut headers: Vec<(String, String)> = req
-                .headers()
-                .iter()
-                .filter_map(|(k, v)| {
-                    v.to_str()
-                        .ok()
-                        .map(|v| (k.as_str().to_string(), v.to_string()))
-                })
-                .collect();
-            headers.extend(identity.map(|i| i.0).unwrap_or_default());
-            Call {
-                provider,
-                api,
-                request_id: random_uuid(),
-                request: req.body().clone(),
-                headers,
-                sent_at: unix_seconds(SystemTime::now()),
-                started: Instant::now(),
-                status: None,
-                streamed: false,
-                chunks: Vec::new(),
-                ended: false,
-                broken: false,
-                done_at: 0.0,
-                latency_ms: 0.0,
-            }
-        });
+        let too_large = req.body().len() > self.edge.limits().max_body_bytes;
+        if too_large && api_of_path(req.uri().path()).is_some() {
+            self.edge.note_too_large();
+        }
+        let call = api_of_path(req.uri().path())
+            .filter(|_| !too_large)
+            .map(|(provider, api)| {
+                let mut headers: Vec<(String, String)> = req
+                    .headers()
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        v.to_str()
+                            .ok()
+                            .map(|v| (k.as_str().to_string(), v.to_string()))
+                    })
+                    .collect();
+                headers.extend(identity.map(|i| i.0).unwrap_or_default());
+                Call {
+                    provider,
+                    api,
+                    request_id: random_uuid(),
+                    request: req.body().clone(),
+                    headers,
+                    sent_at: unix_seconds(SystemTime::now()),
+                    started: Instant::now(),
+                    status: None,
+                    streamed: false,
+                    chunks: Vec::new(),
+                    kept: 0,
+                    ended: false,
+                    broken: false,
+                    too_large: false,
+                    done_at: 0.0,
+                    latency_ms: 0.0,
+                }
+            });
         let edge = self.edge.clone();
         // The request goes upstream now: what other requests say about it is judged as of now, on the builder
         // thread, in the order the edge saw these events.
@@ -341,7 +363,17 @@ impl<B: Body<Data = Bytes>> Body for RecordingBody<B> {
         match &polled {
             Poll::Ready(Some(Ok(frame))) => {
                 if let (Some(call), Some(data)) = (this.call.as_mut(), frame.data_ref()) {
-                    call.chunks.push(data.clone());
+                    if !call.too_large {
+                        if call.kept + data.len() > this.edge.limits().max_body_bytes {
+                            // (the answer passes through whole; the edge lets go of what it kept)
+                            call.too_large = true;
+                            call.chunks = Vec::new();
+                            call.kept = 0;
+                        } else {
+                            call.kept += data.len();
+                            call.chunks.push(data.clone());
+                        }
+                    }
                 }
                 if this.inner.is_end_stream() {
                     this.end(true, false);

@@ -266,3 +266,28 @@ fn config_with_backoff(url: &str, backoff: Duration) -> SenderConfig {
     c.backoff = backoff;
     c
 }
+
+#[tokio::test]
+async fn the_gateways_own_client_is_used_when_given() {
+    // A gateway's client carries its TLS roots (a private CA, pinned roots) and proxies: the edge uses it as it is.
+    let c = collector(vec![200]).await;
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("x-from-the-gateway", "yes".parse().unwrap());
+    let client = reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    let sender = Sender::spawn(config(&c.url).client(client)).unwrap();
+    assert!(sender.send_wire(record(0)));
+    sender.close(Duration::from_secs(5)).await;
+    let bodies = c.bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert!(
+        bodies[0]
+            .0
+            .to_lowercase()
+            .contains("x-from-the-gateway: yes"),
+        "{}",
+        bodies[0].0
+    );
+}

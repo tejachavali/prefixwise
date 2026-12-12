@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use serde_json::Value;
+use crate::json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -37,6 +37,11 @@ pub struct SenderConfig {
     pub timeout: Duration,
     /// The first wait between attempts; doubled each time, at most 8 s.
     pub backoff: Duration,
+    /// The gateway's own HTTP client, with its TLS roots (a private CA, pinned roots), proxies and the rest, used as
+    /// it is ([`SenderConfig::client`]). Give it one that does not follow redirects: a 3xx is then refused and
+    /// counted, as this crate's own client does. None: a client of this crate's own, which reaches an `https://`
+    /// collector only with the `rustls-tls` feature (see the README: this crate turns on no TLS roots by itself).
+    pub client: Option<reqwest::Client>,
 }
 
 impl SenderConfig {
@@ -50,7 +55,14 @@ impl SenderConfig {
             max_attempts: 6,
             timeout: Duration::from_secs(10),
             backoff: Duration::from_millis(500),
+            client: None,
         }
+    }
+
+    /// Sends with the gateway's own client (see [`SenderConfig::client`]).
+    pub fn client(mut self, client: reqwest::Client) -> SenderConfig {
+        self.client = Some(client);
+        self
     }
 }
 
@@ -262,12 +274,14 @@ impl Sender {
 }
 
 async fn run(config: SenderConfig, mut rx: mpsc::Receiver<String>, shared: Arc<Shared>) {
-    let client = match reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none()) // a redirect would turn the POST into a GET
-        .timeout(config.timeout)
-        .user_agent("prefixwise-edge")
-        .build()
-    {
+    let built = match config.client.clone() {
+        Some(client) => Ok(client),
+        None => reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none()) // a redirect would turn the POST into a GET
+            .user_agent("prefixwise-edge")
+            .build(),
+    };
+    let client = match built {
         Ok(c) => c,
         Err(e) => {
             // No client, nothing can be sent: refuse more records and count what is queued as dropped.
@@ -324,6 +338,7 @@ async fn post(
         made = attempt + 1;
         let mut req = client
             .post(&url)
+            .timeout(config.timeout)
             .header("Content-Type", "application/json")
             .body(body.clone());
         if let Some(t) = &config.token {
@@ -337,7 +352,7 @@ async fn post(
                     // A reply cut short is retried (the collector skips records it already has: duplicates).
                     match r.text().await {
                         Ok(text) => {
-                            Outcome::Delivered(serde_json::from_str(&text).unwrap_or(Value::Null))
+                            Outcome::Delivered(crate::json::from_str(&text).unwrap_or(Value::Null))
                         }
                         Err(e) => Outcome::Retry(format!("{e}")),
                     }

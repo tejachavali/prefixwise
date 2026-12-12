@@ -7,8 +7,8 @@
 
 use std::sync::OnceLock;
 
+use crate::json::{Map, Value};
 use fancy_regex::Regex;
-use serde_json::{Map, Value};
 
 use crate::fingerprint::without_cache_markers;
 use crate::py;
