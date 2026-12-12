@@ -30,7 +30,7 @@ pub enum Value {
 
 /// A number as written: the literal JSON text (validated), so an integer keeps every digit and a float keeps the
 /// text Python reads it from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Number(String);
 
 /// An object: its entries in the order they were read. A key read twice keeps its first place and its last value
@@ -53,11 +53,19 @@ impl Number {
         self.0.contains(['.', 'e', 'E'])
     }
 
+    /// An integer's digits with no sign when it is zero (`-0` is 0, as in Python).
+    fn int_text(&self) -> &str {
+        match self.0.strip_prefix('-') {
+            Some(digits) if digits.bytes().all(|b| b == b'0') => digits,
+            _ => &self.0,
+        }
+    }
+
     pub fn as_i64(&self) -> Option<i64> {
         if self.is_f64() {
             None
         } else {
-            self.0.parse().ok()
+            self.int_text().parse().ok()
         }
     }
 
@@ -65,20 +73,26 @@ impl Number {
         if self.is_f64() {
             None
         } else {
-            self.0.parse().ok()
+            self.int_text().parse().ok()
         }
     }
 
+    /// The nearest float; infinite past f64's range (`1e400`, as Python reads it; a 400-digit integer, which
+    /// Python's `float()` refuses).
     pub fn as_f64(&self) -> Option<f64> {
         self.0.parse().ok()
     }
+}
 
-    /// A finite float, written as Rust writes it (`1.5`, `1e16`): read back, the same float.
-    pub fn from_f64(x: f64) -> Option<Number> {
-        x.is_finite().then(|| {
-            let s = format!("{x:?}");
-            Number(s)
-        })
+/// Equal by value, as Python's `==` on what `json.loads` read: integers exactly (`-0 == 0`), and a float with
+/// anything through f64 (Python compares an integer beyond 2^53 with a float exactly; this crate never does).
+impl PartialEq for Number {
+    fn eq(&self, other: &Number) -> bool {
+        if self.is_f64() || other.is_f64() {
+            self.as_f64() == other.as_f64()
+        } else {
+            self.int_text() == other.int_text()
+        }
     }
 }
 
@@ -104,6 +118,7 @@ impl std::str::FromStr for Number {
             _ => Err(Error {
                 offset: 0,
                 reason: "not a number",
+                python_reads: false,
             }),
         }
     }
@@ -180,14 +195,6 @@ impl<V> Map<String, V> {
         self.entries.iter().map(|(k, _)| k)
     }
 
-    pub fn values(&self) -> impl Iterator<Item = &V> {
-        self.entries.iter().map(|(_, v)| v)
-    }
-
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
-        self.entries.iter_mut().map(|(_, v)| v)
-    }
-
     /// Keeps the entries for which `f` is true, in order.
     pub fn retain(&mut self, mut f: impl FnMut(&String, &mut V) -> bool) {
         self.entries.retain_mut(|(k, v)| f(k, v));
@@ -215,21 +222,21 @@ impl<V> IntoIterator for Map<String, V> {
     }
 }
 
+/// (Linear in the number of entries: a key given twice keeps its first place and its last value.)
 impl<V> FromIterator<(String, V)> for Map<String, V> {
     fn from_iter<I: IntoIterator<Item = (String, V)>>(iter: I) -> Map<String, V> {
         let mut m = Map::new();
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for (k, v) in iter {
-            m.insert(k, v);
+            match seen.get(&k) {
+                Some(&i) => m.entries[i].1 = v,
+                None => {
+                    seen.insert(k.clone(), m.entries.len());
+                    m.entries.push((k, v));
+                }
+            }
         }
         m
-    }
-}
-
-impl<V> Extend<(String, V)> for Map<String, V> {
-    fn extend<I: IntoIterator<Item = (String, V)>>(&mut self, iter: I) {
-        for (k, v) in iter {
-            self.insert(k, v);
-        }
     }
 }
 
@@ -249,20 +256,13 @@ impl<V: PartialEq> PartialEq for Map<String, V> {
     }
 }
 
-/// Equal as Python's `==` on what `json.loads` read: numbers by value within their kind (`1 == 1.0` is true in
-/// Python, but this crate compares parsed JSON only with JSON of the same shape), objects as dicts.
+/// Equal as Python's `==` on what `json.loads` read: numbers by value ([`Number`]'s `==`), objects as dicts.
 impl PartialEq for Value {
     fn eq(&self, other: &Value) -> bool {
         match (self, other) {
             (Value::Null, Value::Null) => true,
             (Value::Bool(a), Value::Bool(b)) => a == b,
-            (Value::Number(a), Value::Number(b)) => {
-                a == b
-                    || match (a.is_f64() || b.is_f64(), a.as_f64(), b.as_f64()) {
-                        (true, Some(x), Some(y)) => x == y,
-                        _ => false,
-                    }
-            }
+            (Value::Number(a), Value::Number(b)) => a == b,
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Array(a), Value::Array(b)) => a == b,
             (Value::Object(a), Value::Object(b)) => a == b,
@@ -291,21 +291,7 @@ impl Value {
         }
     }
 
-    pub fn as_bool(&self) -> Option<bool> {
-        match self {
-            Value::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-
     pub fn as_array(&self) -> Option<&Vec<Value>> {
-        match self {
-            Value::Array(a) => Some(a),
-            _ => None,
-        }
-    }
-
-    pub fn as_array_mut(&mut self) -> Option<&mut Vec<Value>> {
         match self {
             Value::Array(a) => Some(a),
             _ => None,
@@ -355,22 +341,6 @@ impl Value {
         matches!(self, Value::Object(_))
     }
 
-    pub fn is_array(&self) -> bool {
-        matches!(self, Value::Array(_))
-    }
-
-    pub fn is_string(&self) -> bool {
-        matches!(self, Value::String(_))
-    }
-
-    pub fn is_number(&self) -> bool {
-        matches!(self, Value::Number(_))
-    }
-
-    pub fn is_boolean(&self) -> bool {
-        matches!(self, Value::Bool(_))
-    }
-
     /// The value, leaving null in its place.
     pub fn take(&mut self) -> Value {
         std::mem::take(self)
@@ -415,7 +385,8 @@ impl<I: Index> std::ops::Index<I> for Value {
     }
 }
 
-/// Compact JSON (`{"a":1}`), as `serde_json` writes a value: for messages, never for hashing.
+/// Compact JSON (`{"a":1}`): keys in their order, numbers as written, strings escaped as JSON. Not Python's
+/// `json.dumps` (the hashes are of that: `crate::pyjson`).
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -506,9 +477,64 @@ impl From<&serde_json::Value> for Value {
     }
 }
 
-impl From<serde_json::Value> for Value {
-    fn from(v: serde_json::Value) -> Value {
-        Value::from(&v)
+/// A JSON document as a gateway hands it in: this crate's [`Value`], the gateway's own `serde_json::Value`, or the
+/// bytes sent. It is kept as it was given and read only when the record is built, on the edge's own thread: nothing
+/// is parsed or written on the request path.
+#[derive(Clone, Debug)]
+pub enum Body {
+    Value(Value),
+    Host(serde_json::Value),
+    Bytes(Vec<u8>),
+}
+
+impl Default for Body {
+    fn default() -> Body {
+        Body::Value(Value::Null)
+    }
+}
+
+impl Body {
+    /// The document as the Python edge reads it. A gateway's `serde_json::Value` is written as `serde_json::to_vec`
+    /// writes it (what `reqwest`'s `.json()` sends) and read back here. Null when it is not JSON this crate reads
+    /// (bytes that are not JSON; a value nested past 128 levels).
+    pub fn read(&self) -> std::borrow::Cow<'_, Value> {
+        use std::borrow::Cow;
+        match self {
+            Body::Value(v) => Cow::Borrowed(v),
+            Body::Host(v) => Cow::Owned(Value::from(v)),
+            Body::Bytes(b) => Cow::Owned(from_slice(b).unwrap_or_default()),
+        }
+    }
+}
+
+/// Equal when they read as equal JSON.
+impl PartialEq for Body {
+    fn eq(&self, other: &Body) -> bool {
+        self.read() == other.read()
+    }
+}
+
+impl From<Value> for Body {
+    fn from(v: Value) -> Body {
+        Body::Value(v)
+    }
+}
+
+impl From<serde_json::Value> for Body {
+    fn from(v: serde_json::Value) -> Body {
+        Body::Host(v)
+    }
+}
+
+impl From<Vec<u8>> for Body {
+    fn from(b: Vec<u8>) -> Body {
+        Body::Bytes(b)
+    }
+}
+
+impl From<&[u8]> for Body {
+    fn from(b: &[u8]) -> Body {
+        Body::Bytes(b.to_vec())
     }
 }
 
@@ -517,6 +543,9 @@ impl From<serde_json::Value> for Value {
 pub struct Error {
     pub offset: usize,
     pub reason: &'static str,
+    /// Python's `json.loads` reads it (`NaN`, `Infinity`, a lone surrogate, nesting past 128 levels): the text is
+    /// JSON to the Python edge, which this crate cannot hold.
+    pub python_reads: bool,
 }
 
 impl fmt::Display for Error {
@@ -529,6 +558,8 @@ impl std::error::Error for Error {}
 
 /// Reads one JSON document (whitespace around it allowed).
 pub fn from_slice(bytes: &[u8]) -> Result<Value, Error> {
+    // (a UTF-8 byte order mark, which `json.loads` skips in bytes)
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let mut p = Parser { b: bytes, i: 0 };
     p.ws();
     let v = p.value(0)?;
@@ -553,6 +584,15 @@ impl Parser<'_> {
         Error {
             offset: self.i,
             reason,
+            python_reads: false,
+        }
+    }
+
+    /// What Python reads and this crate cannot hold.
+    fn unheld(&self, reason: &'static str) -> Error {
+        Error {
+            python_reads: true,
+            ..self.err(reason)
         }
     }
 
@@ -576,10 +616,13 @@ impl Parser<'_> {
             None => Err(self.err("unexpected end")),
             Some(b'{') => {
                 if depth >= MAX_DEPTH {
-                    return Err(self.err("nested too deep"));
+                    return Err(self.unheld("nested too deep"));
                 }
                 self.i += 1;
                 let mut m = Map::new();
+                // (where each key is, so a key read twice is found without a scan: an object can have many keys)
+                let mut seen: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
                 self.ws();
                 if self.eat(b"}") {
                     return Ok(Value::Object(m));
@@ -596,7 +639,13 @@ impl Parser<'_> {
                     }
                     self.ws();
                     let v = self.value(depth + 1)?;
-                    m.insert(k, v);
+                    match seen.get(&k) {
+                        Some(&i) => m.entries[i].1 = v,
+                        None => {
+                            seen.insert(k.clone(), m.entries.len());
+                            m.entries.push((k, v));
+                        }
+                    }
                     self.ws();
                     if self.eat(b",") {
                         continue;
@@ -609,7 +658,7 @@ impl Parser<'_> {
             }
             Some(b'[') => {
                 if depth >= MAX_DEPTH {
-                    return Err(self.err("nested too deep"));
+                    return Err(self.unheld("nested too deep"));
                 }
                 self.i += 1;
                 let mut a = Vec::new();
@@ -634,6 +683,13 @@ impl Parser<'_> {
             Some(b't') if self.eat(b"true") => Ok(Value::Bool(true)),
             Some(b'f') if self.eat(b"false") => Ok(Value::Bool(false)),
             Some(b'n') if self.eat(b"null") => Ok(Value::Null),
+            Some(b'N' | b'I' | b'-')
+                if [&b"NaN"[..], b"Infinity", b"-Infinity"]
+                    .iter()
+                    .any(|w| self.b[self.i..].starts_with(w)) =>
+            {
+                Err(self.unheld("NaN or Infinity"))
+            }
             Some(b'-' | b'0'..=b'9') => self.number(),
             Some(_) => Err(self.err("unexpected character")),
         }
@@ -725,15 +781,15 @@ impl Parser<'_> {
                             let c = if (0xD800..0xDC00).contains(&hi) {
                                 // a surrogate pair; a lone surrogate cannot be held in a Rust string
                                 if !self.eat(b"\\u") {
-                                    return Err(self.err("lone surrogate"));
+                                    return Err(self.unheld("lone surrogate"));
                                 }
                                 let lo = self.hex4()?;
                                 if !(0xDC00..0xE000).contains(&lo) {
-                                    return Err(self.err("lone surrogate"));
+                                    return Err(self.unheld("lone surrogate"));
                                 }
                                 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)
                             } else if (0xDC00..0xE000).contains(&hi) {
-                                return Err(self.err("lone surrogate"));
+                                return Err(self.unheld("lone surrogate"));
                             } else {
                                 hi
                             };

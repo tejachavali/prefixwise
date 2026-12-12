@@ -110,6 +110,10 @@ let turn = Turn::new(Provider::Anthropic, Api::Chat, sent_body, response, sent_a
 edge.record(turn);                                  // never blocks; false (and counted) when its queue is full
 ```
 
+`sent_body` (and a non-streamed `json_body`) is the gateway's own `serde_json::Value`, the bytes it sent (`Vec<u8>`),
+or this crate's `json::Value`. It is kept as given and read on the edge's thread, never on the request path. A
+`serde_json::Value` is read as `serde_json::to_vec` writes it, which is what `reqwest`'s `.json()` sends.
+
 Optionally, for the facts one turn's record holds about the edge's other calls (above, under tower), say when the
 request went out and when its answer began; the turn then carries the same request id:
 
@@ -229,7 +233,11 @@ What makes that hold:
 Known limits, where this crate and the Python edge can differ:
 
 - **JSON Python reads and this crate does not:** `NaN` or `Infinity`, a lone surrogate in a string, nesting deeper
-  than 128 levels. Such a body does not parse here.
+  than 128 levels, bytes in UTF-16 or UTF-32. Such a body does not parse here (a stream event of the kind is
+  recorded as `not_recorded`, as the Python edge records what it cannot read). A UTF-8 byte order mark is skipped,
+  as `json.loads` skips it.
+- **Numbers compared:** where the edge compares parsed values, an integer beyond 2^53 and a float are compared as
+  floats (Python compares them exactly). No comparison the edge makes involves such a number.
 - **Unicode versions:** NFC and the regexes' `\w` and `\d` follow the Unicode version of `unicode-normalization` and
   `regex` (16.0); Python 3.13 follows 15.1 (3.10 follows 14.0). They agree on every character assigned in 15.1; a
   character new in Unicode 16 can hash differently, as it already does between Python versions.
@@ -245,14 +253,18 @@ Known limits, where this crate and the Python edge can differ:
 
 ## What it costs the gateway
 
-One background thread builds every record; the request path only queues. Measured on the seven bodies Nasiko's
-router sent in the demo conversation (about 10 kB each: a 9 kB system prompt, four tools, a growing history), in a
-release build on one core of a cloud container: **0.78 ms per turn** for `Recorder::build` (the record whole: block
-hashes, request facts with their three masked prefix keys, usage facts), of which 0.33 ms is the block hashes.
-What is left is mostly SHA-256 / HMAC over each block four ways and writing canonical JSON. A debug build is about
-15 times slower.
+One background thread builds every record; the request path only queues the turn as it was handed in (a body is
+not even parsed there). Measured on the seven bodies Nasiko's router sent in the demo conversation (about 10 kB
+each: a 9 kB system prompt, four tools, a growing history), handed in as the router's own `serde_json::Value`s, in
+a release build on one core of a cloud container: **0.82 ms per turn** for `Recorder::build` (reading the body and
+the answer, block hashes, request facts with their three masked prefix keys, usage facts); it was 19 ms before the
+masks stopped running the backtracking engine across whole texts. What is left is mostly SHA-256 / HMAC over each
+block four ways and writing canonical JSON. A debug build is about 15 times slower.
 
-So one gateway process records about 1,200 such turns a second. Turns beyond what the thread keeps up with wait in
+Text built to defeat the masks' candidate search costs more, bounded by the old full scan's cost: a 16 kB run of
+hex digits or of digits about 4 ms a pattern, a 16 kB run of base64 characters about 6 ms.
+
+So one gateway process records over 1,000 such turns a second. Turns beyond what the thread keeps up with wait in
 its queue (1,024); past that they are dropped and counted (`SenderStats`), never waited for.
 
 ## Build and test

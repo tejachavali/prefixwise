@@ -24,7 +24,8 @@ struct Pattern {
     exact: Regex,
     loose: Fast,
     longest: Fast,
-    #[cfg(test)]
+    /// Python's pattern as it is: the full scan, for a text where trying candidates would cost more (see
+    /// [`matches`]).
     python: Regex,
 }
 
@@ -113,7 +114,6 @@ fn masks() -> &'static Masks {
                     .configure(Fast::config().match_kind(MatchKind::All))
                     .build(l)
                     .unwrap_or_else(|e| panic!("mask pattern {l}: {e}")),
-                #[cfg(test)]
                 python: fancy(p),
             });
             [(); 9].map(|_| out.next().expect("nine patterns"))
@@ -158,12 +158,31 @@ fn is_unicode_digit(c: char) -> bool {
 ///   at most one character past where a match ends, so the text after that cannot change the result; the text
 ///   before is all there for the lookbehinds.
 ///
+/// Trying a candidate costs the length of its window, and a long run of characters a loose pattern takes (16 kB of
+/// hex digits) makes every position in it a candidate whose window is the rest of the run. So the windows tried are
+/// counted, and past a budget a few times the text's length the rest of the text is searched the old way, with
+/// Python's pattern across it: the same matches (the same pattern, from the same place), at no more than the old
+/// cost.
+///
 /// A search that fails (it cannot, with no backtrack limit, but an error must never reach the request path) ends the
 /// list there: the rest of the text is left as it is.
 fn matches(p: &Pattern, text: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
+    if std::ptr::eq(p, &masks().data) {
+        // Data needs a run of 1,024 base64 characters, which candidates one character apart would walk again and
+        // again: where the loose pattern finds none there is no match; where it does, a full scan.
+        if p.loose.is_match(text) {
+            full_scan_from(p, text, 0, &mut out);
+        }
+        return out;
+    }
     let mut pos = 0;
+    let mut budget = 4 * text.len() + 4096;
     while pos <= text.len() {
+        if budget == 0 {
+            full_scan_from(p, text, pos, &mut out);
+            break;
+        }
         let Some(found) = p.loose.search(&Input::new(text).span(pos..text.len())) else {
             break;
         };
@@ -177,6 +196,7 @@ fn matches(p: &Pattern, text: &str) -> Vec<(usize, usize)> {
             )
             .map_or(start, |m| m.end());
         let end = reach + text[reach..].chars().next().map_or(0, char::len_utf8);
+        budget = budget.saturating_sub(end - start + 1);
         match p.exact.find_from_pos(&text[..end], start) {
             Ok(Some(m)) if m.end() > m.start() => {
                 out.push((m.start(), m.end()));
@@ -190,6 +210,19 @@ fn matches(p: &Pattern, text: &str) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+/// Python's pattern across the text from `pos`, as `finditer` continues.
+fn full_scan_from(p: &Pattern, text: &str, mut pos: usize, out: &mut Vec<(usize, usize)>) {
+    while pos <= text.len() {
+        match p.python.find_from_pos(text, pos) {
+            Ok(Some(m)) if m.end() > m.start() => {
+                out.push((m.start(), m.end()));
+                pos = m.end();
+            }
+            _ => return, // (no match is ever empty here; and none past an error)
+        }
+    }
 }
 
 /// `pattern.subn(token, text)`.
@@ -515,6 +548,12 @@ mod same_as_a_full_scan {
                 t.push(' ');
             }
         }
+        if rng.next().is_multiple_of(25) {
+            // a long run of what one loose pattern takes (the budget's fall-back to a full scan)
+            let run = rng.pick(&["deadbeef", "a", "1", "ab1", "QUJD", "x_9"]);
+            t.push_str(&run.repeat(600 + (rng.next() % 900) as usize));
+            t.push_str(rng.pick(&["z", "\"", " ", "", "-"]));
+        }
         if rng.next().is_multiple_of(40) {
             // a data run between quotes, sometimes with a data: prefix
             t.push('"');
@@ -571,5 +610,43 @@ mod same_as_a_full_scan {
         }
         // (each pattern matched something, or the test says nothing about it)
         assert!(found.iter().all(|n| *n > 0), "{found:?}");
+    }
+}
+
+#[cfg(test)]
+mod worst_case_timing {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn adversarial_runs() {
+        let m = masks();
+        let cases: [(&str, String, &Pattern); 6] = [
+            ("hex run", "deadbeef".repeat(2000) + "z", &m.hex_id),
+            ("data run", "a".repeat(16000) + "\"", &m.data),
+            ("digit run", "1".repeat(16000) + "x", &m.number),
+            ("word+digit run", "ab1".repeat(5333) + "!", &m.alnum_id),
+            ("word run", "a".repeat(16000) + "1", &m.token_with_digit),
+            ("date-ish", "2026-12-".repeat(2000), &m.date),
+        ];
+        for (name, text, p) in cases {
+            let t = std::time::Instant::now();
+            let new = matches(p, &text);
+            let new_t = t.elapsed();
+            let t = std::time::Instant::now();
+            let old: Vec<(usize, usize)> = p
+                .python
+                .find_iter(&text)
+                .map(|m| m.unwrap())
+                .map(|m| (m.start(), m.end()))
+                .collect();
+            let old_t = t.elapsed();
+            assert_eq!(new, old, "{name}");
+            eprintln!(
+                "{name:<16} new {:>9.3} ms   old full scan {:>9.3} ms",
+                new_t.as_secs_f64() * 1e3,
+                old_t.as_secs_f64() * 1e3
+            );
+        }
     }
 }

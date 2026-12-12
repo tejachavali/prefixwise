@@ -134,19 +134,18 @@ fn push_u(out: &mut String, unit: u32) {
 
 /// Is this number one Python reads as a float (its literal has a fraction or an exponent)?
 pub fn is_float(n: &Number) -> bool {
-    let s = n.to_string();
-    s.contains(['.', 'e', 'E'])
+    n.is_f64()
 }
 
 fn write_number(out: &mut String, n: &Number) {
-    let literal = n.to_string();
-    if literal.contains(['.', 'e', 'E']) {
+    let literal = n.as_str();
+    if n.is_f64() {
         out.push_str(&float_repr(literal.parse::<f64>().unwrap_or(f64::NAN)));
     } else {
         // An integer: Python's int keeps every digit; `-0` is 0.
         let (neg, digits) = match literal.strip_prefix('-') {
             Some(d) => (true, d),
-            None => (false, literal.as_str()),
+            None => (false, literal),
         };
         let digits = digits.trim_start_matches('0');
         if digits.is_empty() {

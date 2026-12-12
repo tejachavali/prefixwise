@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::json::{Map, Value};
+use crate::json::{Body, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::blocks::{extract_blocks, Api, Provider};
@@ -37,16 +37,16 @@ const USAGE_COUNTS: [&str; 5] = [
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Response {
     pub status: u16,
-    pub payload: Value,
+    pub payload: Body,
     /// Set when the answer did not arrive whole (`upstream_dropped`, `client_disconnected`, a stream's error
     /// event): the turn is recorded as a failure under this name, with no usage.
     pub error: Option<String>,
 }
 
 impl Response {
-    /// `payload`: the answer's JSON, as this crate's [`Value`] (from [`crate::json::from_slice`] of the bytes
-    /// received) or the gateway's own `serde_json::Value`.
-    pub fn new(status: u16, payload: impl Into<Value>) -> Response {
+    /// `payload`: the answer's JSON: the bytes received, the gateway's own `serde_json::Value`, or this crate's
+    /// [`Value`]. Read when the record is built, never here.
+    pub fn new(status: u16, payload: impl Into<Body>) -> Response {
         Response {
             status,
             payload: payload.into(),
@@ -60,7 +60,7 @@ impl Response {
     pub fn failed(status: u16, error: &str) -> Response {
         Response {
             status,
-            payload: Value::Null,
+            payload: Body::default(),
             error: Some(error.to_string()),
         }
     }
@@ -71,9 +71,10 @@ impl Response {
 pub struct Turn {
     pub provider: Provider,
     pub api: Api,
-    /// The request body exactly as sent to the provider (after the gateway translated it): read from the bytes sent
-    /// ([`crate::json::from_slice`]), or the gateway's own `serde_json::Value` (`Turn::new` takes either).
-    pub body: Value,
+    /// The request body exactly as sent to the provider (after the gateway translated it): the bytes sent, the
+    /// gateway's own `serde_json::Value`, or this crate's [`Value`]. Read when the record is built, on the edge's
+    /// thread.
+    pub body: Body,
     /// Request headers, any case. Identity comes from Prefixwise's own headers (`x-prefixwise-session-id`,
     /// `-agent-id`, `-task-id`, `-team`, `-org`, `-project`, `-fork-of`, `-compaction-event`, `-cache-ttl`),
     /// a client's (`x-session-id`, Codex's `thread-id`/`session-id`, `x-claude-code-session-id`), and the
@@ -94,7 +95,7 @@ impl Turn {
     pub fn new(
         provider: Provider,
         api: Api,
-        body: impl Into<Value>,
+        body: impl Into<Body>,
         response: Response,
         sent_at: f64,
         done_at: f64,
@@ -133,7 +134,8 @@ pub fn unix_seconds(t: std::time::SystemTime) -> f64 {
 pub struct Request {
     pub provider: Provider,
     pub api: Api,
-    pub body: Value,
+    /// As [`Turn::body`].
+    pub body: Body,
     pub headers: Vec<(String, String)>,
     /// Unix seconds when it was sent.
     pub sent_at: f64,
@@ -145,7 +147,7 @@ impl Request {
     pub fn new(
         provider: Provider,
         api: Api,
-        body: impl Into<Value>,
+        body: impl Into<Body>,
         sent_at: f64,
         request_id: &str,
     ) -> Request {
@@ -384,7 +386,8 @@ impl Recorder {
     /// prefix again, so `request` must be the turn's request). A turn built without it is judged as sent when it
     /// completed, as Prefixwise's after-the-fact recorders (`prefixwise.wrap`, the LiteLLM callback) judge it.
     pub fn sent(&self, request: &Request) {
-        let p = self.prepare(request.provider, &request.body, &request.headers);
+        let body = request.body.read();
+        let p = self.prepare(request.provider, &body, &request.headers);
         let mut facts = self.facts_of(request.provider, &p);
         facts.sent_at = Some(request.sent_at);
         let mut state = lock(&self.state);
@@ -412,7 +415,8 @@ impl Recorder {
     pub fn build(&self, turn: &Turn) -> TurnRecord {
         let key = self.fingerprinter.key();
         let (provider, api) = (turn.provider, turn.api);
-        let body = &turn.body;
+        let body = turn.body.read();
+        let body = &*body;
         let p = self.prepare(provider, body, &turn.headers);
         let Prepared {
             given,
@@ -449,7 +453,7 @@ impl Recorder {
 
         // -- the response (finalize / record_failure) --
         let status = turn.response.status as i64;
-        let payload = turn.response.payload.clone();
+        let payload = turn.response.payload.read().into_owned();
         let mut failed = status >= 400 || turn.response.error.is_some();
         let mut usage = Value::Object(Map::new());
         let mut blocks = Vec::new();

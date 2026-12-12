@@ -63,7 +63,8 @@ jobs:
       - name: Tests (every conformance fixture, the sender, the layer)
         run: cargo test --locked --all-features
       - name: A gateway's own serde_json is left as it is (no feature turned on by this crate)
-        run: cargo test --locked --manifest-path host-check/Cargo.toml
+        working-directory: rust/prefixwise-edge/host-check
+        run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
       - name: End to end (the Python edge and this crate, one collector, the same verdicts and records)
         working-directory: .
         run: python rust/prefixwise-edge/e2e.py

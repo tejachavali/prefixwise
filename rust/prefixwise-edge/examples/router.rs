@@ -27,7 +27,7 @@ async fn main() -> Result<(), BoxError> {
     };
     // (read with the crate's JSON, which keeps each body's keys in the order the script wrote them)
     let turns: Value = json::from_str(&std::fs::read_to_string(turns_path)?)?;
-    let turns: &[Value] = turns.as_array().map(Vec::as_slice).unwrap_or_default();
+    let turns: &[Value] = turns.as_array().ok_or("turns.json is not a list")?;
 
     // One edge per process: the per-install key (shared with the collector's other edges) and this gateway's name.
     let key = std::env::var("PREFIXWISE_HMAC_KEY").ok();
