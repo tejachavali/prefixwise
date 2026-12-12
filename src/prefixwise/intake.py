@@ -51,7 +51,9 @@ from .records import valid_edge
 PATH = "/api/v1/copies"
 EDGE = f"prefixwise-intake/{__version__}"  # the edge a copy's row is recorded as (GLOSSARY.md: Edge, Intake)
 WINDOW = float(os.environ.get("PREFIXWISE_INTAKE_WINDOW", "2"))  # seconds each copy is held for the others to come
-QUEUE_SIZE = int(os.environ.get("PREFIXWISE_INTAKE_COPIES", "1000"))  # copies held at once, judged or waiting
+# Copies held at once, judged or waiting. Each is held WINDOW seconds, so at most QUEUE_SIZE / WINDOW copies a
+# second are judged (1,000 held capped the intake at 500 a second: measured 2026-12-12); memory is bounded by MAX_BYTES.
+QUEUE_SIZE = int(os.environ.get("PREFIXWISE_INTAKE_COPIES", "20000"))
 MAX_BYTES = int(os.environ.get("PREFIXWISE_INTAKE_BYTES", str(256 * 1024 * 1024)))  # their request bytes
 POLL_SECONDS = 0.05
 # A copy's own fields read as the headers the proxy reads, where neither its recorded headers nor its request body

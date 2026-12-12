@@ -400,7 +400,7 @@ class Collector:
             while len(self._seen) > SEEN_REQUESTS:
                 self._seen.popitem(last=False)
 
-    def ingest_many(self, items: list, replay: bool = False) -> dict:
+    def ingest_many(self, items: list, replay: bool = False, at: list | None = None) -> dict:
         """A batch from an edge over the wire (POST /api/v1/ingest, or the record log). Each item
         is a record's dict form; malformed ones are reported back by index and skipped, a request
         id already ingested is a duplicate (a retried batch) and skipped, and a record the
@@ -414,7 +414,10 @@ class Collector:
         Answers once the batch's rows are committed, so a sender may count them as delivered (the log
         acknowledges them); raises if the ledger refused any for the file (full, locked), and a
         redelivery of such a record writes the row judged the first time (the conversation's state has
-        moved on since). A row refused for its own value is counted (`stats["unwritten"]`), not retried."""
+        moved on since). A row refused for its own value is counted (`stats["unwritten"]`), not retried.
+
+        at: each record's row time, by index (None: now), as a replay gives it (the copy intake's workers:
+        prefixwise.intake_pool)."""
         if not isinstance(items, list):
             raise RecordError("records must be a list")
         if len(items) > MAX_BATCH:
@@ -459,13 +462,14 @@ class Collector:
                 self._seen[rec.request_id] = None
                 while len(self._seen) > SEEN_REQUESTS:
                     self._seen.popitem(last=False)
+            t = at[i] if at is not None and i < len(at) else None
             try:
                 if rec.failed:
-                    self.ingest_failure(rec)
+                    self.ingest_failure(rec, at=t)
                 elif rec.shed is not None:
-                    self.ingest_shed(rec)
+                    self.ingest_shed(rec, at=t)
                 else:
-                    self.ingest(rec)
+                    self.ingest(rec, at=t)
             except Exception as exc:  # noqa: BLE001 - one record must not sink the batch
                 with self._lock:
                     self.stats["errors"] += 1
@@ -473,7 +477,7 @@ class Collector:
                       file=sys.stderr, flush=True)
                 rec.error = "not_recorded"
                 try:
-                    self.ingest_failure(rec)
+                    self.ingest_failure(rec, at=t)
                 except Exception:
                     with self._lock:  # nothing written: a retry of this record must not read as a duplicate
                         self._seen.pop(rec.request_id, None)
