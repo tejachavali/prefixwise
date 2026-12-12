@@ -44,6 +44,8 @@ STABLE_SECONDS = 10.0  # a worker up this long has stopped failing: its failures
 RECENT_SECONDS = 300.0  # restarts within this long ...
 RECENT_RESTARTS = 3  # ... this many of them mark the intake degraded, however long each run lasted
 FOLD_SECONDS = 60.0  # a start that ended this long ago, with every copy it took accounted for, joins the totals
+FOLD_MAX_SECONDS = 600.0  # ... and one that ended this long ago joins them whatever it still holds (counted lost)
+FOLDED_OPEN = 1000  # folded starts still waiting for records, remembered (their late records are still counted)
 STATS_SECONDS = 0.2
 INBOX = 256  # offers waiting for a worker (each a list of copies; the copies are bounded per worker below)
 OUTBOX = 256  # record batches waiting for the collector's process
@@ -258,6 +260,9 @@ class IntakePool:
         # drops, or is still held (a start running) or lost (a start that ended). `_totals`: starts folded in.
         self._starts: dict = {}
         self._totals = {"judged": 0, "failed": 0, "dropped": 0, "rejected": 0, "late": 0, "errors": 0, "lost": 0}
+        # Folded starts that still held copies when they were folded (counted lost): how many, so a record of theirs
+        # that comes later is counted as a row and no longer lost.
+        self._folded_open: dict = {}
         self._counts = {"received": 0, "rejected": 0, "dropped": 0, "restarts": 0}
         self._lock = threading.Lock()
         for i in range(self.workers):
@@ -333,11 +338,20 @@ class IntakePool:
         self._fold(now)
 
     def _fold(self, now: float) -> None:
-        """Starts that ended FOLD_SECONDS ago, with every copy they took accounted for, join the totals."""
+        """A start joins the totals once it ended FOLD_SECONDS ago with every copy it took accounted for (a row, a
+        refusal or a drop), or once it ended FOLD_MAX_SECONDS ago whatever it still holds: that is counted lost,
+        and a record of it that comes later still counts (`_late_rows`)."""
         with self._lock:
             for key, start in list(self._starts.items()):
-                if start["ended_at"] is None or now - start["ended_at"] < FOLD_SECONDS:
+                if start["ended_at"] is None:
                     continue
+                age, still_open = now - start["ended_at"], _open(start)
+                if not (age >= FOLD_MAX_SECONDS or (age >= FOLD_SECONDS and still_open == 0)):
+                    continue
+                if still_open:
+                    self._folded_open[key] = still_open
+                    while len(self._folded_open) > FOLDED_OPEN:
+                        self._folded_open.pop(next(iter(self._folded_open)))
                 t, (judged, failed, dropped, rejected, late, errors) = self._totals, _figures(start)
                 t["judged"] += judged
                 t["failed"] += failed
@@ -450,6 +464,21 @@ class IntakePool:
                 p.terminate()
                 p.join(1.0)
 
+    def _late_rows(self, index: int, gen: int, rows: int, failures: int, refused: int, errors: int) -> None:
+        """Records of a start already folded, counted into the totals; what it was counted as losing goes down by as
+        many. Caller holds the lock."""
+        t = self._totals
+        t["judged"] += rows - failures
+        t["failed"] += failures
+        t["rejected"] += refused
+        t["errors"] += errors
+        back = min(rows + refused + errors, self._folded_open.get((index, gen), 0))
+        if back:
+            t["lost"] -= back
+            self._folded_open[(index, gen)] -= back
+            if not self._folded_open[(index, gen)]:
+                del self._folded_open[(index, gen)]
+
     def _warn(self, kind: str, message: str) -> None:
         if kind not in self._warned:
             self._warned.add(kind)
@@ -480,21 +509,21 @@ class IntakePool:
                 except Exception as exc:  # noqa: BLE001 - a ledger that refused: counted, the intake goes on
                     out = None
                     self._warn("ingest", f"copies' records not written ({type(exc).__name__}: {exc})")
+                refused = {r.get("index") for r in out.get("rejected", [])} if out is not None else set()
+                failures = sum(1 for n, r in enumerate(batch) if n not in refused and isinstance(r, dict)
+                               and (r.get("error") or (r.get("status") or 0) >= 400))
+                rows = len(batch) - len(refused) if out is not None else 0
                 with self._lock:
                     start = self._starts.get((index, gen))
-                    if start is None:
+                    if start is None:  # (a start already folded: its late records still count)
+                        self._late_rows(index, gen, rows, failures, len(refused), len(batch) - rows - len(refused))
                         continue
                     if out is None:
                         start["errors"] += len(batch)
                         continue
-                    refused = {r.get("index") for r in out.get("rejected", [])}
                     start["refused"] += len(refused)
-                    for n, r in enumerate(batch):
-                        if n in refused:
-                            continue
-                        start["rows"] += 1
-                        if isinstance(r, dict) and (r.get("error") or (r.get("status") or 0) >= 400):
-                            start["failure_rows"] += 1
+                    start["rows"] += rows
+                    start["failure_rows"] += failures
             elif kind == "error":
                 index, gen, kind_of_error, text = rest
                 with self._lock:

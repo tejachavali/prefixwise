@@ -262,7 +262,10 @@ def read_log_counts(path: str | os.PathLike) -> tuple[list[dict], int, list[int]
                 except ValueError:
                     bad += 1
                     continue
-                entry = entry_of(raw, f"{f.name}:{n}")
+                try:
+                    entry = entry_of(raw, f"{f.name}:{n}")
+                except Exception:  # noqa: BLE001 - a line built to break the reader is a bad line, not a crash
+                    entry = None
                 if entry is None:
                     bad += 1
                     continue

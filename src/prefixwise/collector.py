@@ -432,6 +432,9 @@ class Collector:
             except RecordError as exc:
                 rejected.append({"index": i, "error": str(exc)})
                 continue
+            except Exception as exc:  # noqa: BLE001 - a record built to break the reader: refused alone, not the batch
+                rejected.append({"index": i, "error": f"malformed record ({type(exc).__name__})"})
+                continue
             if replay:
                 # State only. The duplicate set is seeded from the ledger, not from here: a record that
                 # was delivered but never written must still be written when it is delivered again.

@@ -271,8 +271,11 @@ def usage_problem(usage, _depth: int = 0) -> str | None:
             continue
         if isinstance(value, str):
             text = value.strip()
-            if not text.lstrip("-").isdigit():
+            digits = text[1:] if text.startswith("-") else text
+            if not digits.isdigit():
                 continue
+            if not digits.isascii():  # (superscripts, other scripts' digits: no count a provider writes)
+                return f"usage {key} is not a token count"
             value = int(text) if len(text) < 20 else MAX_USAGE_COUNT + 1
         if isinstance(value, (int, float)):
             try:

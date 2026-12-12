@@ -537,3 +537,97 @@ def test_a_record_with_negative_usage_is_rejected_at_the_collector():
     assert out["accepted"] == 0 and len(out["rejected"]) == 1
     with pytest.raises(Exception):
         col.ingest(rec)  # (an edge in the same process: refused too)
+
+
+UNICODE_DIGITS = ["²", "١٢", "１２３", "-²"]  # superscript, Arabic-Indic, fullwidth: str.isdigit() says yes, int() no
+
+
+@pytest.mark.parametrize("text", UNICODE_DIGITS)
+def test_usage_in_digits_int_cannot_read_is_refused_per_record_on_ingest(text):
+    """One record in a batch: refused alone (counted), the records before and after it written."""
+    import json
+    from prefixwise.pricing import usage_problem
+    from prefixwise.records import TurnRecord
+    assert usage_problem({"output_tokens": text})
+    led = Ledger(":memory:")
+    col = Collector(led, PriceTable.load())
+    recs = [json.loads(json.dumps(TurnRecord(provider="anthropic", api="messages", model="claude-sonnet-4-5",
+                                             session_id="s", agent_id="a", request_id=f"r{n}",
+                                             usage={"input_tokens": 5, "output_tokens": 1}).to_dict()))
+            for n in range(3)]
+    recs[1]["usage"]["output_tokens"] = text
+    out = col.ingest_many(recs)
+    assert out["accepted"] == 2 and [r["index"] for r in out["rejected"]] == [1]
+
+
+@pytest.mark.parametrize("text", UNICODE_DIGITS)
+def test_a_log_line_with_such_usage_is_a_bad_line_not_a_crash(tmp_path, text):
+    import json
+    from prefixwise.gateway_import import read_log
+    good = {"timestamp": T0, "duration_ms": 900, "request": {"model": "claude-haiku-4-5", "max_tokens": 8,
+                                                             "messages": [{"role": "user", "content": "x"}]},
+            "response": {"id": "m", "type": "message", "usage": {"input_tokens": 5, "output_tokens": 1}}}
+    bad = json.loads(json.dumps(good))
+    bad["response"]["usage"]["output_tokens"] = text
+    log = tmp_path / "g.jsonl"
+    log.write_text(json.dumps(good) + "\n" + json.dumps(bad, ensure_ascii=False) + "\n")
+    entries, n_bad = read_log(log)
+    assert len(entries) == 1 and n_bad == 1
+
+
+def _wire(n, start_t):
+    import json
+    from prefixwise.records import TurnRecord
+    return json.loads(json.dumps(TurnRecord(
+        provider="anthropic", api="messages", model="claude-sonnet-4-5", session_id=f"late-{n}", agent_id="a",
+        request_id=f"late-{start_t}-{n}", usage={"input_tokens": 5, "output_tokens": 1}).to_dict()))
+
+
+def test_a_start_is_folded_only_once_everything_it_took_is_accounted_for(tmp_path, monkeypatch):
+    """A start that ended with records still on their way is not folded at FOLD_SECONDS: it waits for them, and
+    the counts stay exact."""
+    import prefixwise.intake_pool as pool_module
+    monkeypatch.setattr(pool_module, "FOLD_SECONDS", 0.2)
+    led = Ledger(str(tmp_path / "l.db"))
+    pool = IntakePool(Collector(led, PriceTable.load()), workers=2, hmac_key=b"k")
+    try:
+        time.sleep(1.0)
+        with pool._lock:  # an earlier start of worker 0 that ended holding 3 copies whose records are on their way
+            pool._starts[(0, 0)] = {"handed": 3, "rows": 0, "failure_rows": 0, "refused": 0, "errors": 0,
+                                    "intake": {}, "sender": {}, "ended_at": time.monotonic() - 100}
+            pool._counts["received"] += 3
+        time.sleep(1.0)
+        assert (0, 0) in pool._starts  # not folded: 3 copies not yet accounted for
+        assert pool.stats()["lost"] == 3
+        pool._outbox.put(("records", 0, 0, [_wire(n, 0) for n in range(3)]))
+        time.sleep(1.0)
+        s = pool.stats()
+        assert (0, 0) not in pool._starts and s["lost"] == 0 and s["judged"] == 3
+        assert s["received"] == _identity(s) and _ledger_rows(led) == 3
+    finally:
+        pool.close()
+
+
+def test_a_start_folded_at_its_age_limit_still_counts_records_that_come_later(tmp_path, monkeypatch):
+    """At FOLD_MAX_SECONDS a start is folded whatever it still holds (counted lost); its records that come after
+    are still counted: as rows, and no longer lost."""
+    import prefixwise.intake_pool as pool_module
+    monkeypatch.setattr(pool_module, "FOLD_SECONDS", 0.2)
+    monkeypatch.setattr(pool_module, "FOLD_MAX_SECONDS", 0.5)
+    led = Ledger(str(tmp_path / "l.db"))
+    pool = IntakePool(Collector(led, PriceTable.load()), workers=2, hmac_key=b"k")
+    try:
+        time.sleep(1.0)
+        with pool._lock:
+            pool._starts[(0, 0)] = {"handed": 3, "rows": 0, "failure_rows": 0, "refused": 0, "errors": 0,
+                                    "intake": {}, "sender": {}, "ended_at": time.monotonic() - 100}
+            pool._counts["received"] += 3
+        time.sleep(1.0)
+        assert (0, 0) not in pool._starts and pool.stats()["lost"] == 3  # folded: lost, as it stood
+        pool._outbox.put(("records", 0, 0, [_wire(n, 1) for n in range(2)]))  # two of them come after all
+        time.sleep(1.0)
+        s = pool.stats()
+        assert s["judged"] == 2 and s["lost"] == 1 and s["received"] == _identity(s), s
+        assert _ledger_rows(led) == 2
+    finally:
+        pool.close()
