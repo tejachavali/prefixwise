@@ -71,6 +71,38 @@ jobs:
       - name: Minimum Rust version (rust-version in Cargo.toml)
         run: rustup toolchain install 1.88 --profile minimal && cargo +1.88 check --locked --all-features --all-targets
 
+  rust-copy:  # rust/prefixwise-copy: a gateway's copy of each call, handed off and sent on the side
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust/prefixwise-copy
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (stable)
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests (the handoff, drops and failures counted, the allocation count)
+        run: cargo test --locked
+      - name: No JSON parser in the crate's dependencies (it cannot read a prompt)
+        run: "! cargo tree --locked -e normal | grep -iE 'serde_json|simd-json|sonic-rs'"
+      - name: The intake takes its copies (prefixwise collect)
+        working-directory: .
+        run: |
+          python -m pip install -e .
+          python -m prefixwise collect --port 8132 --ledger "$RUNNER_TEMP/c.db" & sleep 4
+          (cd rust/prefixwise-copy && cargo run --locked -q --example to_intake -- http://127.0.0.1:8132) | tee "$RUNNER_TEMP/out"
+          grep -q "sent: 3, dropped: 0, failed: 0" "$RUNNER_TEMP/out"
+          sleep 4
+          python -c "import sqlite3,sys; n=sqlite3.connect(sys.argv[1]).execute('select count(*) from entries where session_id=\'conversation-7\'').fetchone()[0]; assert n == 3, n" "$RUNNER_TEMP/c.db"
+      - name: Minimum Rust version (rust-version in Cargo.toml)
+        run: rustup toolchain install 1.88 --profile minimal && cargo +1.88 check --locked --all-targets
+
   docker:
     runs-on: ubuntu-latest
     steps:

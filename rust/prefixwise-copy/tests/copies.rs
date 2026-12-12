@@ -26,11 +26,16 @@ async fn intake(answer: bool) -> (String, Arc<Mutex<Vec<Vec<u8>>>>) {
                         return;
                     }
                     buf.extend_from_slice(&chunk[..n]);
-                    let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                    let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
                     let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
                     let len: usize = head
                         .lines()
-                        .find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse().unwrap()))
+                        .find_map(|l| {
+                            l.strip_prefix("content-length:")
+                                .map(|v| v.trim().parse().unwrap())
+                        })
                         .unwrap_or(0);
                     if buf.len() < i + 4 + len {
                         continue;
@@ -40,7 +45,10 @@ async fn intake(answer: bool) -> (String, Arc<Mutex<Vec<Vec<u8>>>>) {
                         tokio::time::sleep(Duration::from_secs(3600)).await;
                     }
                     let reply = "{\"queued\": 1, \"dropped\": 0, \"rejected\": 0}";
-                    let resp = format!("HTTP/1.1 202 Accepted\r\ncontent-length: {}\r\n\r\n{reply}", reply.len());
+                    let resp = format!(
+                        "HTTP/1.1 202 Accepted\r\ncontent-length: {}\r\n\r\n{reply}",
+                        reply.len()
+                    );
                     let _ = sock.write_all(resp.as_bytes()).await;
                     buf.drain(..i + 4 + len);
                 }
@@ -56,8 +64,12 @@ fn call(i: usize) -> Call {
         start_time: 100.0 + i as f64,
         end_time: 101.0 + i as f64,
         status: 200,
-        request: Bytes::from(format!("{{\"model\":\"m\",\"messages\":[{{\"role\":\"user\",\"content\":\"q{i}\"}}]}}")),
-        response: Bytes::from_static(b"{\"id\":\"msg\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}"),
+        request: Bytes::from(format!(
+            "{{\"model\":\"m\",\"messages\":[{{\"role\":\"user\",\"content\":\"q{i}\"}}]}}"
+        )),
+        response: Bytes::from_static(
+            b"{\"id\":\"msg\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}",
+        ),
         labels: vec![],
     }
     .label("x-prefixwise-session-id", "conv-1")
@@ -83,7 +95,9 @@ async fn copies_reach_the_intake_with_their_bodies_as_they_were() {
         assert!(copies.hand_off(call(i)));
     }
     let c = copies.clone();
-    tokio::task::spawn_blocking(move || wait(&c, |s| s.sent == 3)).await.unwrap();
+    tokio::task::spawn_blocking(move || wait(&c, |s| s.sent == 3))
+        .await
+        .unwrap();
     let posted: Vec<u8> = got.lock().unwrap().concat();
     let text = String::from_utf8(posted).unwrap();
     for i in 0..3 {
@@ -103,11 +117,16 @@ async fn a_full_queue_drops_and_counts_and_never_waits() {
     let copies = Copies::spawn(cfg).unwrap();
     assert!(copies.hand_off(call(0)));
     let c = copies.clone();
-    tokio::task::spawn_blocking(move || wait(&c, |_| true)).await.unwrap();
+    tokio::task::spawn_blocking(move || wait(&c, |_| true))
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await; // (the first is in its post)
     let start = std::time::Instant::now();
     let taken = (1..11).filter(|i| copies.hand_off(call(*i))).count();
-    assert!(start.elapsed() < Duration::from_millis(50), "handing off never waits");
+    assert!(
+        start.elapsed() < Duration::from_millis(50),
+        "handing off never waits"
+    );
     assert_eq!(taken, 2);
     let s = copies.stats();
     assert_eq!((s.handed_off, s.dropped), (11, 8));
@@ -134,9 +153,14 @@ async fn after_response_hands_off_when_the_body_is_dropped() {
     assert_eq!(copies.stats().handed_off, 0);
     drop(guard); // (the response body that held it was written and dropped)
     let cc = copies.clone();
-    tokio::task::spawn_blocking(move || wait(&cc, |s| s.sent == 1)).await.unwrap();
+    tokio::task::spawn_blocking(move || wait(&cc, |s| s.sent == 1))
+        .await
+        .unwrap();
     let text = String::from_utf8(got.lock().unwrap().concat()).unwrap();
-    assert!(!text.contains("\"end_time\":0,"), "the end time is set when the guard goes: {text}");
+    assert!(
+        !text.contains("\"end_time\":0,"),
+        "the end time is set when the guard goes: {text}"
+    );
 }
 
 #[test]

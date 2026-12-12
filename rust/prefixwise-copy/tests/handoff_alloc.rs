@@ -39,9 +39,16 @@ fn the_handoff_allocates_nothing_that_grows_with_the_bodies() {
     let copies = Copies::spawn(cfg).unwrap();
     per_call(&copies, 10, 1_000); // (warm up)
     std::thread::sleep(Duration::from_millis(200));
-    let least = |len| (0..3).map(|_| per_call(&copies, 100, len)).fold(f64::MAX, f64::min);
+    let least = |len| {
+        (0..3)
+            .map(|_| per_call(&copies, 100, len))
+            .fold(f64::MAX, f64::min)
+    };
     let (small, large) = (least(1_000), least(1_000_000));
     println!("bytes allocated per handoff: {small} (1 kB bodies), {large} (1 MB bodies)");
-    assert_eq!(small, large, "the handoff's allocations do not depend on the bodies' size");
+    assert_eq!(
+        small, large,
+        "the handoff's allocations do not depend on the bodies' size"
+    );
     assert!(large <= 256.0, "{large}");
 }
