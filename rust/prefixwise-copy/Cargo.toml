@@ -1,0 +1,25 @@
+[package]
+name = "prefixwise-copy"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+description = "Send Prefixwise's copy intake a copy of each finished LLM call, on the side: a bounded queue and a background sender of the bytes the gateway already holds. No parsing, no hashing, nothing on the request path but a handoff."
+repository = "https://github.com/tejachavali/prefixwise"
+readme = "README.md"
+publish = false
+
+[features]
+default = []
+# For the sender's own client to reach an `https://` intake: rustls with the webpki roots. Off by default: it adds
+# those roots to every reqwest client in the gateway's build. Give the sender the gateway's own client instead.
+rustls-tls = ["reqwest/rustls-tls"]
+
+[dependencies]
+bytes = "1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+reqwest = { version = "0.12", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "time"] }
+stats_alloc = "0.1"
