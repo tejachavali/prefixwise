@@ -9,18 +9,24 @@ mod blocks;
 mod edge;
 mod facts;
 mod fingerprint;
+#[cfg(feature = "tower")]
+pub mod layer;
 mod masks;
 mod py;
 mod pyjson;
 mod record;
 mod sender;
+mod stream;
 
 pub use blocks::{extract_blocks, Api, Provider};
-pub use edge::{random_uuid, unix_seconds, Recorder, Response, Turn, DEFAULT_EDGE};
+pub use edge::{
+    random_uuid, unix_seconds, Edge, Recorder, Response, Turn, BUILD_QUEUE, DEFAULT_EDGE,
+};
 pub use facts::Facts;
 pub use fingerprint::{BlockFingerprint, Fingerprinter, SegmentSalt};
 pub use record::{TurnRecord, RECORD_VERSION};
 pub use sender::{NoRuntime, Sender, SenderConfig, SenderStats, INGEST_PATH};
+pub use stream::StreamReader;
 
 /// Every block of a request, fingerprinted: what the edge records for its prompt.
 pub fn fingerprint_request(

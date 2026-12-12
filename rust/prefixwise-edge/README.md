@@ -4,26 +4,74 @@ The Prefixwise **edge** for gateways written in Rust: in the gateway's own proce
 gateway sent to an LLM provider (hashes of its blocks, never the text), exactly as the Python edge does.
 
 It builds the **turn record** the Python edge builds for the same request, response and clock, byte for byte, and
-sends it to a `prefixwise collect` server in the background. Prompt text never leaves the gateway's process. Status:
-the record and the sender; a tower layer and a stream reader follow in the next change of this stack. Not published
-to crates.io.
+sends it to a `prefixwise collect` server in the background. Prompt text never leaves the gateway's process, and
+nothing in the request path waits. Not published to crates.io (see [Publishing](#publishing)).
 
-```rust
-use prefixwise_edge::{unix_seconds, Api, Provider, Recorder, Response, Sender, SenderConfig, Turn};
+## Where it goes: around the provider call
 
-// Once per process, inside the tokio runtime:
-let recorder = Recorder::new(Some(b"per-install key"), "my-router/1.4.0");
-let sender = Sender::spawn(SenderConfig::new("http://collector:8081"))?; // Err outside a runtime
+A router translates bodies (an OpenAI request in, an Anthropic request out), places or moves cache markers and picks
+the model. The provider's cache sees only what the router sends upstream, so that is what the edge must fingerprint:
 
-// Per provider call, after the response is in hand:
-let turn = Turn::new(Provider::Anthropic, Api::Chat, sent_body, Response::new(200, payload), sent_at, done_at)
-    .header("x-api-key", &provider_key)               // only a 12-hex digest of it is kept
-    .header("x-prefixwise-session-id", &conversation); // and the agent, task, team, org, project
-sender.send(&recorder.build(&turn));                   // never blocks; dropped and counted when the queue is full
+```text
+client ──> axum route ──> router logic (translate, pick provider) ──> [EdgeLayer] ──> provider client ──> API
+           (not here: the inbound body is not what the provider caches)   ^ here: the body as sent upstream
 ```
 
-`build` is CPU work (hashing and masking the whole prompt); run it off the request path (`spawn_blocking`, or the
-`Edge` that comes with the next change, which keeps one thread for it).
+### With tower (feature `tower`)
+
+```rust
+use prefixwise_edge::layer::{EdgeLayer, Identity};
+use prefixwise_edge::{Edge, Recorder, SenderConfig};
+
+// Once per process, inside the tokio runtime:
+let edge = Arc::new(Edge::spawn(Recorder::new(Some(key), "my-router/1.4.0"), SenderConfig::new(collector_url))?);
+// Around the provider client (a reqwest call wrapped in tower::service_fn: see examples/router.rs):
+let provider = EdgeLayer::new(edge.clone()).layer(provider_client_service);
+
+// Per request: what the router knows and the provider is not sent rides in an extension, not a header.
+req.extensions_mut().insert(Identity::default()
+    .with("x-prefixwise-session-id", &conversation)
+    .with("x-prefixwise-team", &team));
+let resp = provider.call(req).await?;          // passed through unchanged; recorded after, in the background
+
+// At shutdown:
+edge.close(Duration::from_secs(5)).await;        // records what is queued, sends it
+```
+
+The layer wraps a service of whole bodies (`http::Request<Bytes>` to `http::Response<Bytes>`), tells the API by the
+path (`/v1/messages`, `/v1/chat/completions`, `/v1/responses`, with any prefix), records nothing else, and reads a
+`text/event-stream` answer with the stream reader. The credential's workspace comes from the request's own
+`x-api-key` / `authorization` header (only a 12-hex digest of it is kept).
+
+### Without tower
+
+```rust
+let edge = Edge::spawn(Recorder::new(Some(key), "my-router/1.4.0"), SenderConfig::new(collector_url))?;
+
+// A streamed answer, as it is relayed:
+let mut reader = StreamReader::new(Provider::Anthropic, Api::Chat);
+reader.feed(&chunk);                                // each chunk, any split
+let response = reader.finish(status);               // or Response::new(status, json_body) when not streamed
+
+let turn = Turn::new(Provider::Anthropic, Api::Chat, sent_body, response, sent_at, unix_seconds(SystemTime::now()))
+    .header("x-api-key", &provider_key)
+    .header("x-prefixwise-session-id", &conversation);
+edge.record(turn);                                  // never blocks; false (and counted) when its queue is full
+```
+
+`Edge::record` hands the turn to one background thread, which fingerprints it (CPU work, kept off the async
+runtime: hashing and masking the whole prompt) and queues its record for the sender, in the order turns were
+recorded. A turn holds its request body, so that queue is short (1,024); records wait in the sender's (10,000).
+`Recorder::build` gives the record in hand instead, on the calling thread.
+
+### The example
+
+```bash
+cargo run --example router --features tower -- <provider base URL> <collector URL> <turns.json>
+```
+
+`examples/router.rs` is a provider call through reqwest under `EdgeLayer`, driving a scripted conversation;
+`e2e.py` (repository root's `rust/prefixwise-edge/`) runs it against `prefixwise collect` beside the Python edge.
 
 ## Byte for byte with the Python edge
 
@@ -67,6 +115,7 @@ What makes that hold:
 | OpenAI Chat Completions, Responses | tools, the leading system and developer messages (or `instructions`), the conversation; a function call's output as a tool result |
 | Hashes | all four, keyed with the per-install key when set; volatile kinds; segment digests of large system and tool blocks (keyed with a random per-process salt, never sent) |
 | The record | a response Python cannot read (a usage value its `int()` refuses, a usage or payload that is not an object) recorded as `not_recorded`, as the Python edge records it; the request facts (prefix keys, positions and breakpoints, per-message digests, cache key, wait tool, what the turn waited on), parameter digests, the cache lifetime, usage facts, server-side fallback, the provider's own miss reason, failure records (with the owner tags' carrier block), and identity from headers and body as the proxy reads it (session, agent, task, Claude Code's session, an end-user id, owner labels, the credential's digest) |
+| Streams | Anthropic's `message_start` / `message_delta` / `message_stop`, OpenAI chat's usage chunk (with `stream_options.include_usage`) and `[DONE]`, Responses' `response.completed`; an error event or a stream that ends before the model finished is a failure (`upstream_dropped`), as in the Python edge |
 | The sender | as `transport.Sender`: batches of 200 or 250 ms, six attempts with 0.5 to 8 s backoff on 408, 429, 5xx and transport errors, a refusal (other 4xx, a redirect) dropped at once, a full queue (10,000) dropped and counted, `X-Prefixwise-Token`; rustls, no redirects followed |
 | **Not ported** | Gemini `generateContent`, Bedrock Converse and `invoke_model`, Azure's and Google Cloud's own paths (an Anthropic or OpenAI body sent there is read as its API), Anthropic message threads beyond one request (the Python edge keeps each thread's conversation; this crate keeps none, so a `continue` request is always recorded as one whose thread's start was not seen), the facts that need the edge's other requests (`fanout_age`, `shared_*`, `volatile_shared_*`: always empty, so `sent_before_cache_written`, `shared_prefix_not_reused` and `volatile_prefix_at_start` are never named for this edge's turns), the Redis record log (HTTP only), OpenTelemetry, the engine join (vLLM / SGLang KV events), the opt-in fixes (this crate never changes a request) |
 
@@ -95,3 +144,17 @@ cd rust/prefixwise-edge
 cargo test                  # every conformance fixture
 cargo clippy --all-targets -- -D warnings && cargo fmt --check
 ```
+
+## Publishing
+
+Not published: `publish = false` in `Cargo.toml`. To publish it to crates.io, a maintainer would need to:
+
+1. Check that the name `prefixwise-edge` is free on crates.io, and own it (a crates.io account linked to GitHub).
+2. Remove `publish = false`; add `LICENSE` beside `Cargo.toml` (or `license-file`), since `cargo package` packs
+   only the crate's directory; keep the tests out of the package (`exclude = ["tests/"]`), as they read the
+   fixtures from the repository.
+3. Run `cargo package` and `cargo publish --dry-run` and look at the file list.
+4. Pick a tag scheme apart from the Python package's (`prefixwise-edge-v0.1.0`), and a release job:
+   crates.io's trusted publishing (GitHub OIDC, no stored token) or a `CARGO_REGISTRY_TOKEN` secret.
+5. Decide the versioning promise: the crate follows `RECORD_VERSION` and the collector's wire form, so a
+   collector upgrade that changes the record needs a crate release too.

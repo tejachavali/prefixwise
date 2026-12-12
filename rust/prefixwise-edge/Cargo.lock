@@ -585,12 +585,15 @@ dependencies = [
 name = "prefixwise-edge"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "fancy-regex",
  "hmac",
+ "http",
  "reqwest",
  "serde_json",
  "sha2",
  "tokio",
+ "tower",
  "unicode-normalization",
 ]
 

@@ -29,8 +29,8 @@ const USAGE_COUNTS: [&str; 5] = [
     "cache_creation",
 ];
 
-/// The provider's answer: its HTTP status and its JSON body. For a stream, build `{"id", "model", "usage"}` from
-/// its events (a stream reader comes with the integration surfaces).
+/// The provider's answer: its HTTP status and its JSON body. For a stream, [`crate::StreamReader`] makes one (the
+/// id, model, usage and diagnostics the stream carried).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Response {
     pub status: u16,
@@ -566,6 +566,90 @@ pub fn random_uuid() -> String {
         &h[16..20],
         &h[20..]
     )
+}
+
+/// Turns waiting to be fingerprinted. A turn holds its whole request body, so this queue is short; records, which
+/// are small, wait in the sender's queue (10,000).
+pub const BUILD_QUEUE: usize = 1024;
+
+/// The edge in a gateway: [`Recorder`] plus a [`crate::Sender`]. `record` hands a turn to one background thread,
+/// which fingerprints it (CPU work, kept off the async runtime) and queues its record for the collector, in the
+/// order turns were recorded. Nothing the caller does waits on either.
+pub struct Edge {
+    recorder: Recorder,
+    sender: std::sync::Arc<crate::Sender>,
+    turns: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<Turn>>>,
+    builder: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Edge {
+    /// Starts the sender on the current tokio runtime and the builder thread; `Err` outside a runtime.
+    pub fn spawn(
+        recorder: Recorder,
+        config: crate::SenderConfig,
+    ) -> Result<Edge, crate::NoRuntime> {
+        let sender = std::sync::Arc::new(crate::Sender::spawn(config)?);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Turn>(BUILD_QUEUE);
+        let (r, s) = (recorder.clone(), sender.clone());
+        let builder = std::thread::Builder::new()
+            .name("prefixwise-edge".into())
+            .spawn(move || {
+                for turn in rx {
+                    let built =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.build(&turn)));
+                    match built {
+                        Ok(record) => {
+                            s.send(&record);
+                        }
+                        Err(_) => s.note_dropped(
+                            "a turn could not be recorded (a bug in prefixwise-edge)",
+                        ),
+                    }
+                }
+            })
+            .ok();
+        Ok(Edge {
+            recorder,
+            sender,
+            turns: std::sync::Mutex::new(Some(tx)),
+            builder: std::sync::Mutex::new(builder),
+        })
+    }
+
+    /// Records one turn in the background. False (and a count) when the build queue is full or the edge is closed.
+    /// Never blocks, never panics.
+    pub fn record(&self, turn: Turn) -> bool {
+        let tx = self.turns.lock().ok().and_then(|t| t.clone());
+        let ok = tx.is_some_and(|tx| tx.try_send(turn).is_ok());
+        if !ok {
+            self.sender
+                .note_dropped("the edge's build queue is full or closed");
+        }
+        ok
+    }
+
+    /// The turn's record, built now on this thread (tests, or a gateway that wants it in hand).
+    pub fn build(&self, turn: &Turn) -> TurnRecord {
+        self.recorder.build(turn)
+    }
+
+    pub fn stats(&self) -> crate::SenderStats {
+        self.sender.stats()
+    }
+
+    /// Records what is queued and sends it (for up to `timeout` in all), then stops.
+    pub async fn close(&self, timeout: std::time::Duration) {
+        let start = tokio::time::Instant::now();
+        drop(self.turns.lock().ok().and_then(|mut t| t.take()));
+        let builder = self.builder.lock().ok().and_then(|mut b| b.take());
+        if let Some(b) = builder {
+            let _ =
+                tokio::time::timeout(timeout, tokio::task::spawn_blocking(move || b.join())).await;
+        }
+        self.sender
+            .close(timeout.saturating_sub(start.elapsed()))
+            .await;
+    }
 }
 
 #[cfg(test)]
