@@ -100,13 +100,16 @@ closing the edge on every exit so what was recorded is sent.
 python rust/prefixwise-edge/e2e.py      # from the repository root, with `pip install -e .` and cargo
 ```
 
-It starts a scripted Anthropic provider, a collector (`prefixwise collect`) and a Python edge in front of the
-provider (`prefixwise serve --collector`), then sends one conversation through the Python edge and through the
-example router (this crate's layer around reqwest), each under its own session, both recording to the one
-collector. It passes when every turn's ledger row is the same for both: cause, detail, legitimacy, token counts,
-avoidable tokens and cost, error, status. The conversation makes the collector name a first write, a hit across a
-tool call with a moved marker, a volatile timestamp, a tool added, an edited earlier message, a miss with nothing
-changed, a streamed hit and an upstream error.
+It starts a scripted Anthropic provider, a collector (`prefixwise collect`) behind a tee that keeps every record it
+is sent, and a Python edge (`prefixwise serve --collector`). One 11-turn conversation is sent three times, each in
+its own session: through the Python edge, through the example router (this crate's layer around reqwest), and
+alternating between the two, so that the collector compares Rust records with Python ones. It passes when every
+turn gets the cause it is built to produce in all three sessions (a first write, hits across a tool call and a
+moved marker, a volatile timestamp, a tool added, an edited earlier message, a routing miss, a streamed hit with
+non-ASCII and NFD text, an image, a changed `tool_choice`, an upstream error), the three sessions' ledger rows are
+the same, and the two edges' records of each turn are the same field by field (apart from the session, the
+request id, the edge's name, the clock and segment digests, whose salt each process makes for itself). Given another
+HMAC key on the Rust side only, it fails.
 
 ## Byte for byte with the Python edge
 
