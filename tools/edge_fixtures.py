@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import io
 import dataclasses
 import json
 import os
@@ -101,6 +102,13 @@ def pinned(sent_at: float, request_id: str, salt: str, salt_id: str):
         fingerprint._SEGMENT_SALT, fingerprint.SEGMENT_SALT_ID = old_salt, old_id
 
 
+def finalize(proxy, ctx: dict, status: int, payload) -> None:
+    """finalize_safely, as the HTTP handler calls it (a response the edge cannot read is recorded as not_recorded),
+    with its one line to stderr kept out of the output."""
+    with contextlib.redirect_stderr(io.StringIO()):
+        proxy.finalize_safely(ctx, status, payload)
+
+
 def run_case(inputs: dict) -> dict:
     """The edge's record of one turn (see the module docstring). A fresh proxy each time: the edge keeps state
     across requests (prefixes in flight, other sessions' prefixes, message threads), and a case is one turn alone."""
@@ -127,11 +135,11 @@ def run_case(inputs: dict) -> dict:
             if failure is not None:
                 proxy.record_failure(ctx, status, error=failure)
             else:
-                proxy.finalize(ctx, status, acc.payload)
+                finalize(proxy, ctx, status, acc.payload)
         elif status >= 400:
             proxy.record_failure(ctx, status, payload)
         else:
-            proxy.finalize(ctx, status, payload)
+            finalize(proxy, ctx, status, payload)
     rec, = proxy.collector.records
     # The body the edge judged, as finalize takes it (a message thread's request is judged as its conversation).
     judged = ctx.get("judge_body") if ctx.get("judge_body") is not None else ctx["forward_body"]
@@ -484,6 +492,35 @@ def corpus() -> list[dict]:
                   {"stream": True, "messages": [{"role": "user", "content": "hi"}]}, payload=None,
                   stream=sse([{"type": "message_start", "message": {"id": "msg_s3", "usage": usage()}},
                               {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}])),
+        anthropic("anthropic_empty_credential_header", "an empty x-api-key falls through to the next credential header",
+                  {"system": "S.", "messages": [{"role": "user", "content": "hi"}]},
+                  headers={"x-api-key": "", "authorization": "Bearer sk-ant-test-0004",
+                           "x-prefixwise-session-id": "conformance-session"}),
+        anthropic("anthropic_ttl_header_python_float", "x-prefixwise-cache-ttl as Python's float() reads it: 1_000",
+                  {"messages": [{"role": "user", "content": "hi"}]},
+                  headers={**HEADERS, "x-prefixwise-cache-ttl": " 1_000 "}),
+        anthropic("anthropic_ttl_header_other_digits", "x-prefixwise-cache-ttl in Arabic-Indic digits (60)",
+                  {"messages": [{"role": "user", "content": "hi"}]},
+                  headers={**HEADERS, "x-prefixwise-cache-ttl": "\u0666\u0660"}),
+        anthropic("anthropic_usage_counts_as_text", "token counts as text Python's int() reads: 1_000, Arabic-Indic 5",
+                  {"messages": [{"role": "user", "content": "hi"}]},
+                  payload={**anthropic_payload(), "usage": {"input_tokens": "1_000", "output_tokens": "\u0665",
+                                                            "cache_read_input_tokens": " 7 ",
+                                                            "cache_creation_input_tokens": 2.9}}),
+        anthropic("anthropic_usage_unreadable_split", "a cache_creation that is a number: not_recorded, as in Python",
+                  {"messages": [{"role": "user", "content": "hi"}]},
+                  payload={**anthropic_payload(), "usage": {**usage(write=10), "cache_creation": 5}}),
+        anthropic("anthropic_usage_unreadable_count", "a token count Python's int() refuses (\"1.5\"): not_recorded",
+                  {"messages": [{"role": "user", "content": "hi"}]},
+                  payload={**anthropic_payload(), "usage": {**usage(), "input_tokens": "1.5"}}),
+        anthropic("anthropic_usage_not_an_object", "a usage that is a list: not_recorded",
+                  {"messages": [{"role": "user", "content": "hi"}]},
+                  payload={**anthropic_payload(), "usage": [1]}),
+        anthropic("anthropic_fallback_unreadable_usage", "a fallback whose usage cannot be read: not_recorded as the fallback model's",
+                  {"model": "claude-opus-5-5", "messages": [{"role": "user", "content": "hi"}]},
+                  payload={**anthropic_payload(model="claude-sonnet-5-5"),
+                           "usage": {**usage(), "cache_creation": "x", "iterations": [
+                               {"type": "fallback_message", "model": "claude-sonnet-5-5", "input_tokens": 9}]}}),
         # -- OpenAI Chat Completions --
         openai("openai_chat_basic", "system message then user: tools before system",
                {"messages": [{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "Hi"}]}),

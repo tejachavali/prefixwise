@@ -3,16 +3,105 @@
 The Prefixwise **edge** for gateways written in Rust: in the gateway's own process, it fingerprints the request the
 gateway sent to an LLM provider (hashes of its blocks, never the text), exactly as the Python edge does.
 
-Status: **fingerprinting only.** The turn record, the sender to a collector and the tower layer follow in the next
-changes of this stack. Not published to crates.io.
+It builds the **turn record** the Python edge builds for the same request, response and clock, byte for byte, and
+sends it to a `prefixwise collect` server in the background. Prompt text never leaves the gateway's process, and
+nothing in the request path waits. Not published to crates.io (see [Publishing](#publishing)).
+
+## Where it goes: around the provider call
+
+A router translates bodies (an OpenAI request in, an Anthropic request out), places or moves cache markers and picks
+the model. The provider's cache sees only what the router sends upstream, so that is what the edge must fingerprint:
+
+```text
+client ──> axum route ──> router logic (translate, pick provider) ──> [EdgeLayer] ──> provider client ──> API
+           (not here: the inbound body is not what the provider caches)   ^ here: the body as sent upstream
+```
+
+### With tower (feature `tower`)
+
+```rust
+use std::{sync::Arc, time::Duration};
+use bytes::Bytes;
+use prefixwise_edge::layer::{EdgeLayer, Identity};
+use prefixwise_edge::{Edge, Recorder, SenderConfig};
+use tower::{service_fn, Layer, Service, ServiceExt};
+
+// Once per process, inside the tokio runtime:
+let edge = Arc::new(Edge::spawn(Recorder::new(Some(key), "my-router/1.4.0"), SenderConfig::new(collector_url))?);
+
+// The provider client, as a service: a whole request body in, any streaming body out (here reqwest's).
+let client = reqwest::Client::new();
+let provider = service_fn(move |req: http::Request<Bytes>| {
+    let client = client.clone();
+    async move {
+        let resp = client.execute(reqwest::Request::try_from(req)?).await?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(http::Response::<reqwest::Body>::from(resp))
+    }
+});
+let mut provider = EdgeLayer::new(edge.clone()).layer(provider);
+
+// Per request: what the router knows and the provider is not sent rides in an extension, not a header.
+req.extensions_mut().insert(Identity::default()
+    .with("x-prefixwise-session-id", &conversation)
+    .with("x-prefixwise-team", &team));
+let resp = provider.ready().await?.call(req).await?;  // the answer streams through as it comes
+// ... hand resp's body to the client (axum: `Body::new(resp.into_body())`)
+
+// At shutdown:
+edge.close(Duration::from_secs(5)).await;           // records what is queued, sends it
+```
+
+The layer wraps a service that takes `http::Request<Bytes>` (a router has the provider's body in hand before it
+sends it) and answers with any `http::Response<B>`, `B: http_body::Body<Data = Bytes>` (`reqwest::Body`, axum's
+`Body`). The answer passes through chunk by chunk, so a streamed answer still streams. On the request path the
+layer only keeps references (the request's `Bytes`, its headers, each chunk); the JSON and the stream's events are
+read on the edge's builder thread once the answer has ended. An answer dropped before its end (the client left) is
+recorded as `client_disconnected` (status 499) unless what arrived was already whole, as the Python edge records it.
+
+The API is told by the path: `.../v1/messages` (or exactly `/messages`), `.../chat/completions`, `.../responses`.
+Other calls pass through unrecorded. The credential's workspace comes from the request's own `x-api-key` /
+`authorization` header (only a 12-hex digest of it is kept).
+
+### Without tower
+
+(A fragment: `Edge`, `StreamReader`, `Turn`, `Response`, `Provider`, `Api` and `unix_seconds` from this crate.)
+
+```rust
+let edge = Edge::spawn(Recorder::new(Some(key), "my-router/1.4.0"), SenderConfig::new(collector_url))?;
+
+// A streamed answer, as it is relayed:
+let mut reader = StreamReader::new(Provider::Anthropic, Api::Chat);
+reader.feed(&chunk);                                // each chunk, any split
+let response = reader.finish(status);               // or Response::new(status, json_body) when not streamed
+
+let turn = Turn::new(Provider::Anthropic, Api::Chat, sent_body, response, sent_at, unix_seconds(SystemTime::now()))
+    .header("x-api-key", &provider_key)
+    .header("x-prefixwise-session-id", &conversation);
+edge.record(turn);                                  // never blocks; false (and counted) when its queue is full
+```
+
+`Edge::record` hands the turn to one background thread, which fingerprints it (CPU work, kept off the async
+runtime: hashing and masking the whole prompt) and queues its record for the sender, in the order turns were
+recorded. A turn holds its request body, so that queue is short (1,024); records wait in the sender's (10,000).
+`Recorder::build` gives the record in hand instead, on the calling thread.
+
+### The example
+
+```bash
+cargo run --example router --features tower -- <provider base URL> <collector URL> <turns.json>
+```
+
+`examples/router.rs` is a provider call through reqwest under `EdgeLayer`, driving a scripted conversation, and
+closing the edge on every exit so what was recorded is sent.
 
 ## Byte for byte with the Python edge
 
 The Python edge is the reference. `tools/edge_fixtures.py` (repository root) runs request shapes through it with a
 fixed key, salt and clock and saves what it built, byte for byte, as
 [conformance fixtures](../../tests/edge_fixtures/README.md). `cargo test` replays every fixture through this crate
-and compares: the blocks extracted from each request, and each block's four hashes (`raw`, `canonical`, `masked`,
-`unspaced`), its size, its volatile kinds and its segment digests.
+and compares: the blocks extracted from each request, each block's four hashes (`raw`, `canonical`, `masked`,
+`unspaced`), its size, its volatile kinds and its segment digests, and the record's wire bytes as the Python edge
+sends them (`json.dumps(record.to_dict())`).
 
 ```rust
 use prefixwise_edge::{fingerprint_request, Fingerprinter, Provider, SegmentSalt};
@@ -46,7 +135,10 @@ What makes that hold:
 | Anthropic Messages | blocks in prefix order (tools, system, messages), cache markers removed (a `cache_control` inside a schema or a tool call's input is content and stays), a string and a block of only `type` and `text` as one form, thinking dropped on the models that drop it |
 | OpenAI Chat Completions, Responses | tools, the leading system and developer messages (or `instructions`), the conversation; a function call's output as a tool result |
 | Hashes | all four, keyed with the per-install key when set; volatile kinds; segment digests of large system and tool blocks (keyed with a random per-process salt, never sent) |
-| **Not ported** | Gemini `generateContent`, Bedrock Converse and `invoke_model`, Azure's and Google Cloud's own paths (an Anthropic or OpenAI body sent there is read as its API), Anthropic message threads beyond one request (the Python edge keeps each thread's conversation; this crate keeps none, so no rendered hashes and no rebuilt replies), the engine join (vLLM / SGLang KV events), the opt-in fixes (this crate never changes a request) |
+| The record | a response Python cannot read (a usage value its `int()` refuses, a usage or payload that is not an object) recorded as `not_recorded`, as the Python edge records it; the request facts (prefix keys, positions and breakpoints, per-message digests, cache key, wait tool, what the turn waited on), parameter digests, the cache lifetime, usage facts, server-side fallback, the provider's own miss reason, failure records (with the owner tags' carrier block), and identity from headers and body as the proxy reads it (session, agent, task, Claude Code's session, an end-user id, owner labels, the credential's digest) |
+| Streams | Anthropic's `message_start` / `message_delta` / `message_stop`, OpenAI chat's usage chunk (with `stream_options.include_usage`) and `[DONE]`, Responses' `response.completed`; an error event or a stream that ends before the model finished is a failure (`upstream_dropped`), as in the Python edge |
+| The sender | as `transport.Sender`: batches of 200 or 250 ms, six attempts with 0.5 to 8 s backoff on 408, 429, 5xx and transport errors, a refusal (other 4xx, a redirect) dropped at once, a full queue (10,000) dropped and counted, `X-Prefixwise-Token`; rustls, no redirects followed |
+| **Not ported** | Gemini `generateContent`, Bedrock Converse and `invoke_model`, Azure's and Google Cloud's own paths (an Anthropic or OpenAI body sent there is read as its API), Anthropic message threads beyond one request (the Python edge keeps each thread's conversation; this crate keeps none, so a `continue` request is always recorded as one whose thread's start was not seen), the facts that need the edge's other requests (`fanout_age`, `shared_*`, `volatile_shared_*`: always empty, so `sent_before_cache_written`, `shared_prefix_not_reused` and `volatile_prefix_at_start` are never named for this edge's turns), the Redis record log (HTTP only), OpenTelemetry, the engine join (vLLM / SGLang KV events), the opt-in fixes (this crate never changes a request) |
 
 Known limits, where this crate and the Python edge can differ:
 
@@ -57,6 +149,13 @@ Known limits, where this crate and the Python edge can differ:
 - **Unicode versions:** NFC and the regexes' `\w` and `\d` follow the Unicode version of `unicode-normalization` and
   `regex` (16.0); Python 3.13 follows 15.1 (3.10 follows 14.0). They agree on every character assigned in 15.1; a
   character new in Unicode 16 can hash differently, as it already does between Python versions.
+- **A stream event that only Python's JSON reader reads** (a lone surrogate, `NaN`, nesting past 128): the Python
+  edge reads the event; this crate cannot, and records the turn as `not_recorded` rather than a success with part
+  of its usage.
+- **Identity headers longer than 256 characters** are ignored here; the proxy refuses such a request.
+- **Numbers beyond 64 bits:** a token count over 2^63 is held at 2^63 - 1 (Python keeps every digit), and an
+  `x-prefixwise-cache-ttl` of `nan` or `inf` is ignored (the Python edge writes `NaN` or `Infinity`, which is not
+  JSON).
 - **Shapes no API sends,** where Python raises and the Python edge records the request as unreadable: `messages` as
   an object, a message that is a bare string, `input` as a number. This crate fingerprints what it can of them.
 
@@ -69,3 +168,17 @@ cd rust/prefixwise-edge
 cargo test                  # every conformance fixture
 cargo clippy --all-targets -- -D warnings && cargo fmt --check
 ```
+
+## Publishing
+
+Not published: `publish = false` in `Cargo.toml`. To publish it to crates.io, a maintainer would need to:
+
+1. Check that the name `prefixwise-edge` is free on crates.io, and own it (a crates.io account linked to GitHub).
+2. Remove `publish = false`; add `LICENSE` beside `Cargo.toml` (or `license-file`), since `cargo package` packs
+   only the crate's directory; keep the tests out of the package (`exclude = ["tests/"]`), as they read the
+   fixtures from the repository.
+3. Run `cargo package` and `cargo publish --dry-run` and look at the file list.
+4. Pick a tag scheme apart from the Python package's (`prefixwise-edge-v0.1.0`), and a release job:
+   crates.io's trusted publishing (GitHub OIDC, no stored token) or a `CARGO_REGISTRY_TOKEN` secret.
+5. Decide the versioning promise: the crate follows `RECORD_VERSION` and the collector's wire form, so a
+   collector upgrade that changes the record needs a crate release too.

@@ -81,6 +81,11 @@ fn has_digit(text: &str) -> bool {
         .any(|c| c.is_ascii_digit() || (!c.is_ascii() && is_unicode_digit(c)))
 }
 
+/// A decimal digit of any script (Python's `\\d`).
+pub(crate) fn is_decimal(c: char) -> bool {
+    c.is_ascii_digit() || is_unicode_digit(c)
+}
+
 fn is_unicode_digit(c: char) -> bool {
     static DIGIT: OnceLock<Regex> = OnceLock::new();
     let mut buf = [0u8; 4];

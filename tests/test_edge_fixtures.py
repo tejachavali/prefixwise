@@ -56,7 +56,7 @@ def test_fixtures_carry_no_secret_but_the_test_key():
         data = json.loads(f.read_text())
         assert data["input"]["hmac_key"] in (None, "prefixwise-conformance-key"), f.name
         for name, value in data["input"]["headers"].items():
-            if name in ("x-api-key", "authorization"):
+            if name in ("x-api-key", "authorization") and value:  # (an empty one is a case of its own)
                 assert value.removeprefix("Bearer ").startswith(("sk-ant-test-", "sk-test-")), f.name
 
 
