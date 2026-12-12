@@ -140,6 +140,21 @@ def _status(value) -> int:
     return 200 if text in ("success", "succeeded", "ok", "completed") else 500
 
 
+ERROR_WORDS = ("error", "failure", "failed", "fail")
+
+
+def _failed(logged_status, response) -> bool:
+    """A line that says its call failed, so it is a failed request's row even with no response object (its error
+    body text, or none): a status of 400 or more (a number, or numeric text), or an error word ("error",
+    "failure", "failed"). Not a status in other words ("started", "pending"): such a line is not a call's end, and
+    without a response object it is skipped, as before."""
+    if isinstance(logged_status, bool):
+        return logged_status is False
+    if isinstance(logged_status, (int, float)) or str(logged_status or "").strip().isdigit():
+        return _status(logged_status) >= 400
+    return str(logged_status or "").strip().lower() in ERROR_WORDS
+
+
 def _provider(entry: dict, body: dict, response: dict) -> str:
     named = str(_get(entry, ("provider",)) or "").lower()
     if named in ("anthropic", "openai"):
@@ -154,14 +169,15 @@ def _provider(entry: dict, body: dict, response: dict) -> str:
 def entry_of(raw, where: str = "") -> dict | None:
     """One logged request, or one copy a gateway sent (the field names in this module's docstring), as the replay
     takes it: start, end, first (when the answer began), provider, body, response, headers, status, timed, line
-    (`where`). None when it has no request body, no start time, or no response object (a failed call, status
-    400 or more, needs none: its row is a failure's)."""
+    (`where`). None when it has no request body, no start time, or no response object (a failed call needs none,
+    see _failed: its row is a failure's)."""
     if not isinstance(raw, dict):
         return None
     body, response = _json(_get(raw, REQUEST_KEYS)), _json(_get(raw, RESPONSE_KEYS))
     start = parse_time(_get(raw, START_KEYS))
-    status = _status(_get(raw, STATUS_KEYS))
-    if status >= 400 and not isinstance(response, dict):
+    logged = _get(raw, STATUS_KEYS)
+    status = _status(logged)
+    if not isinstance(response, dict) and _failed(logged, response):
         response = {}  # a failed call's error body may be text, or absent: it is still a failed request's row
     if not isinstance(body, dict) or not isinstance(response, dict) or start is None:
         return None
@@ -280,18 +296,19 @@ class Replay:
     after its hold could cover) is still taken, at its own time, and its entry counted `late`.
 
     `stats`: imported, failed (a malformed body, an error status, a row not written), late, held (entries
-    added, not yet recorded) and held_bytes (the sum of their `size`, where the caller set one), first and last (the earliest start and latest end imported). Not thread-safe:
+    added, not yet recorded), first and last (the earliest start and latest end imported). Not thread-safe:
     one thread adds and runs. The entries' bodies are let go once their response is recorded."""
 
-    def __init__(self, proxy, *, count_since: float | None = None, shared: bool = False):
+    def __init__(self, proxy, *, count_since: float | None = None, shared: bool = False, on_done=None):
         """proxy: pipeline(). count_since: count only the entries that ended at or after it (all are run).
-        shared: the proxy writes to a collector it does not own (close() leaves that collector's ledger open)."""
+        shared: the proxy writes to a collector it does not own (close() leaves that collector's ledger open).
+        on_done: called with each entry once it is let go (recorded, or not preparable), on the running thread."""
         from .proxy import is_responses_body
-        self.proxy, self.count_since, self.shared = proxy, count_since, shared
+        self.proxy, self.count_since, self.shared, self.on_done = proxy, count_since, shared, on_done
         self._responses = is_responses_body
         self.clock = _Clock()
         proxy.clock = self.clock
-        self.stats = {"imported": 0, "failed": 0, "late": 0, "held": 0, "held_bytes": 0, "first": None, "last": None}
+        self.stats = {"imported": 0, "failed": 0, "late": 0, "held": 0, "first": None, "last": None}
         self._events: list = []  # heap of (time, order, n, step)
         self._entries: dict[int, dict] = {}  # n -> entry, until its response is recorded
         self._hold: dict[int, float] = {}  # n -> hold_until
@@ -304,7 +321,6 @@ class Replay:
         n, self._n = self._n, self._n + 1
         self._entries[n] = entry
         self.stats["held"] += 1
-        self.stats["held_bytes"] += entry.get("size", 0)
         if hold_until is not None:
             self._hold[n] = hold_until
         start = entry["start"]
@@ -342,7 +358,8 @@ class Replay:
         self._late.discard(n)
         e = self._entries.pop(n)
         self.stats["held"] -= 1
-        self.stats["held_bytes"] -= e.get("size", 0)
+        if self.on_done is not None:
+            self.on_done(e)
         return e
 
     def _step(self, n: int, step: int, t: float) -> None:

@@ -1462,14 +1462,18 @@ class PrefixwiseProxy:
                 for rid, t in list(flying.items()):
                     if sent - t > 60:  # only the last second matters; drop what never completed
                         flying.pop(rid, None)
-                if flying:
-                    facts.fanout_age = sent - max(flying.values())
+                # Only what was sent before this request bears on it. On a replay a call can be prepared after
+                # calls sent later than it (a copy that came late): theirs are never "another request, earlier".
+                before = [t for t in flying.values() if t <= sent]
+                if before:
+                    facts.fanout_age = sent - max(before)
                 flying[request_id] = sent
                 done = self.prefix_done.get(facts.prefix_key)
-                if done is not None and done[1] != session_id:
+                if done is not None and done[1] != session_id and done[0] <= sent:
                     facts.shared_age, facts.shared_write_pos = sent - done[0], done[2]
                 seen = self.prefix_seen.get(facts.prefix_key_masked) if facts.prefix_key_masked else None
-                if seen is not None and seen[1] != session_id and seen[2] != facts.prefix_key_canonical:
+                if seen is not None and seen[1] != session_id and seen[2] != facts.prefix_key_canonical \
+                        and seen[0] <= sent:
                     facts.volatile_shared_age, facts.volatile_shared_wrote = sent - seen[0], seen[5]
                     facts.volatile_shared_kind = ("date" if seen[3] == facts.prefix_key_masked_time else
                                                   "id" if seen[4] == facts.prefix_key_masked_id else "mixed")
@@ -1742,7 +1746,7 @@ class PrefixwiseProxy:
             return self.finalize(ctx, status, payload)
         except Exception as exc:
             print(f"prefixwise: request {ctx['request_id']} passed through unrecorded: "
-                  f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                  f"{type(exc).__name__}", file=sys.stderr, flush=True)  # never its text: it can quote the body
             self.record_failure(ctx, status, error="not_recorded")  # at least a row, if the ledger works
             return {"request_id": ctx["request_id"], "status": status, "cause": None,
                     "recorded": False, "response": payload}, None
@@ -1771,9 +1775,12 @@ class PrefixwiseProxy:
         # that wrote it, so the windows other sessions are judged by (5 minutes, the cache TTL)
         # include this request's generation time.
         sent = facts.sent_at or self.clock.time()
-        if done_session is not None and facts.cache_write > 0 and inside:
+        # (the latest sent is kept: a call recorded late, on a replay, does not move them back in time)
+        done = self.prefix_done.get(facts.prefix_key)
+        if done_session is not None and facts.cache_write > 0 and inside and (done is None or done[0] <= sent):
             self.prefix_done[facts.prefix_key] = (sent, done_session, max(inside))
-        if done_session is not None and facts.prefix_key_masked:
+        seen = self.prefix_seen.get(facts.prefix_key_masked) if facts.prefix_key_masked else None
+        if done_session is not None and facts.prefix_key_masked and (seen is None or seen[0] <= sent):
             self.prefix_seen[facts.prefix_key_masked] = (
                 sent, done_session, facts.prefix_key_canonical, facts.prefix_key_masked_time,
                 facts.prefix_key_masked_id, bool(facts.cache_write > 0 and inside))
@@ -2997,7 +3004,7 @@ def make_handler(proxy: PrefixwiseProxy):
             except OSError:
                 self.close_connection = True
                 return
-            return self._json(202, proxy.intake.offer(copies, len(data)))
+            return self._json(202, proxy.intake.offer(copies))
 
         def do_POST(self):
             path, _ = route(self.path)

@@ -15,7 +15,8 @@ Rows go to the collector's own ledger, beside the records its edges send, as edg
 POST /api/v1/copies takes a JSON array of copies, one copy, or NDJSON (one copy per line), and answers 202 at
 once with {"queued", "dropped", "rejected"}. The sender never waits on the judging:
 
-- the queue is bounded (QUEUE_SIZE copies, MAX_BYTES of request bytes, held copies included); a copy that does
+- the queue is bounded (QUEUE_SIZE copies, MAX_BYTES of their compact JSON, held copies included; parsed in
+  memory a copy takes several times its JSON); a copy that does
   not fit is dropped and counted, never waited for. A copy that is not one (no request body, no response object,
   no start time) is rejected and counted. Both are in /health ("intake") and /metrics;
 - one thread judges. Each copy is held WINDOW seconds after it arrives (PREFIXWISE_INTAKE_WINDOW, default 2), then
@@ -115,12 +116,13 @@ class Intake:
                          otel=otel if otel is not None else os.environ.get("PREFIXWISE_OTEL") or "")
         proxy.edge = EDGE
         self.spans = proxy.spans  # None when OpenTelemetry export is off
-        self._replay = Replay(proxy, shared=True)  # the judging thread's alone
+        self._replay = Replay(proxy, shared=True, on_done=self._let_go)  # the judging thread's alone
         self._queue: queue.SimpleQueue = queue.SimpleQueue()
-        self._lock = threading.Lock()  # guards everything below; a copy is queued under it
-        # waiting: copies queued, not yet taken by the judging thread (and their bytes)
-        self._counts = {"received": 0, "rejected": 0, "dropped": 0, "waiting": 0, "waiting_bytes": 0}
-        self._judging = dict(self._replay.stats)  # the replay's counts, as the judging thread last left them
+        self._lock = threading.Lock()  # guards the counts; a copy is queued under it
+        # held: copies taken in and not yet let go (queued, in the window, or being judged), and their bytes:
+        # raised when a copy is taken in, lowered when the replay lets it go, both under the lock
+        self._counts = {"received": 0, "rejected": 0, "dropped": 0, "held": 0, "held_bytes": 0}
+        self._judged = {"imported": 0, "failed": 0, "late": 0}  # the replay's, as the judging thread last left them
         self._stop = threading.Event()  # no more copies taken; those held are judged
         self._abandon = threading.Event()  # close() stopped waiting: judge nothing more
         self._warned: set[str] = set()
@@ -129,24 +131,24 @@ class Intake:
 
     # -- the sender's side (HTTP handler threads) ----------------------------------------------------------
 
-    def offer(self, copies: list, size: int = 0) -> dict:
-        """Queue each copy that is one and fits; drop and count the rest. `size`: the request's bytes, shared
-        evenly among its copies for the byte bound. Returns {"queued", "dropped", "rejected"}. Never blocks."""
+    def offer(self, copies: list) -> dict:
+        """Queue each copy that is one and fits; drop and count the rest. A copy's size, for the byte bound, is
+        its own compact JSON. Returns {"queued", "dropped", "rejected"}. Never blocks."""
         entries = [copy_entry(raw) if isinstance(raw, dict) else None for raw in copies]
-        valid = [e for e in entries if e is not None]
-        each = size // len(valid) if valid else 0
+        valid = [(e, raw) for e, raw in zip(entries, copies) if e is not None]
+        for entry, raw in valid:
+            entry["size"] = len(json.dumps(raw, separators=(",", ":"), default=str))  # ASCII: chars are bytes
         out = {"queued": 0, "dropped": 0, "rejected": len(entries) - len(valid)}
         hold_until = time.monotonic() + self.window
         with self._lock:
             c = self._counts
-            for entry in valid:
-                entry["size"] = each
-                if (self._stop.is_set() or c["waiting"] + self._judging["held"] >= self.queue_size
-                        or c["waiting_bytes"] + self._judging["held_bytes"] + each > self.max_bytes):
+            for entry, _ in valid:
+                if (self._stop.is_set() or c["held"] >= self.queue_size
+                        or c["held_bytes"] + entry["size"] > self.max_bytes):
                     out["dropped"] += 1
                     continue
-                c["waiting"] += 1
-                c["waiting_bytes"] += each
+                c["held"] += 1
+                c["held_bytes"] += entry["size"]
                 self._queue.put((entry, hold_until))  # under the lock: the judging thread ends only when, under
                 out["queued"] += 1                     # it, it finds nothing queued and no more coming
             c["received"] += len(copies)
@@ -157,15 +159,13 @@ class Intake:
         return out
 
     def stats(self) -> dict:
-        """received, rejected, dropped, held (copies taken in, not yet recorded: queued or in the window),
-        held_bytes, judged (rows written with a verdict), failed (a body the pipeline could not read, an error
-        status, a row not written: error statuses are rows too), late (judged after a later call: arrived
+        """received, rejected, dropped, held (copies taken in, not yet let go: queued, in the window or being
+        judged), held_bytes, judged (rows written with a verdict), failed (a body the pipeline could not read, an
+        error status, a row not written: error statuses are rows too), late (judged after a later call: arrived
         after the window), window_seconds."""
         with self._lock:
-            c, j = self._counts, self._judging
-            return {"received": c["received"], "rejected": c["rejected"], "dropped": c["dropped"],
-                    "held": c["waiting"] + j["held"], "held_bytes": c["waiting_bytes"] + j["held_bytes"],
-                    "judged": j["imported"], "failed": j["failed"], "late": j["late"], "window_seconds": self.window}
+            return {**self._counts, "judged": self._judged["imported"], "failed": self._judged["failed"],
+                    "late": self._judged["late"], "window_seconds": self.window}
 
     def close(self, timeout: float = 5.0) -> None:
         """Stop taking copies and judge those held, for at most `timeout` seconds; then judge nothing more (the
@@ -175,6 +175,11 @@ class Intake:
         if self._thread.is_alive():
             self._abandon.set()
             self._thread.join()
+
+    def _let_go(self, entry: dict) -> None:
+        with self._lock:
+            self._counts["held"] -= 1
+            self._counts["held_bytes"] -= entry["size"]
 
     def _warn(self, kind: str, message: str) -> None:
         if kind not in self._warned:
@@ -192,9 +197,6 @@ class Intake:
                     try:  # every copy waiting: the first waited for a moment, the rest taken as they are
                         item = self._queue.get_nowait() if stopping else self._queue.get(timeout=POLL_SECONDS)
                         while True:
-                            with self._lock:
-                                self._counts["waiting"] -= 1
-                                self._counts["waiting_bytes"] -= item[0]["size"]
                             replay.add(item[0], hold_until=item[1])
                             item = self._queue.get_nowait()
                     except queue.Empty:
@@ -203,7 +205,7 @@ class Intake:
                 except Exception as exc:  # noqa: BLE001 - never let one copy stop the intake
                     self._warn("error", f"a copy could not be judged ({type(exc).__name__}); later copies still are")
                 with self._lock:
-                    self._judging = dict(replay.stats)
+                    self._judged = {k: replay.stats[k] for k in self._judged}
                     if stopping and self._queue.empty():  # (no copy is queued once stopping is seen under the lock)
                         return
         finally:

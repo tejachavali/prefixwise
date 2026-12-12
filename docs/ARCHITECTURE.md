@@ -378,7 +378,7 @@ design and limits: [ENGINES.md](ENGINES.md).
   tools, messages, replies; not `mcp_servers` or `container`), held as compact JSON so a continue
   request can be judged as the conversation it stands for, and for two minutes the turn of a continue
   whose thread is not known yet. Also in memory only: a copy a gateway sends the copy intake, from when it arrives
-  until its response is judged (at most 1,000 copies and 256 MB). A thread is dropped an hour after its last use (one background sweep), and bounded at 256 threads and 256 MB (`PREFIXWISE_THREAD_SECONDS`,
+  until its response is judged (at most 1,000 copies and 256 MB of their JSON). A thread is dropped an hour after its last use (one background sweep), and bounded at 256 threads and 256 MB (`PREFIXWISE_THREAD_SECONDS`,
   `PREFIXWISE_THREADS`, `PREFIXWISE_THREAD_BYTES`). Never in the ledger, a record, a sink, a span or
   a log.
 - **Bounded memory.** Per-session state, block indexes and in-flight checks all have caps.

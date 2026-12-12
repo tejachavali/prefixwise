@@ -454,3 +454,111 @@ def test_the_senders_edge_is_the_rows_edge(tmp_path):
     finally:
         server.shutdown()
         proxy.intake.close()
+
+
+# -- second review: late copies, the bound under load, sizes, error lines, stderr --------------------------
+
+def _shared(session, t, write, read=0):
+    """A call of an Anthropic session whose system prompt (marked) other sessions share."""
+    body = {"model": "claude-haiku-5-5", "max_tokens": 8,
+            "system": [{"type": "text", "text": "You are careful. " * 300, "cache_control": {"type": "ephemeral"}}],
+            "messages": [{"role": "user", "content": f"hello from {session}"}]}
+    response = {"id": f"msg_{session}", "type": "message", "content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": 20, "cache_read_input_tokens": read, "cache_creation_input_tokens": write,
+                          "output_tokens": 2}}
+    return entry_of({"start_time": t, "end_time": t + 2, "request": body, "response": response,
+                     "request_headers": {"x-prefixwise-session-id": session}})
+
+
+def _details(path):
+    with Ledger(path).reader() as conn:
+        return {r[0]: (r[1], r[2]) for r in conn.execute("SELECT session_id, detail, evidence FROM entries")}
+
+
+def test_in_order_the_later_session_is_told_it_did_not_reuse_the_shared_prefix(tmp_path):
+    replay = Replay(_pipeline(str(tmp_path / "r.db")))
+    replay.add(_shared("b", T0, 2000))
+    replay.add(_shared("a", T0 + 10, 2000))
+    replay.run()
+    replay.close()
+    d = _details(str(tmp_path / "r.db"))
+    assert d["b"][0] is None and d["a"][0] == "shared_prefix_not_reused" and "sent 10 s earlier" in d["a"][1]
+
+
+def test_a_late_copy_is_not_judged_by_calls_sent_after_it(tmp_path):
+    replay = Replay(_pipeline(str(tmp_path / "r.db")))
+    replay.add(_shared("a", T0 + 10, 2000), hold_until=0)
+    replay.run(until=1)
+    replay.add(_shared("b", T0, 2000), hold_until=1)  # sent 10 s before a, its copy came after a was judged
+    replay.run(until=2)
+    replay.add(_shared("c", T0 + 20, 2000), hold_until=2)
+    replay.run(until=3)
+    replay.close()
+    d = _details(str(tmp_path / "r.db"))
+    assert replay.stats["late"] == 1
+    assert d["b"][0] is None  # nothing sent after it is "another session's request, sent earlier"
+    # what c is compared with is the latest write before it (a's, 10 s earlier), not b's older one judged later
+    assert d["c"][0] == "shared_prefix_not_reused" and "sent 10 s earlier" in d["c"][1]
+
+
+def test_the_held_bound_holds_under_concurrent_senders(tmp_path):
+    from prefixwise.intake import Intake
+    collector = _pipeline(str(tmp_path / "c.db")).collector
+    intake = Intake(collector, hmac_key=b"", window=0.3, queue_size=100)
+    stop, worst = threading.Event(), [0]
+    a, _ = _lines()
+
+    def send(n):
+        while not stop.is_set():
+            intake.offer([dict(a, request_headers={"x-prefixwise-session-id": f"p{n}-{time.monotonic()}"})] * 5)
+
+    def watch():  # what is really held: queued, plus taken by the judging thread and not yet recorded
+        while not stop.is_set():
+            worst[0] = max(worst[0], intake._queue.qsize() + intake._replay.stats["held"], intake.stats()["held"])
+
+    threads = [threading.Thread(target=send, args=(n,)) for n in range(8)] + [threading.Thread(target=watch)]
+    for t in threads:
+        t.start()
+    time.sleep(1.5)
+    stop.set()
+    for t in threads:
+        t.join()
+    intake.close(timeout=0)
+    assert 0 < worst[0] <= 100
+
+
+def test_each_copy_counts_its_own_bytes(tmp_path):
+    from prefixwise.intake import Intake
+    collector = _pipeline(str(tmp_path / "c.db")).collector
+    intake = Intake(collector, hmac_key=b"", window=60, max_bytes=200_000)
+    a, b = _lines()
+    big = dict(a, request={**a["request"], "padding": "x" * 300_000})  # larger than the bound by itself
+    copies = [big] + [b] * 50
+    out = intake.offer(copies)
+    assert (out["queued"], out["dropped"]) == (50, 1)  # the big one, not a share of the small ones' room
+    assert intake.stats()["held_bytes"] <= 200_000
+    intake.close(timeout=0)
+
+
+def test_a_line_that_is_not_an_error_and_has_no_response_is_still_skipped(tmp_path):
+    from prefixwise.gateway_import import read_log
+    a, _ = _lines()
+    lines = [{**a, "status": "started", "response": None},      # a gateway's "started" line: not a request's end
+             {**a, "status": "pending", "response": None},     # (written without a response field)
+             {**a, "status": 503, "response": None},            # a failed call: a failure row
+             {**a, "status": "error", "response": "upstream timed out"}]
+    log = tmp_path / "g.jsonl"
+    log.write_text("\n".join(json.dumps({k: v for k, v in x.items() if v is not None}) for x in lines))
+    entries, bad = read_log(log)
+    assert bad == 2 and [e["status"] for e in entries] == [503, 500]
+
+
+def test_a_response_the_pipeline_cannot_read_is_not_echoed_to_stderr(tmp_path, capfd):
+    a, _ = _lines()
+    secret = "SECRET-PROMPT-TEXT"
+    bad = entry_of({**a, "response": {"id": "x", "usage": {"prompt_tokens": secret, "completion_tokens": 1}}})
+    replay = Replay(_pipeline(str(tmp_path / "r.db")))
+    replay.add(bad)
+    replay.run()
+    replay.close()
+    assert secret not in capfd.readouterr().err
