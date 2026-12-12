@@ -59,12 +59,85 @@ def _settle(intake, n, timeout=60.0):
 
 def test_a_conversation_always_goes_to_one_worker():
     a, b = _conversation(1), _conversation(2)
-    assert len({partition_key(c) for c in a}) == 1
-    assert partition_key(a[0]) != partition_key(b[0])
-    # No session named anywhere: the opening of the conversation still keeps its copies together.
-    for c in a:
+    p = Partitioner(4)
+    assert len({p.worker(c) for c in a}) == 1
+    assert len({partition_key(c) for c in a}) == 1 and partition_key(a[0]) != partition_key(b[0])
+
+
+def test_copies_that_name_no_session_all_go_to_one_worker():
+    """Without a session named by the gateway, nothing cheap and sure says which conversation a copy is (a client
+    that trims its history changes even its first message): they all go to one worker, which judges them as one
+    process would."""
+    p = Partitioner(4)
+    copies = [c for n in range(20) for c in _conversation(n)]
+    for c in copies:
         c["request_headers"] = {}
-    assert len({partition_key(c) for c in a}) == 1
+    assert {p.worker(c) for c in copies} == {0}
+
+
+def test_sessions_named_are_spread_over_the_workers():
+    p = Partitioner(4)
+    assert len({p.worker(_conversation(n)[0]) for n in range(50)}) == 4
+
+
+def test_the_partitioner_never_reads_a_body(monkeypatch):
+    import prefixwise.intake_pool as pool_module
+    monkeypatch.setattr(pool_module, "_json", lambda *a: (_ for _ in ()).throw(AssertionError("a body was read")),
+                        raising=False)
+    p = Partitioner(4)
+    for c in _conversation(1):
+        p.worker(c)
+        c["request_headers"] = {}
+        p.worker(c)
+
+
+def _trimmed(c, turns=5):
+    """One conversation whose client trims its history: from turn 3 the oldest messages are dropped, so its first
+    message changes."""
+    rng = random.Random(c)
+    body = _body(rng, "anthropic", 2, 3, None)
+    out, prompt = [], 20_000
+    for i in range(turns):
+        if i >= 3:
+            body = dict(body, messages=body["messages"][2:])
+        t = T0 + c * 0.001 + i * 10
+        out.append({"provider": "anthropic", "start_time": t, "end_time": t + 1, "status": 200, "request": body,
+                    "response": _response("anthropic", i, prompt, prompt - 400 if i else 0)})
+        body, prompt = _append_turn(body), prompt + 400
+    return out
+
+
+def _one_and_many(tmp_path, copies, workers=3):
+    one = Ledger(str(tmp_path / "one.db"))
+    intake = Intake(Collector(one, PriceTable.load()), window=0.2, hmac_key=b"k")
+    intake.offer(copies)
+    _settle(intake, len(copies))
+    intake.close()
+    many = Ledger(str(tmp_path / "many.db"))
+    pool = IntakePool(Collector(many, PriceTable.load()), workers=workers, window=0.2, hmac_key=b"k")
+    try:
+        pool.offer(copies)
+        _settle(pool, len(copies))
+    finally:
+        pool.close()
+    return _rows(one), _rows(many)
+
+
+def test_a_conversation_whose_history_is_trimmed_gets_the_rows_one_process_gives(tmp_path):
+    copies = [c for turn in zip(*[_trimmed(n) for n in range(6)]) for c in turn]
+    one, many = _one_and_many(tmp_path, copies)
+    assert many == one and len(many) == len(copies)
+
+
+def test_a_session_named_on_some_turns_only_gets_the_rows_one_process_gives(tmp_path):
+    convs = [_conversation(n) for n in range(6)]
+    for conv in convs:
+        for i, c in enumerate(conv):
+            if i % 2:
+                c["request_headers"] = {}
+    copies = [c for turn in zip(*convs) for c in turn]
+    one, many = _one_and_many(tmp_path, copies)
+    assert many == one and len(many) == len(copies)
 
 
 def test_workers_give_the_rows_one_process_gives(tmp_path):
@@ -123,13 +196,11 @@ def test_a_copy_that_is_not_one_is_rejected_and_counted(tmp_path):
         pool.close()
 
 
-def test_a_body_sent_as_a_string_is_partitioned_and_judged_as_an_object_is(tmp_path):
+def test_a_body_sent_as_a_string_is_judged_as_an_object_is(tmp_path):
     import json
     copies = _copies(4)
     for c in copies:  # as prefixwise-copy sends them
         c["request"], c["response"] = json.dumps(c["request"]), json.dumps(c["response"])
-        c["request_headers"] = {}
-    assert len({partition_key(c) for c in copies[0::4]}) == 1  # one conversation's turns (interleaved by 4)
     led = Ledger(str(tmp_path / "l.db"))
     pool = IntakePool(Collector(led, PriceTable.load()), workers=2, window=0.2, hmac_key=b"k")
     try:
@@ -138,43 +209,6 @@ def test_a_body_sent_as_a_string_is_partitioned_and_judged_as_an_object_is(tmp_p
     finally:
         pool.close()
     assert s["judged"] == len(copies)
-
-
-def _chat(c, system="You are a helpful assistant."):
-    return {"provider": "openai", "start_time": T0 + c, "end_time": T0 + c + 1, "status": 200,
-            "request": {"model": "gpt-5.6", "messages": [{"role": "system", "content": system},
-                                                         {"role": "user", "content": f"conversation {c}"}]},
-            "response": {"id": f"chatcmpl-{c}", "usage": {"prompt_tokens": 10, "completion_tokens": 1}}}
-
-
-def test_conversations_that_share_a_system_prompt_are_spread_over_the_workers():
-    """OpenAI chat: messages[0] is the system prompt every conversation shares; the conversation is its first
-    message after it."""
-    p = Partitioner(4)
-    assert len({p.worker(_chat(c)) for c in range(50)}) == 4
-
-
-def _responses(turn, previous=None):
-    body = {"model": "gpt-5.6", "input": [{"role": "user", "content": f"turn {turn}"}]}
-    if previous:
-        body["previous_response_id"] = previous
-    return {"provider": "openai", "start_time": T0 + turn, "end_time": T0 + turn + 1, "status": 200,
-            "request": body, "response": {"id": f"resp_{turn}", "object": "response",
-                                          "usage": {"input_tokens": 10, "output_tokens": 1}}}
-
-
-def test_a_responses_turn_goes_to_the_worker_of_the_response_it_continues():
-    """A Responses turn that continues one (previous_response_id) carries only its new items: it is routed to the
-    worker that judged its parent, which can stitch it."""
-    p = Partitioner(4)
-    for start in range(8):  # several conversations, so a mistake would show
-        first = _responses(start * 10)
-        w = p.worker(first)
-        prev = f"resp_{start * 10}"
-        for t in range(1, 4):
-            turn = _responses(start * 10 + t, previous=prev)
-            assert p.worker(turn) == w
-            prev = f"resp_{start * 10 + t}"
 
 
 def test_a_worker_that_dies_is_replaced_and_what_it_held_is_counted_lost(tmp_path):

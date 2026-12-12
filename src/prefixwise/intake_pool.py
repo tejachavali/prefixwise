@@ -5,10 +5,10 @@ cost is the edge's work, reading the request and fingerprinting it (about 80%), 
 beyond one core the work is split as a fleet of edges splits it (2 workers on 2 cores kept up with 1,300 a second,
 3 on 3 with 1,800: the collector's own process is then the limit):
 
-- the collector's process takes the copies (HTTP) and hands each to a worker chosen by its conversation
-  (`Partitioner`: the session it names, read without its body; else the body's own session or user; else the
-  first message after the system prompt; a Responses turn that continues another goes to its parent's worker), so
-  a conversation's copies are always judged in order, by one worker, which also checks each is a copy;
+- the collector's process takes the copies (HTTP) and hands each to a worker chosen by the session its gateway
+  named (`Partitioner`: a header or the copy's own field, never the body), so a conversation's copies are always
+  judged in order, by one worker, which also checks each is a copy. Copies that name no session all go to one
+  worker: a gateway that wants them spread sends a session id with every copy;
 - each worker is a process running the one-process intake (prefixwise.intake.Intake: the window, the order of the
   calls' own times, the proxy's prepare and finalize) with a collector that is a `RemoteCollector`: the turn
   records it builds are sent back to the collector's process;
@@ -31,16 +31,11 @@ import sys
 import threading
 import time
 import zlib
-from collections import OrderedDict
 
-from .gateway_import import HEADER_KEYS, _get, _json
+from .gateway_import import HEADER_KEYS, _get
 from .intake import Intake
 
 SESSION_HEADERS = ("x-prefixwise-session-id", "x-session-id", "session-id", "thread-id", "x-claude-code-session-id")
-REQUEST_KEYS = ("request", "request_body", "body")
-RESPONSE_KEYS = ("response", "response_body")
-SYSTEM_ROLES = ("system", "developer")
-PARENTS = 200_000  # Responses ids remembered, to route a turn that continues one to its parent's worker
 WATCH_SECONDS = 0.25  # how often the workers are checked for life
 STATS_SECONDS = 0.2
 INBOX = 256  # offers waiting for a worker (each a list of copies; the copies are bounded per worker below)
@@ -60,14 +55,6 @@ def intake_for(collector, workers: int = 1, **kw):
     return Intake(collector, **kw) if workers <= 1 else IntakePool(collector, workers=workers, **kw)
 
 
-def _text(content) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(b.get("text", "") for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
-    return ""
-
-
 def _session(raw: dict) -> str | None:
     """The session a copy names in its headers or its own fields, without reading its body."""
     headers = _get(raw, HEADER_KEYS)
@@ -81,69 +68,32 @@ def _session(raw: dict) -> str | None:
     return v if isinstance(v, str) and v else None
 
 
-def _opening(items) -> str:
-    """A conversation's identity from its items: the text of its first message that is not a system or developer
-    message (many conversations share their system prompt; cache markers are not text)."""
-    if isinstance(items, str):
-        return items[:1024]
-    if not isinstance(items, list):
-        return ""
-    for item in items:
-        if isinstance(item, dict) and item.get("role") not in SYSTEM_ROLES:
-            return _text(item.get("content", item.get("parts")))[:1024]
-    return ""
+FIXED = 0  # the worker that judges every copy whose gateway named no session
 
 
 def partition_key(raw: dict) -> str:
-    """Which conversation a copy belongs to, as far as the copy says without being judged: the session its headers
-    or fields name (its body is not read then); else its body's own (session_id, the metadata's user_id, user);
-    else the text of its first message after the system prompt (every later turn sends it again). A Responses
-    turn that continues another (previous_response_id) carries only its new items: `Partitioner` routes it to its
-    parent's worker; this key is the parent's id."""
+    """The session a copy's gateway named (a header, or the copy's own `session_id`), as "h:<id>"; "" when none.
+    The body is never read here."""
     session = _session(raw)
-    if session is not None:
-        return "h:" + session
-    body = _json(_get(raw, REQUEST_KEYS))
-    if not isinstance(body, dict):
-        return ""
-    metadata = body.get("metadata")
-    for v in (body.get("session_id"), metadata.get("user_id") if isinstance(metadata, dict) else None,
-              body.get("user")):
-        if isinstance(v, str) and v:
-            return "b:" + v
-    parent = body.get("previous_response_id")
-    if isinstance(parent, str) and parent:
-        return "r:" + parent
-    return "o:" + _opening(body.get("messages") or body.get("input") or body.get("contents"))
-
-
-def _response_id(raw: dict) -> str | None:
-    response = _json(_get(raw, RESPONSE_KEYS))
-    rid = response.get("id") if isinstance(response, dict) else None
-    return rid if isinstance(rid, str) and rid else None
+    return "h:" + session if session is not None else ""
 
 
 class Partitioner:
-    """Which worker judges a copy: by `partition_key`, so a conversation is judged in order by one worker; a
-    Responses turn that continues another goes to the worker that judged that one (its id is remembered, the
-    latest PARENTS of them), so the worker can stitch it."""
+    """Which worker judges a copy. A copy whose gateway named a session goes to that session's worker, so its
+    conversation is judged in order by one worker. A copy that names none goes to one fixed worker: nothing cheap
+    and sure says which conversation it is (a client that trims its history changes even its first message, a
+    Responses turn carries only its new items), and a conversation split across workers would be judged wrong. So
+    a gateway that wants its copies spread over the workers sends a session id with every copy. The body is never
+    read here (this runs in the collector's process, under its intake's lock)."""
 
     def __init__(self, workers: int):
         self.workers = workers
-        self._parents: OrderedDict = OrderedDict()
 
     def worker(self, raw: dict) -> int:
-        key = partition_key(raw)
-        i = self._parents.get(key[2:]) if key.startswith("r:") else None
-        if i is None:
-            i = zlib.crc32(key.encode("utf-8", "surrogatepass")) % self.workers
-        if not key.startswith("h:"):  # (a session named: its turns go by it; no ids to remember)
-            rid = _response_id(raw)
-            if rid is not None:
-                self._parents[rid] = i
-                while len(self._parents) > PARENTS:
-                    self._parents.popitem(last=False)
-        return i
+        session = _session(raw)
+        if session is None:
+            return FIXED
+        return zlib.crc32(session.encode("utf-8", "surrogatepass")) % self.workers
 
 
 class _QueueBackend:
