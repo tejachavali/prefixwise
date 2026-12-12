@@ -66,10 +66,11 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import nofollow
-from .classifier import MIN_PROVIDER_TTL_SECONDS, _blocks_by_role, _role_unchanged, anthropic_min_prefix, openai_model
+from .classifier import (MIN_PROVIDER_TTL_SECONDS, _blocks_by_role, _role_unchanged, anthropic_min_prefix,
+                         conversation_kept, openai_model)
 from .details import Facts, body_facts, cache_key_digest, keeps_thinking, usage_facts
 from .diagnostics import anthropic_diagnostics
-from .fingerprint import Fingerprinter, cache_markers, without_cache_markers
+from .fingerprint import Fingerprinter, block_identity, cache_markers, without_cache_markers
 from .fixes import apply_fixes, auto_breakpoints, cache_key_for, parse_fixes
 from .gemini import extract_blocks as gemini_blocks, field as gemini_field, read_response as gemini_response
 from .gemini import request_params as gemini_params
@@ -101,12 +102,63 @@ def extract_blocks(body: dict, provider: str) -> list[tuple[str, object]]:
         return gemini_blocks(body)
     blocks = [(role, _strip_cache_markers(value)) for role, value in _extract_blocks_raw(body, provider)]
     if provider == "anthropic":
-        blocks = [(role, _anthropic_text_blocks(role, value)) for role, value in blocks]
-        if not keeps_thinking(str(body.get("model") or "")):
-            # Older models drop earlier turns' thinking from the prompt themselves, so a client
-            # that sends or omits it renders the same prompt: it must not look like an edit.
-            blocks = [(role, _without_thinking(value)) for role, value in blocks]
+        drops = not keeps_thinking(str(body.get("model") or ""))
+        blocks = [(role, _anthropic_form(role, value, drops)) for role, value in blocks]
     return blocks
+
+
+def _anthropic_form(role: str, value: object, drops_thinking: bool) -> object:
+    """An Anthropic block (its markers already removed) in the one form Prefixwise fingerprints: a lone text
+    block written as a string is, and, on a model that drops earlier turns' thinking from the prompt itself,
+    without that thinking (a client that sends or omits it renders the same prompt: it must not look like
+    an edit)."""
+    value = _anthropic_text_blocks(role, value)
+    return _without_thinking(value) if drops_thinking else value
+
+
+def breakpoint_head(body: dict, provider: str) -> tuple[int, str, object] | None:
+    """(index in extract_blocks, role, value) of the message cut where this request's cache entry ends, when it
+    ends inside a message: Anthropic caches the prompt up to and including the block that carries the last
+    cache marker, so when that block is a content block of a message, and not the message's last, the blocks
+    after it are not in the entry. A router that appends an instruction block after the moving marker of the
+    newest user message, then sends the message back without it, keeps the cached prefix (Nasiko's LLM Router,
+    2026-12-11). The value is normalised as extract_blocks normalises the whole message (markers removed, a
+    lone text block in one form, thinking dropped where the model drops it), so its fingerprint is what the
+    next turn's copy of the message is compared with (classifier._kept).
+
+    None when the entry ends anywhere else: no marker, top-level automatic caching (the last block), a marker on
+    a tool, the system prompt or a message's last block, or one inside a tool result's own content only.
+    Anthropic only: the rule is Anthropic's."""
+    if provider != "anthropic" or body.get("cache_control"):
+        return None
+    raw = _extract_blocks_raw(body, provider)
+    last = next((k for k in range(len(raw) - 1, -1, -1) if cache_markers(raw[k][1])), None)
+    if last is None:
+        return None
+    role, message = raw[last]
+    content = message.get("content") if isinstance(message, dict) else None
+    if role not in ("messages", "tool_results") or not isinstance(content, list):
+        return None
+    j = next((k for k in range(len(content) - 1, -1, -1)
+              if isinstance(content[k], dict) and isinstance(content[k].get("cache_control"), dict)), None)
+    if j is None or j == len(content) - 1 or cache_markers(content[j + 1:]):
+        return None
+    value = _anthropic_form(role, _strip_cache_markers({**message, "content": content[:j + 1]}),
+                            not keeps_thinking(str(body.get("model") or "")))
+    return last, role, value
+
+
+def fingerprint_request(fingerprinter: Fingerprinter, body: dict, provider: str,
+                        pairs: list[tuple[str, object]] | None = None) -> list:
+    """The request's block fingerprints (extract_blocks, or `pairs` when the caller has them), with `head` set
+    on the message its cache entry ends inside of (breakpoint_head): what every edge records."""
+    pairs = extract_blocks(body, provider) if pairs is None else pairs
+    fps = fingerprinter.fingerprint_blocks(pairs)
+    cut = breakpoint_head(body, provider)
+    if cut is not None and cut[0] < len(fps):
+        at, role, value = cut
+        fps[at].head = block_identity(fingerprinter.fingerprint_block(role, at, value))
+    return fps
 
 
 def _without_thinking(value: object) -> object:
@@ -1600,7 +1652,7 @@ class PrefixwiseProxy:
         # the conversation the provider rebuilt from the thread.
         judged = ctx.get("judge_body") if ctx.get("judge_body") is not None else ctx["forward_body"]
         pairs = extract_blocks(judged, provider)
-        fps = self.fingerprinter.fingerprint_blocks(pairs)
+        fps = fingerprint_request(self.fingerprinter, judged, provider, pairs)
         if ctx.get("thread_lane"):
             # Assistant messages as rendered (fingerprint.rendered_bytes), to compare a reply the edge
             # rebuilt from a response with the client's own copy of it.
@@ -2037,13 +2089,15 @@ class PrefixwiseProxy:
         cached = 0
         if prev is not None and body is not None:
             try:
-                fps = self.fingerprinter.fingerprint_blocks(extract_blocks(body, provider))
+                fps = fingerprint_request(self.fingerprinter, body, provider)
                 before, now = _blocks_by_role(prev.blocks), _blocks_by_role(fps)
                 params = {k: param_fingerprint(body.get(k), self.fingerprinter.hmac_key)
                           for k in PARAM_KEYS if body.get(k) is not None}
+                # (The conversation as it was sent: what the previous turn cached of it, up to its last
+                # breakpoint, must be what this turn sends: classifier.conversation_kept.)
                 if params == prev.params and all(_role_unchanged(r, before.get(r, []), now.get(r, []))
-                                                 for r in ("tools", "system", "system_dynamic", "messages",
-                                                           "tool_results")):
+                                                 for r in ("tools", "system", "system_dynamic")) \
+                        and conversation_kept(prev.blocks, fps):
                     cached = 2000  # a changed prompt-affecting parameter (a cache salt, tool_choice) renders anew
             except Exception:  # noqa: BLE001 - a body that cannot be read still gets a mock answer (a miss)
                 cached = 0

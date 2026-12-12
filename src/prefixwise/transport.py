@@ -312,7 +312,7 @@ class RemoteCollector:
                      previous_response_id: str | None) -> str | None:
         if previous_response_id:
             return str(previous_response_id)
-        opening, system = identity
+        opening, system = identity[:2]
         with self._lock:
             threads = self._chain.get(lane)
             if not threads:  # first turn on this model: the session's last response, as the collector does
@@ -328,7 +328,7 @@ class RemoteCollector:
     def ingest(self, rec: TurnRecord) -> tuple[dict, LedgerEntry]:
         from .collector import _identity
 
-        opening, system = _identity(rec.blocks)
+        opening, system = _identity(rec.blocks)[:2]
         with self._lock:
             threads = self._chain.touch((rec.session_id, rec.model))
             threads[opening] = (rec.response_id, system)  # None when the response carried no id

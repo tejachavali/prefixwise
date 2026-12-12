@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from . import gemini
-from .fingerprint import BlockFingerprint, segment_span
+from .fingerprint import BlockFingerprint, block_identity, segment_span
 
 
 class MissCause(str, Enum):
@@ -350,6 +350,35 @@ def _same(a: BlockFingerprint, b: BlockFingerprint) -> bool:
 same_block = _same  # (the collector compares conversations the same way)
 
 
+def _kept(a: BlockFingerprint, b: BlockFingerprint) -> bool:
+    """Block `b` of this turn keeps what the previous turn could have cached of its block `a`: the same block
+    (role and `_same`), or, when the previous turn's cache entry ended inside `a` (its last marker on a content
+    block before the message's last: `a.head`, proxy.breakpoint_head), `b` is `a` cut there (the blocks after
+    the marker dropped) or `b` is cut at the same place (marked again, other blocks after it). Anthropic caches
+    up to and including the marked block; what came after it was never part of the entry. The role may differ
+    then: a message of a tool result and a text block is a tool-result turn once the text is dropped."""
+    if a.role == b.role and _same(a, b):
+        return True
+    if not a.head or a.rebuilt or b.rebuilt:
+        return False
+    return a.head == block_identity(b) or a.head == b.head
+
+
+def _first_unkept(prev: list[BlockFingerprint], curr: list[BlockFingerprint]) -> int | None:
+    """The position of the first of the previous turn's blocks that this turn does not keep (`_kept`), paired by
+    position; len(curr) when this turn has fewer blocks and keeps all it has; None when it keeps them all."""
+    i = next((k for k, (a, b) in enumerate(zip(prev, curr)) if not _kept(a, b)), None)
+    if i is None and len(prev) > len(curr):
+        return len(curr)
+    return i
+
+
+def conversation_kept(prev: list[BlockFingerprint], curr: list[BlockFingerprint]) -> bool:
+    """The previous turn's conversation (messages and tool results, in the order sent) is kept by this turn's:
+    every block of it in place (`_kept`), new blocks after it being growth. Takes whole requests' blocks."""
+    return _first_unkept([b for b in prev if b.role in _WALKED], [b for b in curr if b.role in _WALKED]) is None
+
+
 # Roles that grow by appending turn over turn. For these, the previous
 # turn's blocks must be an unchanged prefix of the current turn's; new
 # blocks after that prefix are ordinary conversation growth, not a
@@ -359,7 +388,7 @@ _APPEND_ROLES = ("messages", "tool_results", "user")
 
 def _role_unchanged(role: str, p: list[BlockFingerprint], c: list[BlockFingerprint]) -> bool:
     if role in _APPEND_ROLES:
-        return len(p) <= len(c) and all(_same(a, b) for a, b in zip(p, c))
+        return len(p) <= len(c) and all(_kept(a, b) for a, b in zip(p, c))
     return len(p) == len(c) and all(_same(a, b) for a, b in zip(p, c))
 
 
@@ -701,9 +730,7 @@ def _first_change(prev: RequestSnapshot, curr: RequestSnapshot, secondary: list,
         return None
     pc = [b for b in prev.blocks if b.role in _WALKED]  # ("user" blocks, wire records only, are judged apart, below)
     cc = [b for b in curr.blocks if b.role in _WALKED]
-    i = next((k for k, (a, b) in enumerate(zip(pc, cc)) if a.role != b.role or not _same(a, b)), None)
-    if i is None and len(pc) > len(cc):
-        i = len(cc)  # earlier blocks removed (truncated history)
+    i = _first_unkept(pc, cc)  # (len(cc): earlier blocks removed, a truncated history)
     if i is None:
         if not _role_unchanged("user", prev_by_role.get("user", []), curr_by_role.get("user", [])):
             secondary.append(MissCause.HISTORY_EDIT)  # a changed user block alone: no cause of its own
@@ -712,7 +739,7 @@ def _first_change(prev: RequestSnapshot, curr: RequestSnapshot, secondary: list,
     if role == "messages":
         p, c = prev_by_role.get("messages", []), curr_by_role.get("messages", [])
         one_shot = len(p) == 1
-        if (not curr.compaction_event and p and c and p[0].raw != c[0].raw
+        if (not curr.compaction_event and p and c and p[0].raw != c[0].raw and not _kept(p[0], c[0])
                 and (one_shot or (len(c) == 1 and curr.shared_session))):
             # The opening message differs, and either the previous request was a one-shot (a single
             # message: an agent's "title this" side call, a classification), or this request is a
@@ -1167,6 +1194,8 @@ def first_divergence(prev: list, curr: list, engine: bool = False) -> dict | Non
         curr = sorted(curr, key=lambda b: rank.get(b.role, 2))
     for i, (a, b) in enumerate(zip(prev, curr)):
         i = getattr(a, "index", i)
+        if getattr(a, "head", "") and _kept(a, b):
+            continue  # (what the previous turn cached of it is kept: the blocks after its marker never were)
         if a.role != b.role:
             return {"index": i, "role": f"{a.role} -> {b.role}", "kind": "block order changed"}
         if a.raw == b.raw or ((a.rebuilt or b.rebuilt) and _same(a, b)):

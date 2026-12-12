@@ -36,7 +36,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .classifier import RequestSnapshot, same_block
+from .classifier import RequestSnapshot, _kept
 from .details import TEXT_BYTES_PER_TOKEN  # (more bytes a token means images or documents: no estimate)
 
 EDIT_CAUSES = ("history_edit", "compaction_rewrite", "tool_result_mutation")
@@ -57,7 +57,7 @@ class Rebuild:
 def _first_changed(prev: list, curr: list) -> int | None:
     """The position, in prefix order, of the first block that is not the previous turn's."""
     for k, (a, b) in enumerate(zip(prev, curr)):
-        if a.role != b.role or not same_block(a, b):
+        if not _kept(a, b):  # (a message cut where the previous turn's cache entry ended is kept)
             return k
     return len(curr) if len(prev) > len(curr) else None
 
@@ -65,7 +65,7 @@ def _first_changed(prev: list, curr: list) -> int | None:
 def _run(prev: list, curr: list, end: int, most: int) -> int:
     """How many of the previous turn's last blocks, in order, this request has just before `end`."""
     t = 0
-    while t < most and prev[-1 - t].role == curr[end - 1 - t].role and same_block(prev[-1 - t], curr[end - 1 - t]):
+    while t < most and _kept(prev[-1 - t], curr[end - 1 - t]):
         t += 1
     return t
 

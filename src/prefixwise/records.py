@@ -49,6 +49,12 @@ UNSPACED_TAG = "unspaced:"
 # tells the collector which turns it may compare. At most SEGMENT_MAX (256) segments a block: the entry
 # is about 2.3 kB for a 30 kB system prompt and at most ~7 kB for any block (fingerprint.segments_well_formed).
 SEGMENTS_TAG = "segments:"
+# Where the request's cache entry ends, when it ends inside a message (BlockFingerprint.head, after 0.16.0),
+# travels the same way: HEAD_TAG + a 64-character digest in the `volatile` list of that message's block. A
+# collector up to 0.16.0 accepts the record and ignores the entry (it compares the whole message, as before);
+# a later one takes it back out. A digest of hashes, never text.
+HEAD_TAG = "head:"
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 # A Responses request's top-level instructions (Facts.instructions, after 0.13.2) are marked the same way:
 # INSTRUCTIONS_TAG, exactly, in the `volatile` list of the record's first system block, which is their own
 # block and holds their size (byte_length), never as a facts key, which a collector up to 0.13.2 refuses.
@@ -277,6 +283,9 @@ class TurnRecord:
             segments = b.pop("segments", "")  # (after 0.13.2) likewise: see SEGMENTS_TAG
             if segments:
                 b["volatile"] = [*b["volatile"], SEGMENTS_TAG + segments]
+            head = b.pop("head", "")  # (after 0.16.0) likewise: see HEAD_TAG
+            if head:
+                b["volatile"] = [*b["volatile"], HEAD_TAG + head]
         marked = d["facts"].pop("instructions", False)  # (after 0.13.2) in `volatile`: see INSTRUCTIONS_TAG
         target = next((b for b in d["blocks"] if b.get("role") == "system"), None)
         if marked and self.api == "responses" and target is not None:  # (instructions have their block)
@@ -316,8 +325,9 @@ class TurnRecord:
         for name in ("provider", "api", "model", "session_id", "agent_id", "request_id"):
             if not isinstance(d.get(name), str) or not d[name]:
                 raise RecordError(f"record field {name!r} must be a non-empty string")
-        if any(isinstance(b, dict) and "segments" in b for b in d.get("blocks") or []):
-            raise RecordError("unknown block field: segments")  # sent in `volatile` only (SEGMENTS_TAG)
+        for name in ("segments", "head"):  # sent in `volatile` only (SEGMENTS_TAG, HEAD_TAG)
+            if any(isinstance(b, dict) and name in b for b in d.get("blocks") or []):
+                raise RecordError(f"unknown block field: {name}")
         if isinstance(d.get("facts"), dict):
             for name in VOLATILE_FACTS:
                 if name in d["facts"]:
@@ -344,6 +354,12 @@ class TurnRecord:
                     raise RecordError("a block's segment digests are malformed or more than one")
                 b.segments = tagged[0][len(SEGMENTS_TAG):]
                 b.volatile = [k for k in b.volatile if not k.startswith(SEGMENTS_TAG)]
+            tagged = [k for k in b.volatile if k.startswith(HEAD_TAG)]
+            if tagged:  # where the cache entry ends inside this message, as an edge after 0.16.0 sends it (HEAD_TAG)
+                if len(tagged) > 1 or not _HEX64.fullmatch(tagged[0][len(HEAD_TAG):]):
+                    raise RecordError("a block's head is not one 64-character digest")
+                b.head = tagged[0][len(HEAD_TAG):]
+                b.volatile = [k for k in b.volatile if not k.startswith(HEAD_TAG)]
             if not (b.unspaced == "" or (isinstance(b.unspaced, str) and len(b.unspaced) == 64)):
                 raise RecordError("a block's unspaced hash is not a 64-character digest")
             if not all(isinstance(getattr(b, h), str) and len(getattr(b, h)) == 64 for h in ("raw", "canonical", "masked")):

@@ -22,7 +22,7 @@ from .details import body_facts, last_block_marked, marked_tokens, shared_breakp
 from .fingerprint import BlockFingerprint, Fingerprinter
 from .pricing import breakdown, cache_reported, write_reported
 from .records import PARAM_KEYS as _PARAM_KEYS, param_fingerprint
-from .proxy import (cache_ttl_seconds, completion_tokens_of, extract_blocks, has_cache_breakpoint,
+from .proxy import (cache_ttl_seconds, completion_tokens_of, extract_blocks, fingerprint_request, has_cache_breakpoint,
                     normalize_usage)
 
 PARAM_KEYS = _PARAM_KEYS  # the same prompt-affecting parameters the proxy compares
@@ -109,7 +109,7 @@ def block_diff(prev_body: dict, curr_body: dict, provider: str, index: int, limi
 
 
 def _snapshot(turn: Turn, provider: str, fp: Fingerprinter) -> RequestSnapshot:
-    blocks = fp.fingerprint_blocks(extract_blocks(turn.body, provider))
+    blocks = fingerprint_request(fp, turn.body, provider)
     written = 0
     if turn.usage is not None:
         prompt, cached = normalize_usage(provider, turn.usage)
