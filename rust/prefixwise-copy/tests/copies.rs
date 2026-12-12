@@ -98,12 +98,25 @@ async fn copies_reach_the_intake_with_their_bodies_as_they_were() {
     tokio::task::spawn_blocking(move || wait(&c, |s| s.sent == 3))
         .await
         .unwrap();
-    let posted: Vec<u8> = got.lock().unwrap().concat();
-    let text = String::from_utf8(posted).unwrap();
-    for i in 0..3 {
-        assert!(text.contains(&format!("\"request\":{{\"model\":\"m\",\"messages\":[{{\"role\":\"user\",\"content\":\"q{i}\"}}]}}")));
+    let posted: Vec<serde_json::Value> = got
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|post| serde_json::from_slice::<Vec<serde_json::Value>>(post).unwrap())
+        .collect();
+    assert_eq!(posted.len(), 3);
+    for (i, c) in posted.iter().enumerate() {
+        // the body exactly as it was, carried as a string
+        assert_eq!(
+            c["request"],
+            call(i)
+                .request
+                .iter()
+                .map(|b| *b as char)
+                .collect::<String>()
+        );
+        assert_eq!(c["edge"], "test-router/1.0");
     }
-    assert!(text.contains("\"edge\":\"test-router/1.0\""));
     assert_eq!(copies.stats().pending, 0);
 }
 
@@ -175,4 +188,37 @@ fn close_sends_what_is_queued() {
     assert_eq!(copies.stats().sent, 5);
     assert!(!got.lock().unwrap().is_empty());
     assert!(!copies.hand_off(call(9)), "closed: dropped and counted");
+}
+
+#[test]
+fn a_copy_over_the_size_limit_is_dropped_and_counted_and_the_queue_is_bounded_by_bytes() {
+    let mut cfg = Config::new("http://127.0.0.1:9");
+    cfg.max_copy_bytes = 1_000;
+    cfg.queue_bytes = 3_000;
+    cfg.timeout = Duration::from_secs(60);
+    let copies = Copies::spawn(cfg).unwrap();
+    let mut big = call(0);
+    big.request = Bytes::from(vec![b' '; 2_000]);
+    assert!(!copies.hand_off(big));
+    assert_eq!(copies.stats().too_large, 1);
+    let s = copies.stats();
+    assert_eq!((s.handed_off, s.dropped, s.too_large), (1, 0, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hung_intake_holds_at_most_queue_bytes_of_the_gateways_bodies() {
+    let (url, _got) = intake(false).await; // the first post never ends: nothing leaves the queue after it
+    let mut cfg = Config::new(&url);
+    cfg.queue_bytes = 10_000;
+    cfg.batch = 1;
+    cfg.timeout = Duration::from_secs(60);
+    let copies = Copies::spawn(cfg).unwrap();
+    let mut c = call(0);
+    c.request = Bytes::from(vec![b' '; 1_000]);
+    let taken = (0..100).filter(|_| copies.hand_off(c.clone())).count();
+    assert!(
+        taken <= 12,
+        "{taken} taken: about 10 fit, plus what the sender took off the queue"
+    );
+    assert!(copies.stats().queued_bytes <= 10_000);
 }

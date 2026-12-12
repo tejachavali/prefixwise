@@ -466,6 +466,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "reqwest",
+ "serde_json",
  "stats_alloc",
  "tokio",
 ]

@@ -5,15 +5,22 @@
 //! call into a bounded queue with `try_send`. The call is what the gateway already holds: the request body it sent
 //! and the answer it got, as shared [`Bytes`] (a clone is a reference count), its times, status and labels.
 //!
-//! A background thread, with a one-thread tokio runtime of its own, writes the intake's JSON around those bytes as
-//! they are (this crate has no JSON parser: it cannot read a prompt) and posts up to `batch` copies at a time to a
-//! `prefixwise collect` on the side (`POST /api/v1/copies`). All parsing, hashing and judging happen there, in its
-//! own process. A full queue drops the copy and counts it; a post that fails is counted and never retried (the
-//! intake cannot tell a retried copy from a second call, so it would be judged twice). The request never notices.
+//! A background thread, with a one-thread tokio runtime of its own, writes each copy for the intake and posts them,
+//! a batch at a time, to a `prefixwise collect` on the side (`POST /api/v1/copies`). Each body travels as a JSON
+//! string, escaped on that thread: whatever the bytes hold (a client can send anything as a request body, and the
+//! gateway copies it as sent) stays inside its own copy, where the intake parses it and refuses that copy alone if
+//! it is not JSON. This crate has no JSON parser: it cannot read a prompt. All parsing, hashing and judging happen
+//! in the collector's process.
+//!
+//! Bounded everywhere: a copy over `max_copy_bytes` is not taken (`too_large`); the queue holds at most `queue`
+//! copies and `queue_bytes` of the gateway's bodies (`dropped` past either); a post holds at most `post_bytes`, and a
+//! copy too large to post at all (`max_post_bytes`, under the intake's 32 MiB) is counted `too_large`. A post that
+//! fails is counted (`failed`) and never retried (the intake would judge a retried copy twice). The request never
+//! notices.
 
 #![forbid(unsafe_code)]
 
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -66,8 +73,18 @@ pub struct Config {
     pub token: Option<String>,
     /// Copies waiting to be sent (default 1,000). Past it, copies are dropped and counted.
     pub queue: usize,
-    /// Copies per post (default 100).
+    /// Copies per post at most (default 100).
     pub batch: usize,
+    /// A copy whose request and answer come to more than this is not taken (default 16 MiB).
+    pub max_copy_bytes: usize,
+    /// The bodies the queue holds at most, in all (default 256 MiB): what a hung intake can keep of the gateway's
+    /// memory.
+    pub queue_bytes: usize,
+    /// A post's size, written (default 8 MiB): copies are cut into posts of at most this.
+    pub post_bytes: usize,
+    /// A copy that, written, is over this cannot be posted (the intake takes at most 32 MiB a post): counted
+    /// `too_large` (default 30 MiB).
+    pub max_post_bytes: usize,
     /// A post's timeout (default 2 s).
     pub timeout: Duration,
     /// The gateway's name and version, on every row (`my-router/1.4.0`).
@@ -84,6 +101,10 @@ impl Config {
             token: None,
             queue: 1_000,
             batch: 100,
+            max_copy_bytes: 16 << 20,
+            queue_bytes: 256 << 20,
+            post_bytes: 8 << 20,
+            max_post_bytes: 30 << 20,
             timeout: Duration::from_secs(2),
             edge: None,
             client: None,
@@ -91,18 +112,23 @@ impl Config {
     }
 }
 
-/// What the sender has done. Every copy handed off ends up in exactly one of `sent`, `dropped`, `failed` (or is
-/// still `pending`).
+/// What the sender has done. Every copy handed off ends up in exactly one of `sent`, `dropped`, `too_large`,
+/// `failed` (or is still `pending`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub handed_off: u64,
-    /// Accepted by the intake (it answered 2xx; it may still drop copies of its own, counted in its `/health`).
+    /// Accepted by the intake (it answered 2xx; it may still drop or refuse copies of its own, counted in its
+    /// `/health`).
     pub sent: u64,
-    /// Not taken: the queue was full, or the sender had stopped.
+    /// Not taken: the queue was full (copies or bytes), or the sender had stopped.
     pub dropped: u64,
+    /// Over `max_copy_bytes`, or too large to post (`max_post_bytes`).
+    pub too_large: u64,
     /// Posted and not accepted: a transport error, a timeout, a status that is not 2xx.
     pub failed: u64,
     pub pending: u64,
+    /// The bodies in the queue now.
+    pub queued_bytes: u64,
 }
 
 #[derive(Default)]
@@ -110,7 +136,9 @@ struct Counts {
     handed_off: AtomicU64,
     sent: AtomicU64,
     dropped: AtomicU64,
+    too_large: AtomicU64,
     failed: AtomicU64,
+    queued_bytes: AtomicUsize,
 }
 
 struct Thread {
@@ -122,6 +150,8 @@ struct Thread {
 #[derive(Clone)]
 pub struct Copies {
     tx: mpsc::Sender<Call>,
+    max_copy_bytes: usize,
+    queue_bytes: usize,
     counts: Arc<Counts>,
     thread: Arc<Mutex<Option<Thread>>>,
 }
@@ -130,6 +160,7 @@ impl Copies {
     /// Starts the sender on a thread of its own (`prefixwise-copy`). Needs no tokio runtime of the gateway's.
     pub fn spawn(config: Config) -> std::io::Result<Copies> {
         let (tx, rx) = mpsc::channel::<Call>(config.queue.max(1));
+        let (max_copy_bytes, queue_bytes) = (config.max_copy_bytes, config.queue_bytes);
         let counts = Arc::new(Counts::default());
         let (stop, stopped) = oneshot::channel();
         let c = counts.clone();
@@ -147,6 +178,8 @@ impl Copies {
             })?;
         Ok(Copies {
             tx,
+            max_copy_bytes,
+            queue_bytes,
             counts,
             thread: Arc::new(Mutex::new(Some(Thread { stop, thread }))),
         })
@@ -155,11 +188,23 @@ impl Copies {
     /// Hands one finished call to the sender. Never waits, never fails the caller: false (and a count) when the
     /// queue is full or the sender has stopped. No lock, no parsing, no copy of a body.
     pub fn hand_off(&self, call: Call) -> bool {
-        self.counts.handed_off.fetch_add(1, Relaxed);
+        let c = &self.counts;
+        c.handed_off.fetch_add(1, Relaxed);
+        let size = call.request.len() + call.response.len();
+        if size > self.max_copy_bytes {
+            c.too_large.fetch_add(1, Relaxed);
+            return false;
+        }
+        if c.queued_bytes.fetch_add(size, Relaxed) + size > self.queue_bytes {
+            c.queued_bytes.fetch_sub(size, Relaxed);
+            c.dropped.fetch_add(1, Relaxed);
+            return false;
+        }
         if self.tx.try_send(call).is_ok() {
             return true;
         }
-        self.counts.dropped.fetch_add(1, Relaxed);
+        c.queued_bytes.fetch_sub(size, Relaxed);
+        c.dropped.fetch_add(1, Relaxed);
         false
     }
 
@@ -171,18 +216,21 @@ impl Copies {
 
     pub fn stats(&self) -> Stats {
         let c = &self.counts;
-        let (h, s, d, f) = (
+        let (h, s, d, t, f) = (
             c.handed_off.load(Relaxed),
             c.sent.load(Relaxed),
             c.dropped.load(Relaxed),
+            c.too_large.load(Relaxed),
             c.failed.load(Relaxed),
         );
         Stats {
             handed_off: h,
             sent: s,
             dropped: d,
+            too_large: t,
             failed: f,
-            pending: h.saturating_sub(s + d + f),
+            pending: h.saturating_sub(s + d + t + f),
+            queued_bytes: c.queued_bytes.load(Relaxed) as u64,
         }
     }
 
@@ -256,79 +304,123 @@ async fn run(
                 _ = &mut stopped => { stopping = true; rx.close(); continue; }
             }
         }
-        let n = batch.len() as u64;
-        let body = copies_json(&batch, config.edge.as_deref());
+        let taken: usize = batch
+            .iter()
+            .map(|c| c.request.len() + c.response.len())
+            .sum();
+        counts.queued_bytes.fetch_sub(taken, Relaxed);
+        let (bodies, too_large) = posts_counted(
+            &batch,
+            config.edge.as_deref(),
+            config.post_bytes,
+            config.max_post_bytes,
+        );
         batch.clear();
-        let mut req = client
-            .post(&url)
-            .timeout(config.timeout)
-            .header("content-type", "application/json")
-            .body(body);
-        if let Some(t) = &config.token {
-            req = req.header("X-Prefixwise-Token", t);
+        counts.too_large.fetch_add(too_large, Relaxed);
+        for (body, n) in bodies {
+            let mut req = client
+                .post(&url)
+                .timeout(config.timeout)
+                .header("content-type", "application/json")
+                .body(body);
+            if let Some(t) = &config.token {
+                req = req.header("X-Prefixwise-Token", t);
+            }
+            match req.send().await {
+                Ok(r) if r.status().is_success() => counts.sent.fetch_add(n, Relaxed),
+                _ => counts.failed.fetch_add(n, Relaxed),
+            };
         }
-        match req.send().await {
-            Ok(r) if r.status().is_success() => counts.sent.fetch_add(n, Relaxed),
-            _ => counts.failed.fetch_add(n, Relaxed),
-        };
     }
 }
 
-/// The intake's JSON array: each copy's fields, with the bodies written in as they are (they are JSON already).
-pub fn copies_json(calls: &[Call], edge: Option<&str>) -> Vec<u8> {
-    let size: usize = calls
-        .iter()
-        .map(|c| c.request.len() + c.response.len() + 256)
-        .sum();
-    let mut out = Vec::with_capacity(size + 2);
-    out.push(b'[');
-    for (i, c) in calls.iter().enumerate() {
-        if i > 0 {
+/// One copy, as the intake reads it: its fields, and each body as a JSON string (`null` when empty). The bodies are
+/// never spliced in as JSON: a client's request body may be anything, and must not be able to end its copy.
+pub fn copy_json(c: &Call, edge: Option<&str>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(c.request.len() + c.response.len() + 256);
+    out.extend_from_slice(b"{\"provider\":");
+    string(&mut out, c.provider);
+    out.extend_from_slice(
+        format!(
+            ",\"start_time\":{},\"end_time\":{},\"status\":{}",
+            number(c.start_time),
+            number(c.end_time),
+            c.status
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(b",\"request_headers\":{");
+    for (j, (k, v)) in c.labels.iter().enumerate() {
+        if j > 0 {
             out.push(b',');
         }
-        out.extend_from_slice(b"{\"provider\":");
-        string(&mut out, c.provider);
-        out.extend_from_slice(
-            format!(
-                ",\"start_time\":{},\"end_time\":{},\"status\":{}",
-                number(c.start_time),
-                number(c.end_time),
-                c.status
-            )
-            .as_bytes(),
-        );
-        out.extend_from_slice(b",\"request_headers\":{");
-        for (j, (k, v)) in c.labels.iter().enumerate() {
-            if j > 0 {
-                out.push(b',');
-            }
-            string(&mut out, k);
-            out.push(b':');
-            string(&mut out, v);
-        }
-        out.push(b'}');
-        if let Some(e) = edge {
-            out.extend_from_slice(b",\"edge\":");
-            string(&mut out, e);
-        }
-        out.extend_from_slice(b",\"request\":");
-        raw(&mut out, &c.request);
-        out.extend_from_slice(b",\"response\":");
-        raw(&mut out, &c.response);
-        out.push(b'}');
+        string(&mut out, k);
+        out.push(b':');
+        string(&mut out, v);
     }
-    out.push(b']');
+    out.push(b'}');
+    if let Some(e) = edge {
+        out.extend_from_slice(b",\"edge\":");
+        string(&mut out, e);
+    }
+    out.extend_from_slice(b",\"request\":");
+    body(&mut out, &c.request);
+    out.extend_from_slice(b",\"response\":");
+    body(&mut out, &c.response);
+    out.push(b'}');
     out
 }
 
-/// A body written in as it is; `null` when empty. (Not checked: a body that is not JSON makes the intake refuse
-/// the whole post, counted as `failed`.)
-fn raw(out: &mut Vec<u8>, body: &[u8]) {
-    let trimmed = body.iter().position(|b| !b.is_ascii_whitespace());
-    match trimmed {
-        None => out.extend_from_slice(b"null"),
-        Some(_) => out.extend_from_slice(body),
+/// The posts for `calls`: JSON arrays of copies, each at most `post_bytes` (a copy larger than that goes alone), and
+/// how many copies were left out because, written, they are over `max_post_bytes`.
+pub fn posts(
+    calls: &[Call],
+    edge: Option<&str>,
+    post_bytes: usize,
+    max_post_bytes: usize,
+) -> (Vec<Vec<u8>>, u64) {
+    let (bodies, too_large) = posts_counted(calls, edge, post_bytes, max_post_bytes);
+    (bodies.into_iter().map(|(b, _)| b).collect(), too_large)
+}
+
+fn posts_counted(
+    calls: &[Call],
+    edge: Option<&str>,
+    post_bytes: usize,
+    max_post_bytes: usize,
+) -> (Vec<(Vec<u8>, u64)>, u64) {
+    let (mut out, mut too_large) = (Vec::new(), 0);
+    let (mut cur, mut n): (Vec<u8>, u64) = (Vec::new(), 0);
+    for c in calls {
+        let one = copy_json(c, edge);
+        if one.len() + 2 > max_post_bytes {
+            too_large += 1;
+            continue;
+        }
+        if n > 0 && cur.len() + one.len() + 2 > post_bytes {
+            cur.push(b']');
+            out.push((std::mem::take(&mut cur), n));
+            n = 0;
+        }
+        cur.push(if n == 0 { b'[' } else { b',' });
+        cur.extend_from_slice(&one);
+        n += 1;
     }
+    if n > 0 {
+        cur.push(b']');
+        out.push((cur, n));
+    }
+    (out, too_large)
+}
+
+/// A body as a JSON string; `null` when empty. Bytes that are not UTF-8 are replaced (U+FFFD): such a body is not
+/// JSON either, and the intake refuses its copy.
+fn body(out: &mut Vec<u8>, bytes: &[u8]) {
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        out.extend_from_slice(b"null");
+        return;
+    }
+    string(out, &String::from_utf8_lossy(bytes));
 }
 
 fn number(x: f64) -> String {
@@ -366,7 +458,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_json_is_the_bodies_as_they_are_with_the_fields_around_them() {
+    fn the_bodies_are_strings_and_the_fields_are_around_them() {
         let call = Call {
             provider: "anthropic",
             start_time: 1.5,
@@ -377,10 +469,13 @@ mod tests {
             labels: vec![],
         }
         .label("x-prefixwise-session-id", "a \"quoted\"\nid\u{1}");
-        let out = String::from_utf8(copies_json(&[call.clone(), call], Some("r/1"))).unwrap();
+        let (bodies, _) = posts(&[call.clone(), call], Some("r/1"), 1 << 20, 1 << 20);
         let one = "{\"provider\":\"anthropic\",\"start_time\":1.5,\"end_time\":2.25,\"status\":200,\
                    \"request_headers\":{\"x-prefixwise-session-id\":\"a \\\"quoted\\\"\\nid\\u0001\"},\
-                   \"edge\":\"r/1\",\"request\":{\"model\":\"m\",\"messages\":[]},\"response\":null}";
-        assert_eq!(out, format!("[{one},{one}]"));
+                   \"edge\":\"r/1\",\"request\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[]}\",\"response\":null}";
+        assert_eq!(
+            String::from_utf8(bodies[0].clone()).unwrap(),
+            format!("[{one},{one}]")
+        );
     }
 }

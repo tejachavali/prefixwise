@@ -8,10 +8,19 @@ already holds) to a bounded queue, and a background thread posts copies to `pref
 - **The request path only hands off.** `Copies::hand_off` moves the call into a queue with `try_send`: no lock, no
   parsing, no copy of a body (the bodies are shared `Bytes`). A test counts its allocations: the same for 1 kB and
   1 MB bodies (`tests/handoff_alloc.rs`).
-- **No parser.** This crate has no JSON library: it writes the intake's fields around the bodies as they are. It
-  cannot read a prompt.
+- **No parser, and a body is never trusted.** This crate has no JSON library, so it cannot read a prompt. Each body
+  travels as a JSON string, escaped on the sender's thread: a client can send anything as a request body (the
+  gateway copies what it sent, even one the provider refused), and whatever it holds stays inside its own copy. The
+  intake parses it there and refuses that copy alone if it is not JSON. Labels, times and status come only from the
+  `Call`'s own fields.
+- **Bounded in bytes.** A copy over 16 MiB is not taken (`too_large`); the queue holds at most 1,000 copies and
+  256 MiB of the gateway's bodies (what a hung intake can keep of its memory; `dropped` past either); copies are
+  posted 8 MiB at a time, and one too large to post at all (over 30 MiB written; the intake takes 32 MiB a post) is
+  counted `too_large`. `Config` sets each.
 - **Lost copies are counted, never waited for.** A full queue drops the copy (`dropped`); a post the intake does not
   accept is counted (`failed`) and never retried (the intake would judge a retried copy twice). `Copies::stats`.
+  CI runs a body built to forge a second copy, an HTML 502 answer and 100 copies of 500 kB against a real
+  `prefixwise collect`: no forged row, one failed request's row, every large copy judged.
 - **Its own thread.** The sender runs on a thread (`prefixwise-copy`) with a one-thread tokio runtime of its own:
   no task on the gateway's runtime, and no runtime needed to start it.
 
