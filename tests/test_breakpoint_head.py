@@ -279,3 +279,18 @@ def test_a_rewind_to_a_turn_whose_newest_message_carried_the_extra_block_is_an_e
         p.handle("anthropic", turn(3, extra=extra), S)
         entry = p.handle("anthropic", turn(2, extra=extra), S)[1]
         assert "an earlier point of this conversation" in entry.evidence, (extra, entry.cause, entry.evidence)
+
+
+def test_a_subagent_of_another_type_opening_with_the_cut_message_starts_a_new_conversation():
+    """Re-review of #327: the cut alone does not make it the same conversation. A subagent whose system prompt
+    differs opens with the message another conversation sent with the router's block: a new conversation, as on
+    main; on the same system prompt (the Nasiko shape) it is still the same conversation."""
+    agent = [{"cache_control": CC, "text": "You are a returns specialist. " * 120, "type": "text"}]
+    for system, read, cause in ((agent, 0, "first_write"), (SYSTEM, 4300, "none")):
+        p = scripted([claude(write=4300, fresh=100), claude(read=read, write=4400 - read, fresh=40)])
+        p.handle("anthropic", turn(1), S)  # conversation A: [question (marked), the router's block]
+        sub = _sorted({"model": MODEL, "max_tokens": 512, "system": system,
+                       "messages": [{"role": "user", "content": QUESTIONS[0]}, {"role": "assistant", "content": "ok"},
+                                    {"role": "user", "content": [{"cache_control": CC, "text": "go", "type": "text"}]}]})
+        entry = p.handle("anthropic", sub, S)[1]
+        assert entry.cause == cause, (system is SYSTEM, entry.cause, entry.evidence)

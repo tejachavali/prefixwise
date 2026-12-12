@@ -185,8 +185,8 @@ def _identity(blocks) -> tuple:
 def _cut_of(lane: _Lane, identity: tuple):
     """The key of the lane's conversation whose opening message, on its latest turn, carried the request's
     last cache marker on a block before its last (its `head`), when this request opens with that message cut
-    there: a router that adds a block after the marker of the first message drops it on the next turn
-    (Nasiko's LLM Router, 2026-12-11), and the conversation is the same. The latest turn's first. None when
+    there, on the same system prompt beyond dates and ids: a router that adds a block after the marker of the
+    first message drops it on the next turn (Nasiko's LLM Router, 2026-12-11), and the conversation is the same. The latest turn's first. None when
     there is none: a conversation is otherwise named by its opening as sent, whether or not it was cut."""
     ident = identity[2] if len(identity) > 2 else None
     if not ident:
@@ -194,7 +194,9 @@ def _cut_of(lane: _Lane, identity: tuple):
     for key in [lane.latest, *reversed(lane.threads)]:
         entry = lane.threads.get(key)
         first = None if entry is None else next((b for b in entry[0].blocks if b.role in _CONVERSATION), None)
-        if first is not None and first.head == ident:
+        # (and the same system prompt beyond dates and ids: a subagent of another type opening with that message
+        # starts a conversation of its own, as `_best_parent` decides for any other opening)
+        if first is not None and first.head == ident and _identity(entry[0].blocks)[1] == identity[1]:
             return key
     return None
 
