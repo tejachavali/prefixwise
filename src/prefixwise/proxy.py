@@ -835,12 +835,19 @@ class PrefixwiseProxy:
                  prices: str | None = None, engine: str | None = None, kv_events: str | None = None,
                  upstreams: dict[str, str] | None = None, full_attention: bool | None = None,
                  otel: bool | str | None = None, collector_url: str | None = None,
-                 collector_token: str | None = None, azure_deployments: str | None = None):
+                 collector_token: str | None = None, azure_deployments: str | None = None,
+                 collector: Collector | None = None):
         # The control plane (prefixwise.collector): classification, pricing, the ledger and all
         # conversation state. In this process the edge below calls it directly; with a collector
         # elsewhere (PREFIXWISE_COLLECTOR), records are sent to it and this process keeps no ledger.
+        # The clock the pipeline reads wall time from: when a request was sent, when its response ended. A replay
+        # (prefixwise.gateway_import.Replay: `import gateway`, the copy intake) sets its own, so a call is judged
+        # at its own times, not when it is processed. Rows are then stamped with the response's own end time.
+        self.clock = time
         url = collector_url if collector_url is not None else os.environ.get("PREFIXWISE_COLLECTOR")
-        if url:
+        if collector is not None:  # another edge's collector, in this process (the copy intake, on collect's)
+            self.collector = collector
+        elif url:
             from .transport import RemoteCollector, Sender
             token = collector_token if collector_token is not None else os.environ.get("PREFIXWISE_COLLECTOR_TOKEN")
             if url.startswith(("redis://", "rediss://", "unix://")):  # the record log (prefixwise.log)
@@ -853,6 +860,7 @@ class PrefixwiseProxy:
             self.collector = Collector(Ledger(ledger_path, writer=True), PriceTable.load(prices))
         self.collect_only = False  # `prefixwise collect`: a collector with no upstream (serves /api/v1/ingest)
         self.log_consumer = None  # `prefixwise collect --log`: reads the record log into this collector
+        self.intake = None  # `prefixwise collect`: the copy intake (prefixwise.intake), POST /api/v1/copies
         self.spans = _spans(otel if otel is not None else os.environ.get("PREFIXWISE_OTEL"))
         # Self-hosted engine behind the proxy (vllm, sglang), and its KV-event
         # stream for the engine join (prefixwise.engines).
@@ -978,11 +986,18 @@ class PrefixwiseProxy:
         # it can be compared. Every other conversation is hashed as it always was.
         self._thread_conversations: dict[tuple, float] = _SessionMap(MAX_SESSIONS)
 
+    def _row_time(self, ctx: dict) -> dict:
+        """The row's time, as the collector's `at`: the response's own end on a replay's clock; nothing (now)
+        on wall time, so a remote collector, which takes no `at`, is called as it always was."""
+        return {} if self.clock is time else {"at": ctx.get("span_end") or self.clock.time()}
+
     def close(self, timeout: float = 5.0) -> None:
         """Flush records still on their way to a remote collector; stop the log consumer and the
         KV-event reader."""
         if self.log_consumer is not None:
             self.log_consumer.stop(timeout)
+        if self.intake is not None:  # the copies it holds are judged first, while the ledger is open
+            self.intake.close(timeout)
         if getattr(self.collector, "remote", False):
             self.collector.close(timeout)
         elif self.ledger is not None:
@@ -1416,7 +1431,7 @@ class PrefixwiseProxy:
                            hmac_key=hmac_key, rendered=thread_lane)
         facts.session_unprotected = unprotected
         facts.no_prefix_cache = self.no_prefix_cache and self.engine_for(provider) == "sglang"
-        sent = time.time()
+        sent = self.clock.time()
         unmarked = None
         # Anthropic's own cache only: a self-hosted engine caches prefixes by itself and may refuse the
         # field (and the in-process middleware has no resend to fall back on).
@@ -1447,14 +1462,18 @@ class PrefixwiseProxy:
                 for rid, t in list(flying.items()):
                     if sent - t > 60:  # only the last second matters; drop what never completed
                         flying.pop(rid, None)
-                if flying:
-                    facts.fanout_age = sent - max(flying.values())
+                # Only what was sent before this request bears on it. On a replay a call can be prepared after
+                # calls sent later than it (a copy that came late): theirs are never "another request, earlier".
+                before = [t for t in flying.values() if t <= sent]
+                if before:
+                    facts.fanout_age = sent - max(before)
                 flying[request_id] = sent
                 done = self.prefix_done.get(facts.prefix_key)
-                if done is not None and done[1] != session_id:
+                if done is not None and done[1] != session_id and done[0] <= sent:
                     facts.shared_age, facts.shared_write_pos = sent - done[0], done[2]
                 seen = self.prefix_seen.get(facts.prefix_key_masked) if facts.prefix_key_masked else None
-                if seen is not None and seen[1] != session_id and seen[2] != facts.prefix_key_canonical:
+                if seen is not None and seen[1] != session_id and seen[2] != facts.prefix_key_canonical \
+                        and seen[0] <= sent:
                     facts.volatile_shared_age, facts.volatile_shared_wrote = sent - seen[0], seen[5]
                     facts.volatile_shared_kind = ("date" if seen[3] == facts.prefix_key_masked_time else
                                                   "id" if seen[4] == facts.prefix_key_masked_id else "mixed")
@@ -1558,7 +1577,7 @@ class PrefixwiseProxy:
                 pass
             return {
                 "bare": True, "provider": provider, "api": api, "body": body, "headers": low, "facts": None,
-                "sent_at": time.time(), "session_id": ids.get("session_id") or self.default_session,
+                "sent_at": self.clock.time(), "session_id": ids.get("session_id") or self.default_session,
                 "upstream_session_id": None, "forward_body": forward,
                 "engine_token": None, "injected": {}, "unmarked_body": None, "credential": "",
                 "agent_id": ids.get("agent_id") or "proxy", "task_id": ids.get("task_id"),
@@ -1621,7 +1640,7 @@ class PrefixwiseProxy:
         rec = self._record(ctx, status, fps, usage=usage, payload=payload, engine_verdict=verdict)
         if rec.azure_model and getattr(self.collector, "remote", False):
             self._warn_azure_pricing(rec)  # (a local collector warns as it prices)
-        result, entry = self.collector.ingest(rec)
+        result, entry = self.collector.ingest(rec, **self._row_time(ctx))
         with self._lock:
             self._release_prefix(ctx, done_session=ctx["session_id"])
         self._keep_thread_turn(ctx, status, payload)  # (the store has its own lock)
@@ -1661,7 +1680,7 @@ class PrefixwiseProxy:
         facts = ctx.get("facts") or Facts(provider=provider)
         if usage:
             facts = usage_facts(facts, usage, parts.writes)
-        facts.done_at = ctx.get("span_end") or time.time()  # when the response completed
+        facts.done_at = ctx.get("span_end") or self.clock.time()  # when the response completed
         payload = payload if isinstance(payload, dict) else {}
         verdict = None  # (evicted, resident[, routed]) from the engine join, as a list on the wire
         if engine_verdict is not None:
@@ -1727,7 +1746,7 @@ class PrefixwiseProxy:
             return self.finalize(ctx, status, payload)
         except Exception as exc:
             print(f"prefixwise: request {ctx['request_id']} passed through unrecorded: "
-                  f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                  f"{type(exc).__name__}", file=sys.stderr, flush=True)  # never its text: it can quote the body
             self.record_failure(ctx, status, error="not_recorded")  # at least a row, if the ledger works
             return {"request_id": ctx["request_id"], "status": status, "cause": None,
                     "recorded": False, "response": payload}, None
@@ -1755,10 +1774,13 @@ class PrefixwiseProxy:
         # Timed from when the request was sent: a cache entry's lifetime counts from the request
         # that wrote it, so the windows other sessions are judged by (5 minutes, the cache TTL)
         # include this request's generation time.
-        sent = facts.sent_at or time.time()
-        if done_session is not None and facts.cache_write > 0 and inside:
+        sent = facts.sent_at or self.clock.time()
+        # (the latest sent is kept: a call recorded late, on a replay, does not move them back in time)
+        done = self.prefix_done.get(facts.prefix_key)
+        if done_session is not None and facts.cache_write > 0 and inside and (done is None or done[0] <= sent):
             self.prefix_done[facts.prefix_key] = (sent, done_session, max(inside))
-        if done_session is not None and facts.prefix_key_masked:
+        seen = self.prefix_seen.get(facts.prefix_key_masked) if facts.prefix_key_masked else None
+        if done_session is not None and facts.prefix_key_masked and (seen is None or seen[0] <= sent):
             self.prefix_seen[facts.prefix_key_masked] = (
                 sent, done_session, facts.prefix_key_canonical, facts.prefix_key_masked_time,
                 facts.prefix_key_masked_id, bool(facts.cache_write > 0 and inside))
@@ -1797,7 +1819,7 @@ class PrefixwiseProxy:
             self._release_prefix(ctx)
         entry = None
         try:
-            entry = self.collector.ingest_failure(rec)
+            entry = self.collector.ingest_failure(rec, **self._row_time(ctx))
         except Exception as exc:
             print(f"prefixwise: failure for {ctx['request_id']} not recorded: {type(exc).__name__}",
                   file=sys.stderr, flush=True)
@@ -2772,6 +2794,17 @@ def _transport_gauges(proxy) -> dict[str, tuple[str, float]]:
         "prefixwise_log_errors_total": ("Log read errors.", log["errors"]),
         "prefixwise_log_replaying": ("Partitions still rebuilding state at start (0 = ready).", log["replaying"]),
         "prefixwise_log_conflicts": ("Partitions another collector was active on at start.", len(log["conflicts"]))}
+    if proxy.intake is not None:
+        i = proxy.intake.stats()
+        extra.update({
+            "prefixwise_intake_copies_received_total": ("Copies gateways sent to the intake.", i["received"]),
+            "prefixwise_intake_copies_dropped_total": ("Copies dropped: the intake was full.", i["dropped"]),
+            "prefixwise_intake_copies_rejected_total": ("Copies that were not one (no body, response or start).",
+                                                        i["rejected"]),
+            "prefixwise_intake_copies_judged_total": ("Copies judged with a verdict.", i["judged"]),
+            "prefixwise_intake_copies_late_total": ("Copies judged after a later call (arrived past the window).",
+                                                    i["late"]),
+            "prefixwise_intake_copies_held": ("Copies held: waiting, or in the window.", i["held"])})
     return {**extra, "prefixwise_ingest_records_total": ("Records classified.", s["records"]),
             "prefixwise_ingest_failures_total": ("Failure records (no verdict).", s["failures"]),
             "prefixwise_ingest_duplicates_total": ("Records seen twice (retried batches), skipped.", s["duplicates"]),
@@ -2883,6 +2916,8 @@ def make_handler(proxy: PrefixwiseProxy):
                     health["ingest"] = dict(proxy.collector.stats)
                     if proxy.log_consumer is not None:
                         health["log"] = {k: v for k, v in proxy.log_consumer.snapshot().items() if k != "last_error"}
+                    if proxy.intake is not None:  # counts only
+                        health["intake"] = proxy.intake.stats()
                 return self._json(200, health)
             if path == "/metrics":
                 if not self._authorized(bearer=True):
@@ -2951,11 +2986,33 @@ def make_handler(proxy: PrefixwiseProxy):
             validate_body(body)
             return body
 
+        def _copies(self):
+            """POST /api/v1/copies: a gateway's copies of its calls (prefixwise.intake). 202 at once."""
+            if proxy.intake is None:  # before reading the body
+                return self._json(404, _error(404, "the copy intake is on prefixwise collect, not on this "
+                                                  f"{_role(proxy)}: send copies to the collector"))
+            try:
+                data = self._read_body()
+                from .intake import parse_copies
+                copies = parse_copies(data)
+            except ClientError as exc:
+                code = 413 if isinstance(exc, BodyTooLarge) else 400
+                return self._json(code, _error(code, str(exc)))
+            except ValueError as exc:  # not JSON, not NDJSON, not UTF-8
+                return self._json(400, _error(400, f"expected a JSON array of copies, one copy, or NDJSON: "
+                                                   f"{type(exc).__name__}"))
+            except OSError:
+                self.close_connection = True
+                return
+            return self._json(202, proxy.intake.offer(copies))
+
         def do_POST(self):
             path, _ = route(self.path)
             if path.startswith(api.PREFIX + "/"):
                 if not self._authorized():
                     return
+                if path == api.PREFIX + "/copies":
+                    return self._copies()
                 if path == api.PREFIX + "/ingest" and getattr(proxy.collector, "remote", False):
                     return self._json(404, _error(404, "this is an edge, not a collector: records go to "
                                                       f"{proxy.collector.url}; POST there"))  # before reading the body
@@ -3222,10 +3279,14 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
                             mock=True if collect_only else mock,
                             hmac_key=hmac_key.encode() if hmac_key else None, fixes=fixes,
                             prices=prices, engine=engine, kv_events=kv_events, full_attention=full_attention,
-                            otel=otel, collector_url="" if collect_only else collector_url,
+                            # a collector is no edge: only its copy intake's calls get spans
+                            otel="" if collect_only else otel, collector_url="" if collect_only else collector_url,
                             # a collector prices by the zone each record carries: the edges' setting is theirs
                             azure_deployments="" if collect_only else None)
     proxy.collect_only = collect_only
+    if collect_only:
+        from .intake import Intake
+        proxy.intake = Intake(proxy.collector, prices=prices, otel=otel)
     log_url = log_url if log_url is not None else (os.environ.get("PREFIXWISE_LOG") if collect_only else None)
     if log_url:
         from .log import LogConsumer, parse_partitions
@@ -3239,7 +3300,8 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
             from .sinks import sink_from_url
             proxy.ledger.add_sink(sink_from_url(sink_url.strip()))
     otel_where = None
-    if proxy.spans is not None:  # Prefixwise is the application here: it sets up the exporter
+    if proxy.spans is not None or (proxy.intake is not None and proxy.intake.spans is not None):
+        # Prefixwise is the application here: it sets up the exporter
         from .otel import install_provider
         otel_where = install_provider()
     proxy.auth_token = auth_token or os.environ.get("PREFIXWISE_AUTH_TOKEN") or None
@@ -3275,6 +3337,10 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
         else:
             print("  edges:    PREFIXWISE_COLLECTOR=http://<this host>:<port> prefixwise serve ... "
                   "(PREFIXWISE_COLLECTOR_TOKEN for the token)")
+        print(f"  intake:   POST /api/v1/copies (gateways' copies of their calls; held {proxy.intake.window:g} s "
+              "to be put in order)")
+        if proxy.intake.spans is not None:
+            print(f"  otel:     a span per copy ({proxy.intake.spans.mode}), in the gateway's trace -> {otel_where}")
         print("  POST /api/v1/ingest   GET /api/v1/*  GET /metrics  GET /health", flush=True)
     elif not quiet:
         target = "MOCK upstream (synthetic usage, no API calls)" if proxy.mock else proxy.upstream_url
