@@ -12,6 +12,10 @@ the provider (`prefixwise serve --collector`). The conversation is sent three ti
   it compares a Rust record with a Python one: any hash the two edges make differently (a block, a prefix key, a
   message digest, a breakpoint) turns a hit into a miss.
 
+Then a second session sends the first turn again through each edge (`python-2`, and `rust-2` in the same router
+process as `rust`): each edge remembers the first session's write, so both rows must carry the sub-reason
+`shared_prefix_not_reused`.
+
 It passes when, for each session, every turn's ledger row has the cause the scenario is built to produce
 (EXPECTED), the three sessions' rows are the same (cause, legitimacy, token counts, avoidable tokens and cost, error,
 status), and the records the two edges sent for the same turn are the same, field by field, apart from what names
@@ -49,6 +53,10 @@ HEADERS = {"content-type": "application/json", "anthropic-version": "2023-06-01"
 # What the collector must name on each turn, as the scenario is built (conversation()).
 EXPECTED = ["first_write", "none", "volatile_system", "tool_catalog_change", "history_edit", "routing_miss",
             "none", "none", "param_rendered", "none", "overloaded_error"]
+
+# ...and on another session's first turn, sent after the first session's write: the sub-reason, which only an edge
+# that remembers other sessions' writes can give.
+SHARED = "shared_prefix_not_reused"
 
 
 def usage(inp, read, write, out=20):
@@ -211,7 +219,7 @@ def serve_in_thread(handler) -> tuple[ThreadingHTTPServer, str]:
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
-ROW = ("cause", "legit", "prompt_tokens", "cached_tokens", "avoidable_tokens", "avoidable_cost", "error", "status")
+ROW = ("cause", "detail", "legit", "prompt_tokens", "cached_tokens", "avoidable_tokens", "avoidable_cost", "error", "status")
 
 
 def rows(ledger: str, session: str) -> list[dict]:
@@ -242,22 +250,27 @@ def via_python(edge_url: str, session: str, body: dict):
         exc.read()
 
 
-def via_rust(router: Path, provider_url: str, collector_url: str, session: str, bodies: list[dict], tmp: str, env):
+def via_rust(router: Path, provider_url: str, collector_url: str, session: str, bodies: list[dict], tmp: str, env,
+             then: tuple[str, dict] | None = None):
     script = os.path.join(tmp, f"turns-{session}.json")
     with open(script, "w") as f:
-        json.dump([{"session": session, "body": b} for b in bodies], f)
+        json.dump([{"session": session, "body": b} for b in bodies]
+                  + ([{"session": then[0], "body": then[1]}] if then else []), f)
     subprocess.run([str(router), provider_url, collector_url, script], env=env, check=True,
                    stdout=subprocess.DEVNULL)
 
 
 # What names the session, the request and the edge, and the clock: everything else in two edges' records of the same
 # turn must be the same.
+AGES = ("fanout_age", "shared_age", "volatile_shared_age")
 UNCOMPARED = ("session_id", "request_id", "sent_at", "done_at", "latency_ms", "overhead_ms")
 
 
 def comparable(record: dict) -> dict:
     r = {k: v for k, v in record.items() if k not in UNCOMPARED}
     r["facts"] = {k: v for k, v in r["facts"].items() if k not in ("sent_at", "done_at")}
+    for k in AGES:  # (seconds between two of an edge's requests: whether there is one, not its value)
+        r["facts"][k] = r["facts"][k] is not None
     for b in r["blocks"]:
         # (segment digests are keyed with a salt each process makes for itself: never comparable across edges)
         b["volatile"] = [v for v in b["volatile"] if not v.startswith(("edge:", "segments:"))]
@@ -296,7 +309,10 @@ def main() -> int:
 
         for body in bodies:
             via_python(edge_url, "python", body)
-        via_rust(router, provider_url, collector_url, "rust", bodies, tmp, env)
+        # Then another session sends the first turn again, through the same edge: the edge knows another session
+        # wrote these tools and this system prompt (shared_age, shared_write_pos). One router process for both.
+        via_python(edge_url, "python-2", bodies[0])
+        via_rust(router, provider_url, collector_url, "rust", bodies, tmp, env, then=("rust-2", bodies[0]))
         for i, body in enumerate(bodies):  # one record at a time, so the collector judges them in this order
             if i % 2 == 0:
                 via_python(edge_url, "mixed", body)
@@ -305,7 +321,10 @@ def main() -> int:
             wait_rows(ledger, "mixed", i + 1)
         for session in ("python", "rust"):
             wait_rows(ledger, session, len(turns))
+        for session in ("python-2", "rust-2"):
+            wait_rows(ledger, session, 1)
         got = {s: rows(ledger, s) for s in ("python", "rust", "mixed")}
+        second = {s: rows(ledger, s)[0] for s in ("python-2", "rust-2")}
     finally:
         for p in reversed(procs):
             p.terminate()
@@ -326,7 +345,9 @@ def main() -> int:
         print(f"{i + 1:<5} {want:<20} {names[0]:<22} {names[1]:<22} {names[2]:<22}")
         if any(n != want for n in names):
             failures.append(f"turn {i + 1}: expected {want}, got {names}")
-        elif not (line[0] == line[1] == line[2]):
+        # (the mixed session's detail can differ: its edges have seen the other sessions, e.g. its first turn
+        # follows the python session's write through the same Python edge, shared_prefix_not_reused)
+        elif not (line[0] == line[1] and {**line[1], "detail": None} == {**line[2], "detail": None}):
             failures.append(f"turn {i + 1}: rows differ: {line}")
 
     by = {}
@@ -338,6 +359,21 @@ def main() -> int:
     for i, (a, b) in enumerate(zip(py, rs)):
         diff = differences(comparable(a), comparable(b))
         failures += [f"turn {i + 1} record{d}" for d in diff]
+    names = [f"{r['cause']}/{r['detail']}" for r in second.values()]
+    print(f"another session, the first turn again: expected first_write/{SHARED}, python {names[0]}, rust {names[1]}")
+    if any(n != f"first_write/{SHARED}" for n in names):
+        failures.append(f"another session's first turn: expected first_write/{SHARED}, got {names}")
+    elif second["python-2"] != second["rust-2"]:
+        failures.append(f"another session's first turn: rows differ: {second}")
+    p2, r2 = by.get("python-2", []), by.get("rust-2", [])
+    if len(p2) != 1 or len(r2) != 1:
+        failures.append(f"another session's first turn: {len(p2)} Python record(s), {len(r2)} Rust")
+    else:
+        if p2[0]["facts"]["shared_age"] is None:
+            failures.append("another session's first turn: the Python edge saw no shared write (the check is void)")
+        failures += [f"another session's first turn, record{d}" for d in differences(comparable(p2[0]),
+                                                                                    comparable(r2[0]))]
+        py, rs = py + p2, rs + r2
     print(f"records compared field by field: {min(len(py), len(rs))} pairs")
 
     for f in failures:

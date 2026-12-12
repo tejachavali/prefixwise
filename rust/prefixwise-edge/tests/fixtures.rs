@@ -215,3 +215,162 @@ fn every_fixture_records_the_same_wire_bytes() {
         all.len()
     );
 }
+
+fn sequences() -> Vec<(String, Value)> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/edge_fixtures/sequences");
+    let mut out: Vec<(String, Value)> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .map(|p| {
+            let text = std::fs::read_to_string(&p).unwrap();
+            (
+                p.file_stem().unwrap().to_string_lossy().into_owned(),
+                serde_json::from_str(&text).unwrap(),
+            )
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    assert!(
+        out.len() >= 6,
+        "found {} sequences in {}",
+        out.len(),
+        dir.display()
+    );
+    out
+}
+
+/// One edge's records of a sequence's turns, driven by its events: `send` (Recorder::sent), `first_byte`
+/// (Recorder::started), `done` (Recorder::build). Without `sent`, each turn is judged when it completes.
+fn run_sequence(input: &Value, call_sent: bool) -> Vec<(usize, String)> {
+    let recorder = prefixwise_edge::Recorder::with_salt(
+        input["hmac_key"].as_str().map(str::as_bytes),
+        input["edge"].as_str().unwrap(),
+        SegmentSalt {
+            key: (0..32)
+                .map(|i| {
+                    u8::from_str_radix(
+                        &input["segment_salt"].as_str().unwrap()[2 * i..2 * i + 2],
+                        16,
+                    )
+                    .unwrap()
+                })
+                .collect(),
+            id: input["segment_salt_id"].as_str().unwrap().into(),
+        },
+    );
+    let turns = input["turns"].as_array().unwrap();
+    let api = |t: &Value| match t["api"].as_str() {
+        Some("responses") => prefixwise_edge::Api::Responses,
+        _ => prefixwise_edge::Api::Chat,
+    };
+    let headers = |t: &Value| -> Vec<(String, String)> {
+        t["headers"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+            .collect()
+    };
+    let mut sent_at = vec![0.0; turns.len()];
+    let mut out = Vec::new();
+    for event in input["events"].as_array().unwrap() {
+        let (op, i) = (
+            event[0].as_str().unwrap(),
+            event[1].as_u64().unwrap() as usize,
+        );
+        let t = &turns[i];
+        let rid = t["request_id"].as_str().unwrap();
+        match op {
+            "send" => {
+                sent_at[i] = event[2].as_f64().unwrap();
+                if call_sent {
+                    let mut req = prefixwise_edge::Request::new(
+                        provider(t),
+                        api(t),
+                        t["body"].clone(),
+                        sent_at[i],
+                        rid,
+                    );
+                    req.headers = headers(t);
+                    recorder.sent(&req);
+                }
+            }
+            "first_byte" => recorder.started(rid),
+            "done" => {
+                let mut turn = prefixwise_edge::Turn::new(
+                    provider(t),
+                    api(t),
+                    t["body"].clone(),
+                    prefixwise_edge::Response::new(
+                        t["status"].as_u64().unwrap() as u16,
+                        t["payload"].clone(),
+                    ),
+                    sent_at[i],
+                    event[2].as_f64().unwrap(),
+                );
+                turn.headers = headers(t);
+                turn.request_id = Some(rid.to_string());
+                out.push((i, recorder.build(&turn).to_wire_string()));
+            }
+            op => panic!("event {op}"),
+        }
+    }
+    out
+}
+
+#[test]
+fn every_sequence_records_the_same_wire_bytes() {
+    let mut failed = Vec::new();
+    let all = sequences();
+    for (name, case) in &all {
+        let expected: Vec<(usize, String)> = case["expected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e["turn"].as_u64().unwrap() as usize,
+                    e["wire"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        let got = run_sequence(&case["input"], true);
+        for ((i, want), (_, wire)) in expected.iter().zip(&got) {
+            if want != wire {
+                let got: Value = serde_json::from_str(wire).unwrap();
+                let want: Value = serde_json::from_str(want).unwrap();
+                let facts: Vec<String> = want["facts"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .filter(|(k, v)| got["facts"].get(k.as_str()) != Some(v))
+                    .map(|(k, v)| format!("{k}: want {v}, got {}", got["facts"][k.as_str()]))
+                    .collect();
+                failed.push(format!("{name} turn {i}: {facts:?}"));
+            }
+        }
+        assert_eq!(got.len(), expected.len(), "{name}");
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn a_turn_recorded_only_when_it_ends_is_judged_as_sent_then() {
+    // Recorded after the fact (no `sent`), calls sent and answered at once come out the same.
+    let (_, case) = sequences()
+        .into_iter()
+        .find(|(n, _)| n == "after_the_fact")
+        .unwrap();
+    let want: Vec<String> = case["expected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["wire"].as_str().unwrap().to_string())
+        .collect();
+    let got: Vec<String> = run_sequence(&case["input"], false)
+        .into_iter()
+        .map(|(_, w)| w)
+        .collect();
+    assert_eq!(got, want);
+}

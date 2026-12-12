@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::{NoRuntime, Recorder, Sender, SenderConfig, SenderStats, Turn, TurnRecord};
+use crate::{NoRuntime, Recorder, Request, Sender, SenderConfig, SenderStats, Turn, TurnRecord};
 
 /// Turns waiting to be fingerprinted. A turn holds its whole request body, so this queue is short; records, which
 /// are small, wait in the sender's queue (10,000).
@@ -15,8 +15,13 @@ pub const BUILD_QUEUE: usize = 1024;
 /// the builder thread, never on the request path).
 pub(crate) enum Job {
     Turn(Box<Turn>),
+    /// A request on its way to the provider, and the start of its answer (Recorder::sent, Recorder::started).
+    Sent(Box<Request>),
+    Started(String),
     #[cfg(feature = "tower")]
     Call(Box<crate::layer::Call>),
+    #[cfg(feature = "tower")]
+    SentCall(Box<crate::layer::Sent>),
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -77,6 +82,21 @@ impl Edge {
                     let built =
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
                             Job::Turn(turn) => Some(r.build(&turn)),
+                            Job::Sent(request) => {
+                                r.sent(&request);
+                                None
+                            }
+                            Job::Started(request_id) => {
+                                r.started(&request_id);
+                                None
+                            }
+                            #[cfg(feature = "tower")]
+                            Job::SentCall(sent) => {
+                                if let Some(request) = sent.into_request() {
+                                    r.sent(&request);
+                                }
+                                None
+                            }
                             // (a call whose request body is not JSON is not a turn: nothing to record)
                             #[cfg(feature = "tower")]
                             Job::Call(call) => call.into_turn().map(|turn| r.build(&turn)),
@@ -105,6 +125,27 @@ impl Edge {
     /// Never blocks, never panics.
     pub fn record(&self, turn: Turn) -> bool {
         self.submit(Job::Turn(Box::new(turn)))
+    }
+
+    /// Optional: the request is on its way to the provider ([`Recorder::sent`]), so what other requests through this
+    /// edge say about it (one with its prefix still waiting, another session's write) is judged as of now. Its
+    /// [`Turn`] must carry the same `request_id`. Without it, a turn is judged as of when it completed. False when
+    /// the build queue is full or the edge is closed (the turn is then judged when it completes; nothing is lost).
+    pub fn sent(&self, request: Request) -> bool {
+        self.hint(Job::Sent(Box::new(request)))
+    }
+
+    /// Optional, after [`Edge::sent`]: the provider's answer began (its status came back), so the request no longer
+    /// counts as one that requests sent after it wait on.
+    pub fn started(&self, request_id: &str) -> bool {
+        self.hint(Job::Started(request_id.to_string()))
+    }
+
+    /// A job that is not a turn: when it cannot be queued, nothing is lost or counted.
+    pub(crate) fn hint(&self, job: Job) -> bool {
+        lock(&self.jobs)
+            .clone()
+            .is_some_and(|tx| tx.try_send(job).is_ok())
     }
 
     pub(crate) fn submit(&self, job: Job) -> bool {

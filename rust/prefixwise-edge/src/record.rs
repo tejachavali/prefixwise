@@ -182,16 +182,21 @@ impl TurnRecord {
         m.insert("cache_write".into(), int(f.cache_write));
         m.insert("prompt_tokens".into(), int(f.prompt_tokens));
         m.insert("completion_tokens".into(), int(f.completion_tokens));
-        for name in [
-            "fanout_age",
-            "shared_age",
-            "shared_write_pos",
-            "volatile_shared_age",
-        ] {
-            m.insert(name.into(), Value::Null);
-        }
-        m.insert("volatile_shared_wrote".into(), Value::Bool(false));
-        m.insert("volatile_shared_kind".into(), Value::Null);
+        m.insert("fanout_age".into(), opt_f(f.fanout_age));
+        m.insert("shared_age".into(), opt_f(f.shared_age));
+        m.insert(
+            "shared_write_pos".into(),
+            f.shared_write_pos.map(int).unwrap_or(Value::Null),
+        );
+        m.insert("volatile_shared_age".into(), opt_f(f.volatile_shared_age));
+        m.insert(
+            "volatile_shared_wrote".into(),
+            Value::Bool(f.volatile_shared_wrote),
+        );
+        m.insert(
+            "volatile_shared_kind".into(),
+            opt_s(&f.volatile_shared_kind),
+        );
         // Left out when false, so an older collector still reads the record (TurnRecord.to_dict).
         for (name, on) in [
             ("session_unprotected", f.session_unprotected),

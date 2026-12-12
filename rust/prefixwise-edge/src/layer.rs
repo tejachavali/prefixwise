@@ -36,7 +36,9 @@ use serde_json::Value;
 use tower::{Layer, Service};
 
 use crate::handle::Job;
-use crate::{unix_seconds, Api, Edge, Provider, Response, StreamReader, Turn};
+use crate::{
+    random_uuid, unix_seconds, Api, Edge, Provider, Request, Response, StreamReader, Turn,
+};
 
 /// Identity a gateway knows for a request and the provider is not sent: the session, agent, task and owner, as
 /// Prefixwise's own header names (`x-prefixwise-session-id`, `x-prefixwise-team`, ...). Insert it into the
@@ -67,10 +69,37 @@ pub fn api_of_path(path: &str) -> Option<(Provider, Api)> {
     }
 }
 
+/// A provider call as it was sent, unread: read on the builder thread ([`Sent::into_request`]).
+pub(crate) struct Sent {
+    provider: Provider,
+    api: Api,
+    request: Bytes,
+    headers: Vec<(String, String)>,
+    sent_at: f64,
+    request_id: String,
+}
+
+impl Sent {
+    /// None when the request body is not JSON.
+    pub(crate) fn into_request(self) -> Option<Request> {
+        let body: Value = serde_json::from_slice(&self.request).ok()?;
+        let mut request = Request::new(
+            self.provider,
+            self.api,
+            body,
+            self.sent_at,
+            &self.request_id,
+        );
+        request.headers = self.headers;
+        Some(request)
+    }
+}
+
 /// A provider call as the layer saw it, unread: read on the builder thread ([`Call::into_turn`]).
 pub(crate) struct Call {
     provider: Provider,
     api: Api,
+    request_id: String,
     request: Bytes,
     headers: Vec<(String, String)>,
     sent_at: f64,
@@ -126,6 +155,7 @@ impl Call {
         );
         turn.headers = self.headers;
         turn.latency_ms = Some(self.latency_ms);
+        turn.request_id = Some(self.request_id);
         Some(turn)
     }
 
@@ -196,6 +226,7 @@ where
             Call {
                 provider,
                 api,
+                request_id: random_uuid(),
                 request: req.body().clone(),
                 headers,
                 sent_at: unix_seconds(SystemTime::now()),
@@ -209,11 +240,26 @@ where
                 latency_ms: 0.0,
             }
         });
-        let future = self.inner.call(req);
         let edge = self.edge.clone();
+        // The request goes upstream now: what other requests say about it is judged as of now, on the builder
+        // thread, in the order the edge saw these events.
+        if let Some(c) = &call {
+            edge.hint(Job::SentCall(Box::new(Sent {
+                provider: c.provider,
+                api: c.api,
+                request: c.request.clone(),
+                headers: c.headers.clone(),
+                sent_at: c.sent_at,
+                request_id: c.request_id.clone(),
+            })));
+        }
+        let future = self.inner.call(req);
         Box::pin(async move {
             match future.await {
                 Ok(resp) => {
+                    if let Some(c) = &call {
+                        edge.hint(Job::Started(c.request_id.clone()));
+                    }
                     let call = call.map(|mut c| {
                         c.status = Some(resp.status().as_u16());
                         c.streamed = resp

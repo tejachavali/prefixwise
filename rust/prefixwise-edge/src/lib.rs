@@ -13,6 +13,7 @@ mod handle;
 #[cfg(feature = "tower")]
 pub mod layer;
 mod masks;
+mod prefixes;
 mod py;
 mod pyjson;
 mod record;
@@ -20,7 +21,7 @@ mod sender;
 mod stream;
 
 pub use blocks::{extract_blocks, Api, Provider};
-pub use edge::{random_uuid, unix_seconds, Recorder, Response, Turn, DEFAULT_EDGE};
+pub use edge::{random_uuid, unix_seconds, Recorder, Request, Response, Turn, DEFAULT_EDGE};
 pub use facts::Facts;
 pub use fingerprint::{BlockFingerprint, Fingerprinter, SegmentSalt};
 pub use handle::{Edge, StartError, BUILD_QUEUE};

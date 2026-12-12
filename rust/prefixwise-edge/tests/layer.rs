@@ -327,3 +327,52 @@ async fn a_client_that_leaves_mid_stream_is_recorded_as_client_disconnected() {
         "partial usage is never recorded"
     );
 }
+
+#[tokio::test]
+async fn a_call_sent_while_another_with_its_prefix_waits_has_a_fanout_age() {
+    // Two sessions send the same tools and system; the second goes out before the first's answer began. The layer
+    // tells the edge when each was sent and when its answer began, in the order it saw them.
+    let (url, records) = collector().await;
+    let edge = edge(&url);
+    let provider = service_fn(|_req: http::Request<Bytes>| async {
+        let body = json!({"id": "msg_1", "model": "claude-sonnet-5-5", "type": "message",
+                          "usage": {"input_tokens": 10, "cache_read_input_tokens": 0,
+                                    "cache_creation_input_tokens": 2400, "output_tokens": 5}});
+        Ok::<_, std::convert::Infallible>(
+            http::Response::builder()
+                .status(200)
+                .body(Full::new(Bytes::from(body.to_string())))
+                .unwrap(),
+        )
+    });
+    let mut svc = EdgeLayer::new(edge.clone()).layer(provider);
+    let system = "You are a careful coding agent.\n".repeat(80);
+    let body = json!({"model": "claude-sonnet-5-5", "max_tokens": 8,
+                      "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                      "messages": [{"role": "user", "content": "hi"}]});
+    let call = |session: &str| {
+        let mut req = messages_request(&body);
+        req.extensions_mut()
+            .insert(Identity::default().with("x-prefixwise-session-id", session));
+        req
+    };
+    let first = svc.ready().await.unwrap().call(call("a"));
+    let second = svc.ready().await.unwrap().call(call("b")); // (sent: neither answer has begun)
+    let (a, b) = tokio::join!(first, second);
+    for resp in [a.unwrap(), b.unwrap()] {
+        resp.into_body().collect().await.unwrap();
+    }
+    edge.close(Duration::from_secs(5)).await;
+    let records = records.lock().unwrap();
+    let by = |s: &str| {
+        records
+            .iter()
+            .find(|r| r["session_id"] == s)
+            .unwrap()
+            .clone()
+    };
+    assert!(by("a")["facts"]["fanout_age"].is_null());
+    assert!(by("b")["facts"]["fanout_age"]
+        .as_f64()
+        .is_some_and(|x| x >= 0.0));
+}

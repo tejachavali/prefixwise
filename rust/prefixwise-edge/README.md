@@ -15,7 +15,7 @@ Two ways for a Rust gateway to use Prefixwise give the same verdicts:
 |---|---|---|
 | Prompt and response text | Never leaves the gateway's process: hashes, counts and usage are sent | Sent to the collector with each copy, held in its memory until judged |
 | In the gateway | This crate around the provider call (CPU for hashing, off the async runtime) | One background POST per call |
-| What is judged | What this README lists as ported | Everything the proxy judges (message threads, the sub-reasons that compare other sessions' requests, Gemini) |
+| What is judged | What this README lists as ported | Everything the proxy judges (message threads beyond one request, Gemini) |
 | At volume | A few kB per turn, fingerprinted across the gateways | Every prompt and response to one collector (one judging thread; at most 1,000 copies and 256 MB held) |
 
 Use this crate when prompts must not leave the gateway, or at a volume where sending them all would cost too much;
@@ -82,9 +82,17 @@ The API is told by the path: `.../v1/messages` (or exactly `/messages`), `.../ch
 Other calls pass through unrecorded. The credential's workspace comes from the request's own `x-api-key` /
 `authorization` header (only a 12-hex digest of it is kept).
 
+The layer also tells the edge when each call was sent and when its answer began, so a turn's record says what the
+edge's other calls say about it, as the Python edge's does: a call sent while another with the same model, tools
+and system prompt was still waiting for its answer (`fanout_age`: `sent_before_cache_written`), another session's
+call that wrote that prefix (`shared_age`: `shared_prefix_not_reused`), and another session's that differed from it
+only in a date or an id in the system prompt (`volatile_shared_*`: `volatile_prefix_at_start`). The edge remembers
+this for its own process, as each Python edge does for its own: a fleet of gateway replicas judges each replica's
+calls against that replica's.
+
 ### Without tower
 
-(A fragment: `Edge`, `StreamReader`, `Turn`, `Response`, `Provider`, `Api` and `unix_seconds` from this crate.)
+(A fragment: `Edge`, `StreamReader`, `Turn`, `Request`, `Response`, `Provider`, `Api`, `unix_seconds` and `random_uuid` from this crate.)
 
 ```rust
 let edge = Edge::spawn(Recorder::new(Some(key), "my-router/1.4.0"), SenderConfig::new(collector_url))?;
@@ -99,6 +107,23 @@ let turn = Turn::new(Provider::Anthropic, Api::Chat, sent_body, response, sent_a
     .header("x-prefixwise-session-id", &conversation);
 edge.record(turn);                                  // never blocks; false (and counted) when its queue is full
 ```
+
+Optionally, for the facts one turn's record holds about the edge's other calls (above, under tower), say when the
+request went out and when its answer began; the turn then carries the same request id:
+
+```rust
+let id = random_uuid();
+edge.sent(Request::new(Provider::Anthropic, Api::Chat, sent_body.clone(), sent_at, &id)
+    .header("x-api-key", &provider_key)
+    .header("x-prefixwise-session-id", &conversation));
+// ... the provider's status and headers came back:
+edge.started(&id);
+// ... and when the answer ended, the turn as above, with turn.request_id = Some(id).
+```
+
+Without `sent`, a turn is judged as if it was sent when it completed, as Prefixwise's after-the-fact recorders
+(`prefixwise.wrap`, the LiteLLM callback) judge theirs: other sessions' writes and prefixes still count, but no two
+calls overlap, so `fanout_age` is never set.
 
 `Edge::record` hands the turn to one background thread, which fingerprints it (CPU work, kept off the async
 runtime: hashing and masking the whole prompt) and queues its record for the sender, in the order turns were
@@ -128,8 +153,11 @@ turn gets the cause it is built to produce in all three sessions (a first write,
 moved marker, a volatile timestamp, a tool added, an edited earlier message, a routing miss, a streamed hit with
 non-ASCII and NFD text, an image, a changed `tool_choice`, an upstream error), the three sessions' ledger rows are
 the same, and the two edges' records of each turn are the same field by field (apart from the session, the
-request id, the edge's name, the clock and segment digests, whose salt each process makes for itself). Given another
-HMAC key on the Rust side only, it fails.
+request id, the edge's name, the clock and segment digests, whose salt each process makes for itself, and the
+seconds between two of an edge's calls, of which only whether there is one is compared). Then another session sends
+the first turn again through each edge: both rows must name `shared_prefix_not_reused`, which needs the edge to
+remember the first session's write. Given another HMAC key on the Rust side only, it fails; with the edge's memory of
+other calls switched off, it fails.
 
 ## Byte for byte with the Python edge
 
@@ -138,7 +166,10 @@ fixed key, salt and clock and saves what it built, byte for byte, as
 [conformance fixtures](https://github.com/tejachavali/prefixwise/blob/main/tests/edge_fixtures/README.md). `cargo test` replays every fixture through this crate
 and compares: the blocks extracted from each request, each block's four hashes (`raw`, `canonical`, `masked`,
 `unspaced`), its size, its volatile kinds and its segment digests, and the record's wire bytes as the Python edge
-sends them (`json.dumps(record.to_dict())`).
+sends them (`json.dumps(record.to_dict())`). Sequence fixtures (`tests/edge_fixtures/sequences`) run several turns
+through one Python edge, with the order each was sent, began answering and ended, and this crate must record each
+turn the same: calls that overlap, other sessions' writes, prefixes that differ only in a date or an id, a failed
+call, one never answered (forgotten after 60 seconds), and calls recorded only when they end.
 
 ```rust
 use prefixwise_edge::{fingerprint_request, Fingerprinter, Provider, SegmentSalt};
@@ -174,8 +205,9 @@ What makes that hold:
 | Hashes | all four, keyed with the per-install key when set; volatile kinds; segment digests of large system and tool blocks (keyed with a random per-process salt, never sent) |
 | The record | a response Python cannot read (a usage value its `int()` refuses, a usage or payload that is not an object) recorded as `not_recorded`, as the Python edge records it; the request facts (prefix keys, positions and breakpoints, per-message digests, cache key, wait tool, what the turn waited on), parameter digests, the cache lifetime, usage facts, server-side fallback, the provider's own miss reason, failure records (with the owner tags' carrier block), and identity from headers and body as the proxy reads it (session, agent, task, Claude Code's session, an end-user id, owner labels, the credential's digest) |
 | Streams | Anthropic's `message_start` / `message_delta` / `message_stop`, OpenAI chat's usage chunk (with `stream_options.include_usage`) and `[DONE]`, Responses' `response.completed`; an error event or a stream that ends before the model finished is a failure (`upstream_dropped`), as in the Python edge |
+| Other calls | what one turn's record says about the edge's other calls (`fanout_age`, `shared_age` and `shared_write_pos`, `volatile_shared_*`), with the proxy's rules: requests in flight forgotten after 60 seconds, a failed call not counted as a write, 10,000 prefixes remembered per map, the least recently stored going first; per edge process, as each Python edge keeps its own |
 | The sender | as `transport.Sender`: batches of 200 or 250 ms, six attempts with 0.5 to 8 s backoff on 408, 429, 5xx and transport errors, a refusal (other 4xx, a redirect) dropped at once, a full queue (10,000) dropped and counted, `X-Prefixwise-Token`; rustls, no redirects followed |
-| **Not ported** | Gemini `generateContent`, Bedrock Converse and `invoke_model`, Azure's and Google Cloud's own paths (an Anthropic or OpenAI body sent there is read as its API), Anthropic message threads beyond one request (the Python edge keeps each thread's conversation; this crate keeps none, so a `continue` request is always recorded as one whose thread's start was not seen), the facts that need the edge's other requests (`fanout_age`, `shared_*`, `volatile_shared_*`: always empty, so `sent_before_cache_written`, `shared_prefix_not_reused` and `volatile_prefix_at_start` are never named for this edge's turns), the Redis record log (HTTP only), OpenTelemetry, the engine join (vLLM / SGLang KV events), the opt-in fixes (this crate never changes a request) |
+| **Not ported** | Gemini `generateContent`, Bedrock Converse and `invoke_model`, Azure's and Google Cloud's own paths (an Anthropic or OpenAI body sent there is read as its API), Anthropic message threads beyond one request (the Python edge keeps each thread's conversation; this crate keeps none, so a `continue` request is always recorded as one whose thread's start was not seen), the Redis record log (HTTP only), OpenTelemetry, the engine join (vLLM / SGLang KV events), the opt-in fixes (this crate never changes a request) |
 
 Known limits, where this crate and the Python edge can differ:
 
