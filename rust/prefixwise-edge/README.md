@@ -178,12 +178,13 @@ Known limits, where this crate and the Python edge can differ:
 
 ## Build and test
 
-Stable Rust (1.82 or later), no `unsafe`.
+Stable Rust, 1.88 or later (`rust-version`; what the locked dependencies need: ICU, through reqwest's URL parsing), no `unsafe`. CI tests it on the latest stable and checks that it compiles on 1.88.
 
 ```bash
 cd rust/prefixwise-edge
-cargo test                  # every conformance fixture
-cargo clippy --all-targets -- -D warnings && cargo fmt --check
+cargo test --all-features   # every conformance fixture, the sender, the layer
+cargo clippy --all-targets --all-features -- -D warnings && cargo fmt --check
+python e2e.py               # (from the repository root: python rust/prefixwise-edge/e2e.py) the end-to-end check
 ```
 
 ## Publishing
