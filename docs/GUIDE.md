@@ -416,45 +416,180 @@ curl -X POST http://127.0.0.1:8081/api/v1/copies -H 'Content-Type: application/j
 - **Its edge:** a copy can name the gateway that sent it, `"edge": "my-router/1.4.0"` (or an `X-Prefixwise-Edge` header): a name and an optional version after one `/`, letters, digits, `_`, `.`, `-`, and not one of Prefixwise's own (`prefixwise-*`, `import-*`, `litellm`). Otherwise its row is recorded as `prefixwise-intake/<version>`. Rows go to the collector's ledger beside its edges' records.
 - **Its trace:** with `prefixwise collect --otel` (or `PREFIXWISE_OTEL=1`, and `pip install 'prefixwise[otel]'`), each copy judged becomes a span, exported over OTLP. When the copy carries the gateway's W3C `traceparent` (and `tracestate`, if any: in `request_headers`, or as top-level fields), the span joins that trace as a child of the gateway's span, at the call's own start and end. It carries `prefixwise.cache.cause` and, on a priced miss that was waste, `prefixwise.cache.avoidable_cost_usd` (the span attributes: [docs/opentelemetry.md](opentelemetry.md)). `prefixwise.fixes` names the opt-in fixes the proxy applied to a request, so a copy's span never has it.
 
-The background send from a Rust gateway (axum and tokio, with `reqwest` and `serde_json`). `send_copy` and `unix_seconds` were compiled with reqwest 0.12 and tokio 1 and sent a copy to `prefixwise collect`. The handler lines at the end are a sketch, not compiled against a live router (axum's `StatusCode` gives `as_u16()`; `state` stands for the router's own):
+The background send from a Rust gateway (axum and tokio, with `reqwest`, `serde_json`, `bytes` and `futures-util`). The request path only hands off: when the client's response body is dropped, after it has been written (or the client left), the call's bodies (shared `Bytes`, not copied) go into a bounded queue with `try_send`. One background task writes the intake's JSON around the bodies as they are, without parsing them, and posts up to 100 copies at a time. A full queue drops a copy and counts it; a post that fails is counted and never retried (a retried copy would be judged twice). This file was compiled with axum 0.8, reqwest 0.12 and tokio 1, and ran against `prefixwise collect`: three calls through an axum route, three copies judged, and a collector that was down counted as `failed`.
 
 ```rust
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use serde_json::{json, Value};
 
-/// Send Prefixwise a copy of one finished call, in the background. The caller never waits for it,
-/// and a collector that is slow, down or full costs the call nothing: errors are ignored.
-pub fn send_copy(http: &reqwest::Client, collector: &str, token: Option<&str>, copy: Value) {
-    let req = http
-        .post(format!("{collector}/api/v1/copies"))
-        .timeout(Duration::from_secs(2))
-        .json(&[copy]);
-    let req = match token {
-        Some(t) => req.header("X-Prefixwise-Token", t),
-        None => req,
-    };
-    tokio::spawn(async move {
-        let _ = req.send().await;
-    });
+use bytes::Bytes;
+use tokio::sync::mpsc;
+
+/// One finished call, as the gateway already holds it: nothing here is parsed or copied (a `Bytes` clone is a
+/// reference count).
+pub struct Call {
+    pub provider: &'static str, // "anthropic" or "openai"
+    pub start_time: f64,
+    pub end_time: f64,
+    pub status: u16,
+    pub request: Bytes,  // the body exactly as sent upstream
+    pub response: Bytes, // the answer as it came back, with its usage
+    pub session_id: String,
 }
 
-fn unix_seconds(t: SystemTime) -> f64 {
-    t.duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+#[derive(Default)]
+pub struct CopyStats {
+    pub sent: AtomicU64,
+    /// Not taken: the queue was full (the collector is slow or down).
+    pub dropped: AtomicU64,
+    /// Posted and not accepted (a transport error, a non-2xx answer), counted per copy.
+    pub failed: AtomicU64,
 }
 
-// In the handler: `started = SystemTime::now()` before sending upstream; then, after the response
-// has gone back to the client (beside any usage row the gateway already sends):
-let copy = json!({
-    "provider": "anthropic",
-    "start_time": unix_seconds(started),
-    "end_time": unix_seconds(SystemTime::now()),
-    "status": status.as_u16(),
-    "request": sent_body,          // the body exactly as it was sent upstream
-    "response": response_body,     // with its usage
-    "request_headers": {"x-prefixwise-session-id": session_id},
-});
-send_copy(&state.http, &state.prefixwise_url, state.prefixwise_token.as_deref(), copy);
+/// Copies of finished calls, sent to Prefixwise's intake by one background task. `hand_off` is all the request path
+/// does: no JSON, no lock, no wait.
+#[derive(Clone)]
+pub struct Copies {
+    tx: mpsc::Sender<Call>,
+    pub stats: Arc<CopyStats>,
+}
+
+impl Copies {
+    pub fn spawn(http: reqwest::Client, collector: &str, token: Option<String>) -> Copies {
+        let (tx, mut rx) = mpsc::channel::<Call>(1_000);
+        let stats = Arc::new(CopyStats::default());
+        let (url, s) = (format!("{collector}/api/v1/copies"), stats.clone());
+        tokio::spawn(async move {
+            let mut batch = Vec::new();
+            while rx.recv_many(&mut batch, 100).await > 0 {
+                let n = batch.len() as u64;
+                let body = copies_json(&batch);
+                batch.clear();
+                let mut req = http
+                    .post(&url)
+                    .timeout(Duration::from_secs(2))
+                    .header("content-type", "application/json")
+                    .body(body);
+                if let Some(t) = &token {
+                    req = req.header("X-Prefixwise-Token", t);
+                }
+                match req.send().await {
+                    Ok(r) if r.status().is_success() => s.sent.fetch_add(n, Relaxed),
+                    _ => s.failed.fetch_add(n, Relaxed), // never retried: a retry would be judged twice
+                };
+            }
+        });
+        Copies { tx, stats }
+    }
+
+    /// Hands one finished call to the background task. Never waits; a full queue drops it and counts it.
+    pub fn hand_off(&self, call: Call) {
+        if self.tx.try_send(call).is_err() {
+            self.stats.dropped.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+/// The intake's JSON array, written around the bodies as they are (they are JSON already: never parsed here).
+fn copies_json(calls: &[Call]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        calls
+            .iter()
+            .map(|c| c.request.len() + c.response.len() + 256)
+            .sum(),
+    );
+    out.push(b'[');
+    for (i, c) in calls.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        let head = serde_json::json!({
+            "provider": c.provider, "start_time": c.start_time, "end_time": c.end_time, "status": c.status,
+            "request_headers": {"x-prefixwise-session-id": c.session_id},
+        })
+        .to_string();
+        out.extend_from_slice(&head.as_bytes()[..head.len() - 1]); // (without its closing brace)
+        out.extend_from_slice(b",\"request\":");
+        out.extend_from_slice(&c.request);
+        out.extend_from_slice(b",\"response\":");
+        out.extend_from_slice(if c.response.is_empty() {
+            b"null"
+        } else {
+            &c.response
+        });
+        out.push(b'}');
+    }
+    out.push(b']');
+    out
+}
+
+pub fn unix_seconds(t: SystemTime) -> f64 {
+    t.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// Hands the call off when the response body is dropped: after hyper has written it to the client (or the client
+/// left), so the copy is never ahead of the customer's answer.
+pub struct AfterResponse(pub Option<(Copies, Call)>);
+
+impl Drop for AfterResponse {
+    fn drop(&mut self) {
+        if let Some((copies, mut call)) = self.0.take() {
+            call.end_time = unix_seconds(SystemTime::now());
+            copies.hand_off(call);
+        }
+    }
+}
+
+/// The client's response body: `answer`, then the hand-off once it has been written.
+pub fn body_then_copy(answer: Bytes, copies: &Copies, call: Call) -> axum::body::Body {
+    let guard = AfterResponse(Some((copies.clone(), call)));
+    let once = futures_util::stream::once(async move { Ok::<_, std::convert::Infallible>(answer) });
+    axum::body::Body::from_stream(futures_util::StreamExt::map(once, move |chunk| {
+        let _ = &guard; // (moved in: dropped with the body)
+        chunk
+    }))
+}
+
+// In the handler: `started = SystemTime::now()` before sending upstream; `sent` is the body as sent (the `Bytes`
+// given to reqwest's `.body(sent.clone())`), `answer` the response's bytes (`resp.bytes().await?`).
+let call = Call {
+    provider: "anthropic",
+    start_time: unix_seconds(started),
+    end_time: 0.0, // (set when the response has been written)
+    status: status.as_u16(),
+    request: sent.clone(),
+    response: answer.clone(),
+    session_id,
+};
+let body = body_then_copy(answer, &state.copies, call); // the client's response body
 ```
+
+For a streamed answer, keep each chunk's `Bytes` as it is relayed and hand off the message the stream added up to (`response`, with its id and usage) in the same way, from a guard moved into the relayed stream.
+
+**A collector beside each gateway (a sidecar).** To keep Prefixwise's work off the gateway's CPU entirely, and prompts inside the pod, run `prefixwise collect` as a second container in the gateway's pod and send the copies to it over localhost. The pod's containers have their own CPU and memory limits, so the collector judging copies never takes the gateway's; a collector that falls behind drops copies (counted in `/health` `intake.dropped`), and the gateway does not notice. Prompts go no further than the pod: what leaves it is the ledger's rows (hashes, counts, causes, costs), for example to a shared ClickHouse with `--sink`. Each replica's collector judges that replica's calls, as each Python edge does.
+
+```yaml
+# Kubernetes, one pod per gateway replica (a sketch: the image is this repository's Dockerfile)
+containers:
+  - name: gateway
+    image: my-router:1.4.0
+    env:
+      - {name: PREFIXWISE_COPIES_URL, value: "http://127.0.0.1:8081"}   # given to Copies::spawn
+    resources: {requests: {cpu: "2"}, limits: {cpu: "2"}}
+  - name: prefixwise
+    image: prefixwise:latest
+    args: ["collect", "--port", "8081", "--ledger", "/data/prefixwise.db",
+           "--sink", "clickhouse://user:pass@clickhouse:8123/prefixwise.rows"]
+    resources: {requests: {cpu: "500m", memory: 512Mi}, limits: {cpu: "1", memory: 1Gi}}
+    volumeMounts: [{name: data, mountPath: /data}]
+volumes:
+  - {name: data, emptyDir: {}}
+```
+
+On one host without Kubernetes, the same separation comes from pinning: the gateway on its cores and the collector on others (`taskset -c 0-1 my-router`, `taskset -c 2 prefixwise collect`), or a cgroup per service. A Rust gateway that runs the edge crate in its own process can do the same for the crate's threads (`Options::on_thread_start` in the crate's README).
 
 **Showing it to your own customers.** Prefixwise is the data source; your gateway's backend decides who sees what. The API has one shared token (`PREFIXWISE_AUTH_TOKEN`) that reads every org's rows, so keep it in your backend: it queries with `?org=<customer>` and shows each customer only their own rows. Never hand the token to a customer's browser. Three ways to read the results: the HTTP API ([docs/API.md](API.md): summary, breakdowns, request rows, findings, fixes), the OpenTelemetry spans in the traces your dashboard already shows, and `prefixwise export` for a warehouse.
 
