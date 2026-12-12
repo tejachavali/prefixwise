@@ -16,6 +16,7 @@ the proxy. Responses are JSON; errors are {"error": {"message": ...}} with a 4xx
     GET  /api/v1/prices                        the price table behind the dollars
     POST /api/v1/tasks                         {"task_id", "success"}: record an outcome
     POST /api/v1/ingest                        {"records": [...]}: turn records from an edge (prefixwise.transport)
+    POST /api/v1/copies                        a gateway's copies of its calls, on collect (prefixwise.intake)
     POST /api/v1/explain                       {"previous", "current"}: why would it miss?
 
 Common query parameters: `metrics=a,b` (default: a standard set), `since`/`until`

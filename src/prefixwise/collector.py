@@ -333,12 +333,13 @@ class Collector:
 
     # -- one record in, one row out -----------------------------------------------------------
 
-    def ingest(self, rec: TurnRecord) -> tuple[dict, LedgerEntry]:
+    def ingest(self, rec: TurnRecord, at: float | None = None) -> tuple[dict, LedgerEntry]:
         """Classify and record one completed turn. Returns (the verdict as the API reports it,
         the ledger row). Raises on a broken record or ledger; the edge decides what that means
-        for the request (the proxy fails open)."""
+        for the request (the proxy fails open). `at`: the row's time (default now); a replay passes
+        the call's own end time."""
         with self._lock:
-            out = self._ingest_locked(rec)
+            out = self._ingest_locked(rec, at=at)
         self.ledger.throttle()  # backpressure once the lock is let go: no commit or sink runs under it
         return out
 
@@ -455,7 +456,7 @@ class Collector:
                 raise RuntimeError(f"the ledger refused {refused} row(s) of this batch; send it again")
         return {"accepted": accepted, "duplicates": duplicates, "rejected": rejected}
 
-    def ingest_failure(self, rec: TurnRecord) -> LedgerEntry:
+    def ingest_failure(self, rec: TurnRecord, at: float | None = None) -> LedgerEntry:
         """A request that produced no verdict (upstream error, cut-off stream, a recording
         failure) is a row too, so error rates exist and every other rate has an honest
         denominator (docs/DATA.md). The ledger write may raise; metrics count it first."""
@@ -466,7 +467,7 @@ class Collector:
             status=rec.status, error=str(rec.error or f"http_{rec.status}")[:80], api=rec.api,
             stream=rec.stream, latency_ms=rec.latency_ms, overhead_ms=rec.overhead_ms, **rec.owner_and_edge())
         with self._lock:
-            self.ledger.record(entry, throttle=False)  # queued in order, as for verdicts: a redelivery is then counted once
+            self.ledger.record(entry, at, throttle=False)  # queued in order, as for verdicts: a redelivery is then counted once
             self.stats["failures"] += 1
         self.ledger.throttle()
         self.metrics.observe(entry)
@@ -572,7 +573,8 @@ class Collector:
                   file=sys.stderr)
         return None
 
-    def _ingest_locked(self, rec: TurnRecord, write: bool = True) -> tuple[dict, LedgerEntry]:
+    def _ingest_locked(self, rec: TurnRecord, write: bool = True,
+                       at: float | None = None) -> tuple[dict, LedgerEntry]:
         """Classify against the conversation's previous turn, hand the row to the ledger's writer, then
         commit the new state. The row comes first: rows are committed in the order they are handed
         over, so in classification order. If `Ledger.record` raises, nothing has changed here, so the
@@ -947,7 +949,7 @@ class Collector:
         entry.lifetime_evidence = lifetime_evidence
 
         if write:  # the row first (queued): a row refused here leaves the state untouched for a redelivery
-            self.ledger.record(entry, throttle=False)  # the caller applies backpressure outside the lock
+            self.ledger.record(entry, at, throttle=False)  # the caller applies backpressure outside the lock
             if lifetime_evidence is not None:  # only once written: a replay or a redelivery is not counted twice
                 self.lifetimes.observe(provider, rec.model, gap_seconds, hit=bool(lifetime_evidence))
             if cached > 0 and not entry.error and unknown_minimum(curr):  # (likewise only once written)
