@@ -484,7 +484,8 @@ impl From<&serde_json::Value> for Value {
 pub enum Body {
     Value(Value),
     Host(serde_json::Value),
-    Bytes(Vec<u8>),
+    /// The bytes sent: a `bytes::Bytes` is shared, so a gateway hands in what it sent without a copy.
+    Bytes(bytes::Bytes),
 }
 
 impl Default for Body {
@@ -494,6 +495,23 @@ impl Default for Body {
 }
 
 impl Body {
+    /// Its length when known without work (bytes), else 0.
+    pub(crate) fn known_len(&self) -> usize {
+        match self {
+            Body::Bytes(b) => b.len(),
+            _ => 0,
+        }
+    }
+
+    /// Its length as JSON text (the bytes, or as written): work, for the edge's thread only.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Body::Bytes(b) => b.len(),
+            Body::Host(v) => serde_json::to_vec(v).map_or(0, |b| b.len()),
+            Body::Value(v) => v.to_string().len(),
+        }
+    }
+
     /// The document as the Python edge reads it. A gateway's `serde_json::Value` is written as `serde_json::to_vec`
     /// writes it (what `reqwest`'s `.json()` sends) and read back here. Null when it is not JSON this crate reads
     /// (bytes that are not JSON; a value nested past 128 levels).
@@ -526,15 +544,21 @@ impl From<serde_json::Value> for Body {
     }
 }
 
+impl From<bytes::Bytes> for Body {
+    fn from(b: bytes::Bytes) -> Body {
+        Body::Bytes(b)
+    }
+}
+
 impl From<Vec<u8>> for Body {
     fn from(b: Vec<u8>) -> Body {
-        Body::Bytes(b)
+        Body::Bytes(b.into())
     }
 }
 
 impl From<&[u8]> for Body {
     fn from(b: &[u8]) -> Body {
-        Body::Bytes(b.to_vec())
+        Body::Bytes(bytes::Bytes::copy_from_slice(b))
     }
 }
 
@@ -734,6 +758,10 @@ impl Parser<'_> {
             .b
             .get(self.i..self.i + 4)
             .ok_or_else(|| self.err("short \\u escape"))?;
+        // (exactly four hex digits: from_str_radix alone would take a sign, `\u+041`, which json.loads refuses)
+        if !h.iter().all(u8::is_ascii_hexdigit) {
+            return Err(self.err("bad \\u escape"));
+        }
         let s = std::str::from_utf8(h).map_err(|_| self.err("bad \\u escape"))?;
         let n = u32::from_str_radix(s, 16).map_err(|_| self.err("bad \\u escape"))?;
         self.i += 4;
@@ -844,11 +872,15 @@ mod tests {
 
     #[test]
     fn strings_unescape_as_python_reads_them() {
-        let v = from_str(r#""a\"b\\c\/d\né😀""#).unwrap();
-        assert_eq!(v.as_str(), Some("a\"b\\c/d\né😀"));
+        let v = from_str(r#""a\"b\\c\/d\né😀é""#).unwrap();
+        assert_eq!(v.as_str(), Some("a\"b\\c/d\n\u{e9}\u{1f600}\u{e9}"));
         for bad in [
             r#""\ud800""#,
             r#""\udc00x""#,
+            r#""\u+041""#,
+            r#""\u-041""#,
+            r#""\u 041""#,
+            r#""\u004""#,
             "\"a\u{1}\"",
             r#""\x""#,
             "01",

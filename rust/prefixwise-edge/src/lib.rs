@@ -25,7 +25,7 @@ pub use blocks::{extract_blocks, Api, Provider};
 pub use edge::{random_uuid, unix_seconds, Recorder, Request, Response, Turn, DEFAULT_EDGE};
 pub use facts::Facts;
 pub use fingerprint::{BlockFingerprint, Fingerprinter, SegmentSalt};
-pub use handle::{Edge, StartError, BUILD_QUEUE};
+pub use handle::{Edge, Limits, StartError, BUILD_QUEUE};
 pub use record::{TurnRecord, RECORD_VERSION};
 pub use sender::{NoRuntime, Sender, SenderConfig, SenderStats, INGEST_PATH};
 pub use stream::StreamReader;

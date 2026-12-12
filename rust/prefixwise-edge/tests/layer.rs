@@ -436,3 +436,122 @@ async fn a_call_dropped_before_the_provider_answers_is_recorded_and_not_left_in_
         "the dropped call is not in flight"
     );
 }
+
+fn small_edge(url: &str, max_body_bytes: usize) -> Arc<Edge> {
+    let mut cfg = SenderConfig::new(url);
+    cfg.flush = Duration::from_millis(10);
+    let limits = prefixwise_edge::Limits {
+        max_body_bytes,
+        ..prefixwise_edge::Limits::default()
+    };
+    Arc::new(
+        Edge::spawn_with_limits(Recorder::new(Some(b"k"), "test-router/1.0"), cfg, limits).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn a_body_over_the_limit_is_not_recorded_and_is_counted() {
+    // As the Python proxy passes a body over PREFIXWISE_MAX_BODY_BYTES through unexamined: no record, a count.
+    let (url, records) = collector().await;
+    let edge = small_edge(&url, 4096);
+    let answer = |n: usize| {
+        let body = json!({"id": "msg_1", "model": "m", "type": "message",
+                          "content": [{"type": "text", "text": "x".repeat(n)}],
+                          "usage": {"input_tokens": 10, "output_tokens": 5}});
+        move |_req: http::Request<Bytes>| {
+            let body = body.clone();
+            async move {
+                Ok::<_, std::convert::Infallible>(
+                    http::Response::builder()
+                        .status(200)
+                        .body(Full::new(Bytes::from(body.to_string())))
+                        .unwrap(),
+                )
+            }
+        }
+    };
+    let small =
+        json!({"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]});
+    let large = json!({"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "y".repeat(8000)}]});
+    // a request over the limit
+    let mut svc = EdgeLayer::new(edge.clone()).layer(service_fn(answer(10)));
+    let resp = svc
+        .ready()
+        .await
+        .unwrap()
+        .call(messages_request(&large))
+        .await
+        .unwrap();
+    resp.into_body().collect().await.unwrap();
+    // an answer over the limit
+    let mut svc = EdgeLayer::new(edge.clone()).layer(service_fn(answer(8000)));
+    let resp = svc
+        .ready()
+        .await
+        .unwrap()
+        .call(messages_request(&small))
+        .await
+        .unwrap();
+    let got = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        got.len() > 8000,
+        "the answer still reaches the client whole"
+    );
+    // a turn handed in by hand, its body over the limit
+    let turn = prefixwise_edge::Turn::new(
+        Provider::Anthropic,
+        Api::Chat,
+        large.to_string().into_bytes(),
+        prefixwise_edge::Response::new(200, json!({"usage": {"input_tokens": 1}})),
+        1.0,
+        2.0,
+    );
+    assert!(!edge.record(turn));
+    // and one within it, recorded
+    let mut svc = EdgeLayer::new(edge.clone()).layer(service_fn(answer(10)));
+    let resp = svc
+        .ready()
+        .await
+        .unwrap()
+        .call(messages_request(&small))
+        .await
+        .unwrap();
+    resp.into_body().collect().await.unwrap();
+    edge.close(Duration::from_secs(5)).await;
+    assert_eq!(records.lock().unwrap().len(), 1);
+    assert_eq!(edge.stats().dropped, 3);
+}
+
+#[tokio::test]
+async fn turns_wait_to_be_built_only_up_to_the_queue_byte_limit() {
+    let (url, _records) = collector().await;
+    let limits = prefixwise_edge::Limits {
+        max_body_bytes: 4096,
+        queue_bytes: 1000,
+    };
+    let edge = Edge::spawn_with_limits(
+        Recorder::new(Some(b"k"), "test-router/1.0"),
+        SenderConfig::new(&url),
+        limits,
+    )
+    .unwrap();
+    let turn = |n: usize| {
+        prefixwise_edge::Turn::new(
+            Provider::Anthropic,
+            Api::Chat,
+            format!(
+                r#"{{"model":"m","messages":[{{"role":"user","content":"{}"}}]}}"#,
+                "z".repeat(n)
+            )
+            .into_bytes(),
+            prefixwise_edge::Response::new(200, json!({"usage": {"input_tokens": 1}})),
+            1.0,
+            2.0,
+        )
+    };
+    // one turn alone over the queue's limit (though within the body limit): refused and counted, never waited for
+    assert!(!edge.record(turn(2000)));
+    assert_eq!(edge.stats().dropped, 1);
+    assert!(edge.record(turn(10)));
+    edge.close(Duration::from_secs(5)).await;
+}
