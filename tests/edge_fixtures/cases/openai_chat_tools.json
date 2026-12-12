@@ -188,7 +188,8 @@
     "rebuilt": false,
     "rendered": "",
     "unspaced": "a63e1e3b1c3e74d4e266387ab628f4826ee2d2930b8d51f755e5fe690e295450",
-    "segments": ""
+    "segments": "",
+    "head": ""
    },
    {
     "role": "system",
@@ -203,7 +204,8 @@
     "rebuilt": false,
     "rendered": "",
     "unspaced": "b54cb4453528344ed0dffaf82746e0fcd2f03ace9691c42901a426c48c90f1e4",
-    "segments": ""
+    "segments": "",
+    "head": ""
    },
    {
     "role": "system",
@@ -220,7 +222,8 @@
     "rebuilt": false,
     "rendered": "",
     "unspaced": "82e890e1db57842115afe16c2eef326e39d767bb67253df42f4bef2a52da9494",
-    "segments": ""
+    "segments": "",
+    "head": ""
    },
    {
     "role": "messages",
@@ -235,7 +238,8 @@
     "rebuilt": false,
     "rendered": "",
     "unspaced": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
-    "segments": ""
+    "segments": "",
+    "head": ""
    },
    {
     "role": "messages",
@@ -252,7 +256,8 @@
     "rebuilt": false,
     "rendered": "",
     "unspaced": "bb8348dc2ac67b789bde6c42a65a7a8e404aa91a3ab585cacb022e579e50ba55",
-    "segments": ""
+    "segments": "",
+    "head": ""
    },
    {
     "role": "tool_results",
@@ -269,7 +274,8 @@
     "rebuilt": false,
     "rendered": "",
     "unspaced": "13ce226ab369210b92ddfa19b5cdb7010aa39e628f3d64ef933c723db13316f1",
-    "segments": ""
+    "segments": "",
+    "head": ""
    }
   ],
   "facts": {

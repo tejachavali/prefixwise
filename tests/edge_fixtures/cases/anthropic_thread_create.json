@@ -145,7 +145,8 @@
     "rebuilt": false,
     "rendered": "",
     "unspaced": "875d681dbb0bb302ec780349bb968c5189d72373ca7d6fe74bb3790c49c7bc1d",
-    "segments": ""
+    "segments": "",
+    "head": ""
    },
    {
     "role": "messages",
@@ -162,7 +163,8 @@
     "rebuilt": false,
     "rendered": "",
     "unspaced": "84985c529ae3acf3051137a8a1acca5018f2831e66ff025532a8a1748c3136e9",
-    "segments": ""
+    "segments": "",
+    "head": ""
    },
    {
     "role": "messages",
@@ -180,7 +182,8 @@
     "rebuilt": false,
     "rendered": "7019e6aba4c4effd9e850d3d1c3e25db3b8f75452fd1cc88de4e19f906b8373b",
     "unspaced": "7bcb3f668769268d09e6add60ea8906bc81ab2c753e3f37816261920d9c2f8f9",
-    "segments": ""
+    "segments": "",
+    "head": ""
    },
    {
     "role": "tool_results",
@@ -197,7 +200,8 @@
     "rebuilt": false,
     "rendered": "",
     "unspaced": "4bb9466e006952244486d50ca6607a78fa8ecdfce91ed3f6e4f0eeeb96de34f3",
-    "segments": ""
+    "segments": "",
+    "head": ""
    }
   ],
   "facts": {

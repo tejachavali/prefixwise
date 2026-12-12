@@ -61,6 +61,18 @@ pub struct BlockFingerprint {
     pub unspaced: String,
     /// Segment digests of a large system or tool block; "" for every other block.
     pub segments: String,
+    /// Where the request's cache entry ends, when it ends inside this message (`proxy.breakpoint_head`): the
+    /// identity of the message cut after its last marked block; "" for every other block.
+    pub head: String,
+}
+
+impl BlockFingerprint {
+    /// `fingerprint.block_identity`: one digest of the raw, canonical and masked hashes together.
+    pub fn identity(&self) -> String {
+        hex(&Sha256::digest(
+            format!("{}:{}:{}", self.raw, self.canonical, self.masked).as_bytes(),
+        ))
+    }
 }
 
 /// The segment salt: a random key per process, never sent; its id travels with the digests.
@@ -201,6 +213,7 @@ impl Fingerprinter {
             rendered: String::new(),
             unspaced,
             segments,
+            head: String::new(),
         }
     }
 

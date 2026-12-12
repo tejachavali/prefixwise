@@ -115,6 +115,22 @@ carries a breakpoint at all and which lifetime its markers ask for. (A tool call
 another field name, such as Bedrock's `toolUse.input`, is not recognised as data: a `cache_control`
 object inside it still counts as a marker.)
 
+**A cache entry ends at the marked block, even inside a message.** Anthropic caches the prompt up to
+and including the block that carries a marker. When an Anthropic request's last marker sits on a
+content block of a message that is not the message's last block, the blocks after it were never
+cached: a router that appends an instruction after the marked block of the newest user message, then
+sends the message back without it, keeps the cached prefix (Nasiko's LLM Router, 2026-12-11). So
+that message's fingerprint carries one more digest, `head`: the identity (one SHA-256 over its raw,
+canonical and masked hashes) of the message cut after the marked block, normalised as the whole
+message is. The next turn keeps that message when it sends it whole as before, cut there (identity
+equal to `head`), or cut at the same block with other blocks after it (`head` equal); the role may
+then differ (a tool result followed by text is a tool-result turn once the text is dropped). Every
+block before it is compared as any other. Not covered: a next turn that keeps the message but changes
+the blocks after the cut without marking it again; a marker inside a tool result's own content, or on
+the system prompt or tools only (messages after it are compared whole, as before). On the wire `head`
+travels like the unspaced hash, `head:<digest>` in the block's volatile kinds; a collector up to
+0.16.0 ignores it and compares the message whole.
+
 No prompt text is kept (except an Anthropic message thread's conversation, held in memory on the edge
 for at most an hour after the thread's last use, 1.1). The hashes live in memory for the lane's next turn; when a remote collector
 (`--collector`) or a record log (Redis) is configured, they travel with the turn's record to it,

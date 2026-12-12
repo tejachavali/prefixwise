@@ -104,7 +104,8 @@
     "rebuilt": false,
     "rendered": "",
     "unspaced": "fe177706dcc0d18f3181181b2d76d9eabdba78463ffab9c7b42d88327d0c508f",
-    "segments": ""
+    "segments": "",
+    "head": "d5cd7866d45c1690ebb5f7f6488e21f3dd4f297e01834d4306961bde7cabef53"
    }
   ],
   "facts": {
@@ -175,6 +176,7 @@
      "volatile": [
       "id",
       "unspaced:fe177706dcc0d18f3181181b2d76d9eabdba78463ffab9c7b42d88327d0c508f",
+      "head:d5cd7866d45c1690ebb5f7f6488e21f3dd4f297e01834d4306961bde7cabef53",
       "waited:message",
       "edge:prefixwise-conformance/1.0"
      ],
@@ -243,6 +245,6 @@
    "done_at": 1765432103.5,
    "version": 1
   },
-  "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"conformance-session\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000001\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"messages\", \"index\": 0, \"raw\": \"55e928d1a62d7f3ae98987d60463be23f84d3ce8fe787417ec1f42d31a81bb7d\", \"canonical\": \"fe177706dcc0d18f3181181b2d76d9eabdba78463ffab9c7b42d88327d0c508f\", \"masked\": \"713f917e5164d9f92803e7442a3df37b80a7ac4ffd86c9d61b4f90e39baad424\", \"byte_length\": 1278, \"hmac\": true, \"volatile\": [\"id\", \"unspaced:fe177706dcc0d18f3181181b2d76d9eabdba78463ffab9c7b42d88327d0c508f\", \"waited:message\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": true, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": null, \"prefix_key_canonical\": null, \"prefix_key_masked\": null, \"prefix_key_masked_time\": null, \"prefix_key_masked_id\": null, \"sys_end\": 0, \"breakpoints\": [0], \"n_pos\": 2, \"msgs\": [\"55e928d1a62d7f3a\"], \"nothink\": [\"5f37d2268ab3f58d\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432100.125, \"done_at\": 1765432103.5, \"write_5m\": 2000, \"write_1h\": 0, \"cache_write\": 2000, \"prompt_tokens\": 2012, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432100.125, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 12, \"cache_creation_input_tokens\": 2000, \"cache_read_input_tokens\": 0, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_01\", \"native_reason\": null, \"latency_ms\": 3375.0, \"overhead_ms\": null, \"done_at\": 1765432103.5, \"version\": 1}"
+  "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"conformance-session\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000001\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"messages\", \"index\": 0, \"raw\": \"55e928d1a62d7f3ae98987d60463be23f84d3ce8fe787417ec1f42d31a81bb7d\", \"canonical\": \"fe177706dcc0d18f3181181b2d76d9eabdba78463ffab9c7b42d88327d0c508f\", \"masked\": \"713f917e5164d9f92803e7442a3df37b80a7ac4ffd86c9d61b4f90e39baad424\", \"byte_length\": 1278, \"hmac\": true, \"volatile\": [\"id\", \"unspaced:fe177706dcc0d18f3181181b2d76d9eabdba78463ffab9c7b42d88327d0c508f\", \"head:d5cd7866d45c1690ebb5f7f6488e21f3dd4f297e01834d4306961bde7cabef53\", \"waited:message\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": true, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": null, \"prefix_key_canonical\": null, \"prefix_key_masked\": null, \"prefix_key_masked_time\": null, \"prefix_key_masked_id\": null, \"sys_end\": 0, \"breakpoints\": [0], \"n_pos\": 2, \"msgs\": [\"55e928d1a62d7f3a\"], \"nothink\": [\"5f37d2268ab3f58d\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432100.125, \"done_at\": 1765432103.5, \"write_5m\": 2000, \"write_1h\": 0, \"cache_write\": 2000, \"prompt_tokens\": 2012, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432100.125, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 12, \"cache_creation_input_tokens\": 2000, \"cache_read_input_tokens\": 0, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_01\", \"native_reason\": null, \"latency_ms\": 3375.0, \"overhead_ms\": null, \"done_at\": 1765432103.5, \"version\": 1}"
  }
 }
