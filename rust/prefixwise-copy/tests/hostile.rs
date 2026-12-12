@@ -104,3 +104,15 @@ fn one_copy_is_one_json_object() {
     assert!(v.is_object());
     assert_eq!(v["response"], Value::Null, "no answer: null");
 }
+
+#[test]
+fn every_character_comes_back_as_it_was_sent() {
+    let text: String = (0u32..0x250)
+        .filter_map(char::from_u32)
+        .chain("\"\\\u{2028}\u{1F600}日本語".chars())
+        .collect();
+    let c = call(&text, &text, 200);
+    let v: Value = serde_json::from_slice(&copy_json(&c, None)).unwrap();
+    assert_eq!(v["request"], text);
+    assert_eq!(v["response"], text);
+}
