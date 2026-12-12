@@ -30,9 +30,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Instant, SystemTime};
 
+use crate::json::Value;
 use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
-use serde_json::Value;
 use tower::{Layer, Service};
 
 use crate::handle::Job;
@@ -82,7 +82,7 @@ pub(crate) struct Sent {
 impl Sent {
     /// None when the request body is not JSON.
     pub(crate) fn into_request(self) -> Option<Request> {
-        let body: Value = serde_json::from_slice(&self.request).ok()?;
+        let body: Value = crate::json::from_slice(&self.request).ok()?;
         let mut request = Request::new(
             self.provider,
             self.api,
@@ -119,7 +119,7 @@ pub(crate) struct Call {
 impl Call {
     /// The turn, read from the bytes; None when the request body is not JSON (not a turn to record).
     pub(crate) fn into_turn(self) -> Option<Turn> {
-        let body: Value = serde_json::from_slice(&self.request).ok()?;
+        let body: Value = crate::json::from_slice(&self.request).ok()?;
         let response = match self.status {
             None if self.broken => Response::failed(502, "prefixwise_proxy_error"),
             // (the call was dropped before the provider answered: the client left, a timeout above the layer)
@@ -138,7 +138,7 @@ impl Call {
             }
             Some(status) => {
                 let whole: Vec<u8> = self.chunks.concat();
-                match serde_json::from_slice::<Value>(&whole) {
+                match crate::json::from_slice(&whole) {
                     Ok(payload) => Response::new(status, payload),
                     Err(_) if !self.ended => Response::failed(499, "client_disconnected"),
                     Err(_) if status >= 400 => Response::new(status, Value::Null),

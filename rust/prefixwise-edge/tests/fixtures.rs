@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
+use prefixwise_edge::json::Value;
 use prefixwise_edge::{extract_blocks, fingerprint_request, Fingerprinter, Provider, SegmentSalt};
-use serde_json::Value;
 
 fn cases() -> Vec<(String, Value)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/edge_fixtures/cases");
@@ -16,7 +16,7 @@ fn cases() -> Vec<(String, Value)> {
             let text = std::fs::read_to_string(&p).unwrap();
             (
                 p.file_stem().unwrap().to_string_lossy().into_owned(),
-                serde_json::from_str(&text).unwrap(),
+                prefixwise_edge::json::from_str(&text).unwrap(),
             )
         })
         .collect();
@@ -59,11 +59,11 @@ fn fingerprint_dicts(fps: &[prefixwise_edge::BlockFingerprint]) -> Value {
     Value::Array(
         fps.iter()
             .map(|b| {
-                serde_json::json!({
+                Value::from(serde_json::json!({
                     "role": b.role, "index": b.index, "raw": b.raw, "canonical": b.canonical, "masked": b.masked,
                     "byte_length": b.byte_length, "hmac": b.hmac, "volatile": b.volatile, "token_estimate": null,
                     "rebuilt": b.rebuilt, "rendered": b.rendered, "unspaced": b.unspaced, "segments": b.segments,
-                })
+                }))
             })
             .collect(),
     )
@@ -196,7 +196,7 @@ fn every_fixture_records_the_same_wire_bytes() {
         let record = recorder.build(&turn(input));
         let wire = record.to_wire_string();
         if wire != case["expected"]["wire"].as_str().unwrap() {
-            let got: Value = serde_json::from_str(&wire).unwrap();
+            let got: Value = prefixwise_edge::json::from_str(&wire).unwrap();
             let want = &case["expected"]["record"];
             let keys: Vec<String> = want
                 .as_object()
@@ -226,7 +226,7 @@ fn sequences() -> Vec<(String, Value)> {
             let text = std::fs::read_to_string(&p).unwrap();
             (
                 p.file_stem().unwrap().to_string_lossy().into_owned(),
-                serde_json::from_str(&text).unwrap(),
+                prefixwise_edge::json::from_str(&text).unwrap(),
             )
         })
         .collect();
@@ -343,8 +343,8 @@ fn every_sequence_records_the_same_wire_bytes() {
         let got = run_sequence(&case["input"]);
         for ((i, want), (_, wire)) in expected.iter().zip(&got) {
             if want != wire {
-                let got: Value = serde_json::from_str(wire).unwrap();
-                let want: Value = serde_json::from_str(want).unwrap();
+                let got: Value = prefixwise_edge::json::from_str(wire).unwrap();
+                let want: Value = prefixwise_edge::json::from_str(want).unwrap();
                 let facts: Vec<String> = want["facts"]
                     .as_object()
                     .unwrap()

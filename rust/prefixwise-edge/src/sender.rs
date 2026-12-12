@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use serde_json::Value;
+use crate::json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -337,7 +337,7 @@ async fn post(
                     // A reply cut short is retried (the collector skips records it already has: duplicates).
                     match r.text().await {
                         Ok(text) => {
-                            Outcome::Delivered(serde_json::from_str(&text).unwrap_or(Value::Null))
+                            Outcome::Delivered(crate::json::from_str(&text).unwrap_or(Value::Null))
                         }
                         Err(e) => Outcome::Retry(format!("{e}")),
                     }

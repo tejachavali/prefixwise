@@ -1,7 +1,7 @@
 //! The turn record and its wire form (records.TurnRecord.to_dict()), and the request-side rules the Python edge
 //! applies before building one (proxy.PrefixwiseProxy.prepare and _record).
 
-use serde_json::{Map, Number, Value};
+use crate::json::{Map, Number, Value};
 
 use crate::blocks::{Api, Provider};
 use crate::facts::{plain_label, Facts};

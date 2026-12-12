@@ -6,7 +6,7 @@
 //! event is a failure named by it: partial usage is never recorded as a turn. OpenAI Chat Completions send usage
 //! only with `stream_options.include_usage`; without it a whole stream is a turn with no usage (verdict unknown).
 
-use serde_json::{Map, Value};
+use crate::json::{Map, Value};
 
 use crate::blocks::{Api, Provider};
 use crate::edge::Response;
@@ -80,7 +80,7 @@ impl StreamReader {
         if data.is_empty() {
             return;
         }
-        let event = match serde_json::from_slice::<Value>(data) {
+        let event = match crate::json::from_slice(data) {
             Ok(event) => event,
             Err(e) => {
                 // Text that is not JSON is skipped, as Python skips it; JSON only Python reads is not.

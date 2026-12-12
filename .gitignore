@@ -20,4 +20,4 @@ experiments/jetty/runs/
 research_notes/
 
 # Rust build output (rust/prefixwise-edge)
-rust/*/target/
+rust/**/target/

@@ -1,7 +1,7 @@
 //! What Python makes of a JSON value: truthiness, `str()`, `int()`, iteration. The edge's rules are written in
 //! Python's terms (`body.get("system") or []`, `str(body.get("model"))`), so they are read the same way here.
 
-use serde_json::Value;
+use crate::json::Value;
 
 use crate::pyjson;
 

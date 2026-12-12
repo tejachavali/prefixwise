@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use serde_json::{Map, Value};
+use crate::json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::blocks::{extract_blocks, Api, Provider};
@@ -44,10 +44,12 @@ pub struct Response {
 }
 
 impl Response {
-    pub fn new(status: u16, payload: Value) -> Response {
+    /// `payload`: the answer's JSON, as this crate's [`Value`] (from [`crate::json::from_slice`] of the bytes
+    /// received) or the gateway's own `serde_json::Value`.
+    pub fn new(status: u16, payload: impl Into<Value>) -> Response {
         Response {
             status,
-            payload,
+            payload: payload.into(),
             error: None,
         }
     }
@@ -69,7 +71,8 @@ impl Response {
 pub struct Turn {
     pub provider: Provider,
     pub api: Api,
-    /// The request body exactly as sent to the provider (after the gateway translated it).
+    /// The request body exactly as sent to the provider (after the gateway translated it): read from the bytes sent
+    /// ([`crate::json::from_slice`]), or the gateway's own `serde_json::Value` (`Turn::new` takes either).
     pub body: Value,
     /// Request headers, any case. Identity comes from Prefixwise's own headers (`x-prefixwise-session-id`,
     /// `-agent-id`, `-task-id`, `-team`, `-org`, `-project`, `-fork-of`, `-compaction-event`, `-cache-ttl`),
@@ -91,7 +94,7 @@ impl Turn {
     pub fn new(
         provider: Provider,
         api: Api,
-        body: Value,
+        body: impl Into<Value>,
         response: Response,
         sent_at: f64,
         done_at: f64,
@@ -99,7 +102,7 @@ impl Turn {
         Turn {
             provider,
             api,
-            body,
+            body: body.into(),
             headers: Vec::new(),
             response,
             sent_at,
@@ -142,14 +145,14 @@ impl Request {
     pub fn new(
         provider: Provider,
         api: Api,
-        body: Value,
+        body: impl Into<Value>,
         sent_at: f64,
         request_id: &str,
     ) -> Request {
         Request {
             provider,
             api,
-            body,
+            body: body.into(),
             headers: Vec::new(),
             sent_at,
             request_id: request_id.to_string(),
@@ -636,7 +639,7 @@ fn claude_code_session(user_id: Option<&Value>) -> Option<String> {
     let s = user_id
         .and_then(Value::as_str)
         .filter(|s| s.starts_with('{'))?;
-    let data: Value = serde_json::from_str(s).ok()?;
+    let data: Value = crate::json::from_str(s).ok()?;
     short_id(py::get(&data, "session_id"))
 }
 

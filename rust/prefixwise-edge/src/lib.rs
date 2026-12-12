@@ -10,6 +10,7 @@ mod edge;
 mod facts;
 mod fingerprint;
 mod handle;
+pub mod json;
 #[cfg(feature = "tower")]
 pub mod layer;
 mod masks;
@@ -33,7 +34,7 @@ pub use stream::StreamReader;
 pub fn fingerprint_request(
     fingerprinter: &Fingerprinter,
     provider: Provider,
-    body: &serde_json::Value,
+    body: &json::Value,
 ) -> Vec<BlockFingerprint> {
     fingerprinter.fingerprint_blocks(&extract_blocks(body, provider))
 }

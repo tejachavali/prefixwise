@@ -179,7 +179,7 @@ call, one never answered (forgotten after 60 seconds), and calls recorded only w
 use prefixwise_edge::{fingerprint_request, Fingerprinter, Provider, SegmentSalt};
 
 let fp = Fingerprinter::new(Some(b"per-install key"), SegmentSalt::random());
-let body: serde_json::Value = serde_json::from_slice(&sent_body)?;
+let body = prefixwise_edge::json::from_slice(&sent_body)?;    // the bytes sent
 for block in fingerprint_request(&fp, Provider::Anthropic, &body) {
     println!("{} {} {}", block.role, block.canonical, block.byte_length); // hashes and sizes only
 }
@@ -189,8 +189,16 @@ What makes that hold:
 
 - **JSON as Python writes it** (`pyjson.rs`): key order (as sent, or sorted by code point), Python's separators,
   `ensure_ascii`, and numbers as Python reads and writes them (an integer keeps every digit; a float is written as
-  `repr` writes it: `1e+16`, `1e-05`, `100.0`). Bodies are parsed with `serde_json`'s `preserve_order` and
-  `arbitrary_precision`, so a number keeps the literal it was sent with.
+  `repr` writes it: `1e+16`, `1e-05`, `100.0`).
+- **JSON as Python reads it** (`json.rs`): the crate reads JSON itself, keeping each object's keys in the order
+  they were sent and each number as written (an integer keeps every digit), as `json.loads` does. It does not use
+  `serde_json`'s `preserve_order` or `arbitrary_precision` features: Cargo turns a feature on for every crate in a
+  build that uses the same `serde_json`, so with them a gateway that added this crate would send its own JSON in
+  another key order and read numbers another way. (Found running the crate inside Nasiko's router: its requests'
+  keys went from sorted to insertion order.) `host-check/` is a crate that depends on this one and fails if a
+  host's `serde_json` gains either feature. A body can be handed in as the bytes sent (`json::from_slice`) or as the
+  gateway's own `serde_json::Value`, which is written with `serde_json::to_vec` (what `reqwest`'s `.json()` sends)
+  and read back: the order the gateway's `serde_json` writes is the order the provider received.
 - **The volatile masks** (`masks.rs`): each of Python's patterns ported one by one, with Python's word characters
   (`\w` is a letter, a number or `_`; the regex crate's also takes combining marks) and Python's word boundaries.
   `fancy-regex` rather than the `regex` crate: the patterns use lookbehind and lookahead (`(?<!\d)`, a word
@@ -198,6 +206,11 @@ What makes that hold:
   design to keep equal to the first. `fancy-regex` backtracks as Python's `re` does; its backtrack limit is turned
   off, because the default limit, counted over a whole search, made the date pattern stop matching about 85 kB into
   a block with no error (a conformance fixture holds that case).
+  The backtracking engine never runs across the whole text: for each pattern, the same pattern without its
+  lookarounds (on `regex-automata`, no backtracking) finds where a match may start, and the exact pattern is tried
+  only there, anchored, on the text up to one character past the longest lookaround-free match from there (no exact
+  match ends later, and these lookarounds read at most one character past a match). A test compares every pattern
+  with a full scan on thousands of generated texts.
 - **NFC** for canonical hashes (`unicode-normalization`), HMAC-SHA256 with the per-install key (`hmac`, `sha2`).
 
 ## What is ported, and what is not
@@ -215,10 +228,8 @@ What makes that hold:
 
 Known limits, where this crate and the Python edge can differ:
 
-- **JSON Python reads and `serde_json` does not:** `NaN` or `Infinity`, a lone surrogate in a string, nesting deeper
+- **JSON Python reads and this crate does not:** `NaN` or `Infinity`, a lone surrogate in a string, nesting deeper
   than 128 levels. Such a body does not parse here.
-- **`serde_json`'s private number key:** with `arbitrary_precision`, an object that is exactly
-  `{"$serde_json::private::Number": "1"}` is read as the number 1. No API defines such a field.
 - **Unicode versions:** NFC and the regexes' `\w` and `\d` follow the Unicode version of `unicode-normalization` and
   `regex` (16.0); Python 3.13 follows 15.1 (3.10 follows 14.0). They agree on every character assigned in 15.1; a
   character new in Unicode 16 can hash differently, as it already does between Python versions.
@@ -231,6 +242,18 @@ Known limits, where this crate and the Python edge can differ:
   JSON).
 - **Shapes no API sends,** where Python raises and the Python edge records the request as unreadable: `messages` as
   an object, a message that is a bare string, `input` as a number. This crate fingerprints what it can of them.
+
+## What it costs the gateway
+
+One background thread builds every record; the request path only queues. Measured on the seven bodies Nasiko's
+router sent in the demo conversation (about 10 kB each: a 9 kB system prompt, four tools, a growing history), in a
+release build on one core of a cloud container: **0.78 ms per turn** for `Recorder::build` (the record whole: block
+hashes, request facts with their three masked prefix keys, usage facts), of which 0.33 ms is the block hashes.
+What is left is mostly SHA-256 / HMAC over each block four ways and writing canonical JSON. A debug build is about
+15 times slower.
+
+So one gateway process records about 1,200 such turns a second. Turns beyond what the thread keeps up with wait in
+its queue (1,024); past that they are dropped and counted (`SenderStats`), never waited for.
 
 ## Build and test
 

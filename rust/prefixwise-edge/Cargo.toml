@@ -10,6 +10,7 @@ readme = "README.md"
 keywords = ["llm", "prompt-cache", "anthropic", "openai", "gateway"]
 categories = ["development-tools::debugging", "web-programming"]
 publish = false
+exclude = ["host-check"]
 
 [features]
 default = []
@@ -17,10 +18,11 @@ default = []
 tower = ["dep:tower", "dep:http", "dep:http-body", "dep:bytes"]
 
 [dependencies]
-serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+serde_json = "1"  # no features: a gateway's own serde_json is left as it is (src/json.rs)
 sha2 = "0.10"
 hmac = "0.12"
 fancy-regex = "0.14"
+regex-automata = "0.4"  # (already in the build, under fancy-regex): candidate search for the masks
 unicode-normalization = "0.1"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }

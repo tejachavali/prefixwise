@@ -7,11 +7,10 @@
 //! stays an integer (`-0` is `0`), any literal with a fraction or an exponent is a float written as Python's
 //! `repr` writes it (`1e+16`, `1e-05`, `100.0`, `Infinity`).
 //!
-//! Values are `serde_json::Value`s parsed with `preserve_order` (a JSON object keeps its keys in the order sent, as
-//! a Python dict does) and `arbitrary_precision` (a number keeps the literal it was written with, so it can be
-//! read as Python would read it).
+//! Values are the crate's own JSON values (`crate::json`): an object keeps its keys in the order sent, as a Python
+//! dict does, and a number keeps the literal it was written with, so it can be read as Python would read it.
 
-use serde_json::{Number, Value};
+use crate::json::{Number, Value};
 
 /// How `json.dumps` was called.
 #[derive(Clone, Copy, Debug)]
@@ -223,12 +222,12 @@ pub fn float_repr(x: f64) -> String {
     out
 }
 
-/// A float as a JSON number value (`serde_json` with `arbitrary_precision` keeps the literal).
+/// A float as a JSON number value, written as Python's `repr` writes it.
 pub fn float_value(x: f64) -> Value {
     Value::Number(
         float_repr(x)
             .parse::<Number>()
-            .unwrap_or_else(|_| Number::from(0)),
+            .unwrap_or_else(|_| Number::from(0i64)),
     )
 }
 
