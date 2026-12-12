@@ -7,7 +7,7 @@ use crate::fingerprint::{
     cache_markers, digest, rendered_bytes, schema_sets, without_cache_markers,
 };
 use crate::masks;
-use crate::py;
+use crate::py::{self, dget, int_of, or_empty, PyResult};
 use crate::pyjson::{self, Style};
 
 /// What the edge knows about one request beyond its blocks (details.Facts). Field order is the wire order.
@@ -415,27 +415,34 @@ pub fn body_facts(
     f
 }
 
+// The usage readers below are pricing.py's, read as Python reads them: a value Python's `int()` refuses, or a
+// `.get` on something that is not an object, is an error (PyError), and the turn is then recorded as
+// `not_recorded`, as the Python edge records it.
+
+fn has(usage: &Value, key: &str) -> bool {
+    usage.as_object().is_some_and(|o| o.contains_key(key))
+}
+
+fn responses_usage(usage: &Value) -> bool {
+    !has(usage, "prompt_tokens") && has(usage, "input_tokens")
+}
+
 /// (prompt tokens, cached tokens) from the provider's usage (pricing.normalize_usage).
-pub fn normalize_usage(provider: Provider, usage: &Value) -> (i64, i64) {
-    let g = |k: &str| py::get(usage, k);
+pub fn normalize_usage(provider: Provider, usage: &Value) -> PyResult<(i64, i64)> {
     if provider == Provider::Anthropic {
-        let read = py::int_or_zero(g("cache_read_input_tokens"));
-        let write = py::int_or_zero(g("cache_creation_input_tokens"));
-        return (py::int_or_zero(g("input_tokens")) + read + write, read);
+        let read = int_of(dget(usage, "cache_read_input_tokens")?)?;
+        let write = int_of(dget(usage, "cache_creation_input_tokens")?)?;
+        return Ok((int_of(dget(usage, "input_tokens")?)? + read + write, read));
     }
-    let has = |k: &str| usage.as_object().is_some_and(|o| o.contains_key(k));
-    if !has("prompt_tokens") && has("input_tokens") {
-        let details = g("input_tokens_details").filter(|d| py::truthy(d));
-        return (
-            py::int_or_zero(g("input_tokens")),
-            py::int_or_zero(details.and_then(|d| py::get(d, "cached_tokens"))),
-        );
+    if responses_usage(usage) {
+        let details = or_empty(dget(usage, "input_tokens_details")?);
+        return Ok((
+            int_of(dget(usage, "input_tokens")?)?,
+            int_of(dget(&details, "cached_tokens")?)?,
+        ));
     }
-    let details = g("prompt_tokens_details")
-        .filter(|d| py::truthy(d))
-        .cloned()
-        .unwrap_or(Value::Null);
-    (chat_prompt(usage), chat_cached(usage, &details))
+    let details = or_empty(dget(usage, "prompt_tokens_details")?);
+    Ok((chat_prompt(usage)?, chat_cached(usage, &details)?))
 }
 
 fn vendor_cached(usage: &Value) -> Option<i64> {
@@ -445,72 +452,89 @@ fn vendor_cached(usage: &Value) -> Option<i64> {
     }
 }
 
-fn chat_prompt(usage: &Value) -> i64 {
-    let mut prompt = py::int_or_zero(py::get(usage, "prompt_tokens"));
+fn chat_prompt(usage: &Value) -> PyResult<i64> {
+    let mut prompt = int_of(dget(usage, "prompt_tokens")?)?;
     if prompt == 0 {
         if let Some(hit) = vendor_cached(usage) {
-            prompt = hit + py::int_or_zero(py::get(usage, "prompt_cache_miss_tokens"));
+            prompt = hit + int_of(dget(usage, "prompt_cache_miss_tokens")?)?;
         }
     }
-    prompt
+    Ok(prompt)
 }
 
-fn chat_cached(usage: &Value, details: &Value) -> i64 {
-    let mut cached = py::int_or_zero(py::get(details, "cached_tokens"));
-    if cached == 0 {
-        cached = py::int_or_zero(py::get(usage, "cached_tokens"));
-    }
+fn chat_cached(usage: &Value, details: &Value) -> PyResult<i64> {
+    // int(details.get("cached_tokens", 0) or usage.get("cached_tokens", 0) or 0): the first truthy of the two
+    let first = dget(details, "cached_tokens")?
+        .filter(|v| py::truthy(v))
+        .or(dget(usage, "cached_tokens")?);
+    let mut cached = int_of(first)?;
     if cached == 0 {
         if let Some(hit) = vendor_cached(usage) {
             cached = hit;
         }
     }
-    cached
+    Ok(cached)
 }
 
 /// Every prompt token written to the cache (pricing.breakdown(...).writes).
-pub fn cache_writes(provider: Provider, usage: &Value) -> i64 {
-    let g = |k: &str| py::get(usage, k);
+pub fn cache_writes(provider: Provider, usage: &Value) -> PyResult<i64> {
     if provider == Provider::Anthropic {
-        let total = py::int_or_zero(g("cache_creation_input_tokens"));
-        let split = g("cache_creation").filter(|v| py::truthy(v));
-        let w1h = py::int_or_zero(split.and_then(|s| py::get(s, "ephemeral_1h_input_tokens")));
-        let w5m = match split {
-            Some(s) => py::int_or_zero(py::get(s, "ephemeral_5m_input_tokens")),
-            None => total - w1h,
+        int_of(dget(usage, "cache_read_input_tokens")?)?;
+        let total = int_of(dget(usage, "cache_creation_input_tokens")?)?;
+        let split = or_empty(dget(usage, "cache_creation")?);
+        let w1h = int_of(dget(&split, "ephemeral_1h_input_tokens")?)?;
+        let w5m = if py::truthy(&split) {
+            int_of(dget(&split, "ephemeral_5m_input_tokens")?)?
+        } else {
+            total - w1h
         };
-        return w5m + w1h;
+        int_of(dget(usage, "input_tokens")?)?;
+        int_of(dget(usage, "output_tokens")?)?;
+        return Ok(w5m + w1h);
     }
-    let has = |k: &str| usage.as_object().is_some_and(|o| o.contains_key(k));
-    let details = if !has("prompt_tokens") && has("input_tokens") {
-        g("input_tokens_details")
+    let details = if responses_usage(usage) {
+        int_of(dget(usage, "input_tokens")?)?;
+        int_of(dget(usage, "output_tokens")?)?;
+        or_empty(dget(usage, "input_tokens_details")?)
     } else {
-        g("prompt_tokens_details")
+        chat_prompt(usage)?;
+        int_of(dget(usage, "completion_tokens")?)?;
+        or_empty(dget(usage, "prompt_tokens_details")?)
     };
-    py::int_or_zero(
-        details
-            .filter(|d| py::truthy(d))
-            .and_then(|d| py::get(d, "cache_write_tokens")),
-    )
+    chat_cached(usage, &details)?;
+    let write = int_of(dget(&details, "cache_write_tokens")?)?;
+    // (_ttl_12h splits the writes and never raises; the sum is the same)
+    Ok(write)
 }
 
-pub fn completion_tokens(provider: Provider, usage: &Value) -> i64 {
-    let has = |k: &str| usage.as_object().is_some_and(|o| o.contains_key(k));
-    if provider == Provider::Anthropic || (!has("completion_tokens") && has("output_tokens")) {
-        return py::int_or_zero(py::get(usage, "output_tokens"));
+pub fn completion_tokens(provider: Provider, usage: &Value) -> PyResult<i64> {
+    if provider == Provider::Anthropic
+        || (!has(usage, "completion_tokens") && has(usage, "output_tokens"))
+    {
+        return int_of(dget(usage, "output_tokens")?);
     }
-    py::int_or_zero(py::get(usage, "completion_tokens"))
+    int_of(dget(usage, "completion_tokens")?)
 }
 
 /// `usage_facts`.
-pub fn usage_facts(f: &mut Facts, provider: Provider, usage: &Value, cache_write: i64) {
-    let created = py::get(usage, "cache_creation").filter(|c| py::truthy(c));
-    f.write_5m = py::int_or_zero(created.and_then(|c| py::get(c, "ephemeral_5m_input_tokens")));
-    f.write_1h = py::int_or_zero(created.and_then(|c| py::get(c, "ephemeral_1h_input_tokens")));
+pub fn usage_facts(
+    f: &mut Facts,
+    provider: Provider,
+    usage: &Value,
+    cache_write: i64,
+) -> PyResult<()> {
+    let created = or_empty(dget(usage, "cache_creation")?);
+    let write_5m = int_of(dget(&created, "ephemeral_5m_input_tokens")?)?;
+    let write_1h = int_of(dget(&created, "ephemeral_1h_input_tokens")?)?;
+    let prompt_tokens = normalize_usage(provider, usage)?.0;
+    let completion_tokens = completion_tokens(provider, usage)?;
+    f.write_5m = write_5m;
+    f.write_1h = write_1h;
     f.cache_write = cache_write;
-    f.prompt_tokens = normalize_usage(provider, usage).0;
-    f.completion_tokens = completion_tokens(provider, usage);
-    if provider == Provider::Anthropic && created.is_none() && f.cache_write != 0 {
+    f.prompt_tokens = prompt_tokens;
+    f.completion_tokens = completion_tokens;
+    if provider == Provider::Anthropic && !py::truthy(&created) && f.cache_write != 0 {
         f.write_5m = f.cache_write;
     }
+    Ok(())
 }

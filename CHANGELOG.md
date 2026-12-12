@@ -6,7 +6,7 @@
 
 - **An edge in Rust, part 2:** the turn record, sent to a collector. `Recorder::build` makes, from the body a gateway sent, its headers, the response and the clock, the record the Python edge makes, byte for byte on every fixture that is not streamed; `Sender` delivers records to `POST /api/v1/ingest` in the background as `transport.Sender` does.
 - **An edge in Rust, part 1** (`rust/prefixwise-edge`, not published): block extraction and fingerprints for Anthropic Messages and OpenAI Chat Completions and Responses, identical to the Python edge's on every conformance fixture. For gateways written in Rust, which cannot host the Python edge in their process.
-- **Edge conformance fixtures** (`tools/edge_fixtures.py`, `tests/edge_fixtures/`): 62 turns (Anthropic Messages, OpenAI Chat Completions and Responses) run through the Python edge with a fixed key, salt and clock, saved as the request, the response and the exact record the edge builds, byte for byte. They are what another edge has to match; `tests/test_edge_fixtures.py` fails when a change to the Python edge changes a record and the fixtures were not regenerated in the same pull request.
+- **Edge conformance fixtures** (`tools/edge_fixtures.py`, `tests/edge_fixtures/`): 70 turns (Anthropic Messages, OpenAI Chat Completions and Responses) run through the Python edge with a fixed key, salt and clock, saved as the request, the response and the exact record the edge builds, byte for byte. They are what another edge has to match; `tests/test_edge_fixtures.py` fails when a change to the Python edge changes a record and the fixtures were not regenerated in the same pull request.
 
 ## 0.16.0: 2026-12-11
 

@@ -1,25 +1,32 @@
 //! Records over the wire (transport.Sender): one background task with a bounded queue, batches to a collector's
 //! `POST /api/v1/ingest`, in the order they were queued.
 //!
-//! `send` never blocks and never fails the caller: when the queue is full the record is dropped and counted. A
-//! collector that is down (a transport error, 408, 429, 5xx) is retried with backoff (0.5, 1, 2, 4, 8 s; six
-//! attempts), then the batch is dropped and counted. A batch the collector refuses (400, 401, 413, a redirect) is
-//! dropped and counted at once: retrying cannot help. Each kind of trouble is printed to stderr once.
+//! `send` never blocks and never fails the caller: it takes no lock that the task holds while it does anything
+//! but count, and when the queue is full the record is dropped and counted. A collector that is down (a transport
+//! error, 408, 429, 5xx) is retried with backoff (0.5, 1, 2, 4, 8 s; six attempts), then the batch is dropped and
+//! counted. A batch the collector refuses (another 4xx, a redirect) is dropped and counted at once: retrying cannot
+//! help. Each kind of trouble is printed to stderr once. Every record queued ends up counted once: sent, rejected
+//! by the collector, or dropped (also when the sender is closed before it could send it).
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::TurnRecord;
+
 pub const INGEST_PATH: &str = "/api/v1/ingest";
 
 /// How the sender batches and retries. The defaults are the Python edge's.
 #[derive(Clone, Debug)]
 pub struct SenderConfig {
-    /// The collector's base URL (`http://collector:8081`).
+    /// The collector's base URL (`http://collector:8081`). Use `https://` beyond one host: the token and the
+    /// records travel as sent. The HTTP client honours `HTTPS_PROXY` / `HTTP_PROXY`, as the Python edge's does.
     pub url: String,
     /// `PREFIXWISE_COLLECTOR_TOKEN`, sent as `X-Prefixwise-Token`.
     pub token: Option<String>,
@@ -47,7 +54,7 @@ impl SenderConfig {
     }
 }
 
-/// What the sender has done so far.
+/// What the sender has done so far. `retries` counts failed attempts, as the Python edge's sender does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SenderStats {
     pub queued: u64,
@@ -57,29 +64,87 @@ pub struct SenderStats {
     pub duplicates: u64,
     pub retries: u64,
     pub failed_batches: u64,
+    /// Queued and not yet sent, refused or dropped.
+    pub pending: u64,
     pub last_error: Option<String>,
+}
+
+/// `Sender::spawn` was called outside a tokio runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoRuntime;
+
+impl std::fmt::Display for NoRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the prefixwise edge's sender must be started inside a tokio runtime")
+    }
+}
+
+impl std::error::Error for NoRuntime {}
+
+/// A lock that a panic elsewhere never makes unusable.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Default)]
 struct Shared {
-    stats: SenderStats,
-    /// Queued records that have been delivered, refused or dropped since.
-    settled: u64,
-    warned: HashSet<String>,
+    queued: AtomicU64,
+    sent: AtomicU64,
+    dropped: AtomicU64,
+    rejected: AtomicU64,
+    duplicates: AtomicU64,
+    retries: AtomicU64,
+    failed_batches: AtomicU64,
+    /// Queued records since delivered, rejected or dropped.
+    settled: AtomicU64,
+    /// close() was called: a batch being retried stops waiting between attempts (`wake` ends a wait under way).
+    closing: AtomicBool,
+    wake: tokio::sync::Notify,
+    /// close() stopped waiting for the task: what was left is counted there, and the task counts nothing more.
+    abandoned: AtomicBool,
+    last_error: Mutex<Option<String>>,
+    warned: Mutex<HashSet<String>>,
 }
 
 impl Shared {
-    fn warn(&mut self, kind: &str, msg: &str) {
-        if self.warned.insert(kind.to_string()) {
-            eprintln!("prefixwise-edge: {msg}");
+    /// One line per kind of trouble, written with no lock held and never panicking (a closed stderr).
+    fn warn(&self, kind: &str, msg: &str) {
+        let first = lock(&self.warned).insert(kind.to_string());
+        if first {
+            let _ = writeln!(std::io::stderr(), "prefixwise-edge: {msg}");
         }
+    }
+
+    fn error(&self, why: &str) {
+        *lock(&self.last_error) = Some(why.to_string());
+    }
+
+    /// `n` queued records reached an end. False when close() already counted them.
+    fn settle(&self, n: u64) -> bool {
+        if self.abandoned.load(Relaxed) {
+            return false;
+        }
+        self.settled.fetch_add(n, Relaxed);
+        true
+    }
+
+    fn drop_batch(&self, n: usize, kind: &str, why: &str, failed: bool) {
+        if !self.settle(n as u64) {
+            return;
+        }
+        self.dropped.fetch_add(n as u64, Relaxed);
+        if failed {
+            self.failed_batches.fetch_add(1, Relaxed);
+        }
+        self.error(why);
+        self.warn(kind, &format!("{n} record(s) not delivered: {why}"));
     }
 }
 
-/// Sends wire records (JSON text, as [`crate::TurnRecord::to_wire_string`] writes it) to a collector.
+/// Sends turn records to a collector.
 pub struct Sender {
     tx: Mutex<Option<mpsc::Sender<String>>>,
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<Shared>,
     task: Mutex<Option<JoinHandle<()>>>,
     url: String,
 }
@@ -87,22 +152,24 @@ pub struct Sender {
 enum Outcome {
     Delivered(Value),
     Retry(String),
-    Reject(String),
+    /// (the kind of refusal, its warning's key; why)
+    Reject(String, String),
 }
 
 impl Sender {
-    /// Starts the background task on the current tokio runtime (call it from inside one).
-    pub fn spawn(config: SenderConfig) -> Sender {
+    /// Starts the background task on the current tokio runtime; `Err` outside one.
+    pub fn spawn(config: SenderConfig) -> Result<Sender, NoRuntime> {
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| NoRuntime)?;
         let (tx, rx) = mpsc::channel(config.queue_size.max(1));
-        let shared = Arc::new(Mutex::new(Shared::default()));
+        let shared = Arc::new(Shared::default());
         let url = config.url.clone();
-        let task = tokio::spawn(run(config, rx, shared.clone()));
-        Sender {
+        let task = runtime.spawn(run(config, rx, shared.clone()));
+        Ok(Sender {
             tx: Mutex::new(Some(tx)),
             shared,
             task: Mutex::new(Some(task)),
             url,
-        }
+        })
     }
 
     pub fn url(&self) -> &str {
@@ -110,60 +177,83 @@ impl Sender {
     }
 
     /// Queues one record; false (and a count) when the queue is full or the sender is closed. Never blocks.
-    pub fn send(&self, record: String) -> bool {
-        let tx = self.tx.lock().ok().and_then(|t| t.clone());
-        let result = match tx {
-            Some(tx) => tx
-                .try_send(record)
-                .map_err(|e| matches!(e, mpsc::error::TrySendError::Full(_))),
-            None => Err(false),
+    pub fn send(&self, record: &TurnRecord) -> bool {
+        self.send_wire(record.to_wire_string())
+    }
+
+    /// The same, for a record already in its wire form ([`TurnRecord::to_wire_string`]). The collector refuses a
+    /// whole batch that holds anything else.
+    pub fn send_wire(&self, wire: String) -> bool {
+        let tx = lock(&self.tx).clone();
+        let s = &self.shared;
+        s.queued.fetch_add(1, Relaxed); // (before the queue: close() counts what is queued and not settled)
+        let full = match tx.map(|tx| tx.try_send(wire)) {
+            Some(Ok(())) => return true,
+            Some(Err(mpsc::error::TrySendError::Full(_))) => true,
+            _ => false,
         };
-        let mut s = self.shared.lock().expect("sender state");
-        match result {
-            Ok(()) => {
-                s.stats.queued += 1;
-                true
-            }
-            Err(full) => {
-                s.stats.dropped += 1;
-                if full {
-                    s.warn("full", "the send queue is full: records are being dropped (is the collector reachable?)");
-                }
-                false
-            }
+        s.queued.fetch_sub(1, Relaxed);
+        s.dropped.fetch_add(1, Relaxed);
+        if full {
+            s.warn(
+                "full",
+                "the send queue is full: records are being dropped (is the collector reachable?)",
+            );
         }
+        false
     }
 
     pub fn stats(&self) -> SenderStats {
-        self.shared.lock().expect("sender state").stats.clone()
+        let s = &self.shared;
+        SenderStats {
+            queued: s.queued.load(Relaxed),
+            sent: s.sent.load(Relaxed),
+            dropped: s.dropped.load(Relaxed),
+            rejected: s.rejected.load(Relaxed),
+            duplicates: s.duplicates.load(Relaxed),
+            retries: s.retries.load(Relaxed),
+            failed_batches: s.failed_batches.load(Relaxed),
+            pending: s
+                .queued
+                .load(Relaxed)
+                .saturating_sub(s.settled.load(Relaxed)),
+            last_error: lock(&s.last_error).clone(),
+        }
     }
 
-    /// Sends what is queued (for up to `timeout`), then stops. What could not be sent in time is counted as
-    /// dropped. A second close does nothing.
+    /// Sends what is queued (for up to `timeout`), then stops. Whatever was queued and not delivered by then (the
+    /// time ran out, or the task had ended early) is counted as dropped. A second close does nothing.
     pub async fn close(&self, timeout: Duration) {
-        let tx = self.tx.lock().ok().and_then(|mut t| t.take());
-        let Some(tx) = tx else { return };
+        let Some(tx) = lock(&self.tx).take() else {
+            return;
+        };
+        self.shared.closing.store(true, Relaxed);
+        self.shared.wake.notify_waiters();
         drop(tx); // the task drains the queue, then ends
-        let task = self.task.lock().ok().and_then(|mut t| t.take());
+        let task = lock(&self.task).take();
         if let Some(mut task) = task {
             if tokio::time::timeout(timeout, &mut task).await.is_err() {
                 task.abort();
-                let mut s = self.shared.lock().expect("sender state");
-                let left = s.stats.queued.saturating_sub(s.settled);
-                s.settled += left;
-                s.stats.dropped += left;
-                if left > 0 {
-                    s.warn(
-                        "close",
-                        &format!("{left} record(s) still queued at shutdown were not delivered"),
-                    );
-                }
             }
+        }
+        let s = &self.shared;
+        s.abandoned.store(true, Relaxed);
+        let left = s
+            .queued
+            .load(Relaxed)
+            .saturating_sub(s.settled.load(Relaxed));
+        if left > 0 {
+            s.settled.fetch_add(left, Relaxed);
+            s.dropped.fetch_add(left, Relaxed);
+            s.warn(
+                "close",
+                &format!("{left} record(s) still queued at shutdown were not delivered"),
+            );
         }
     }
 }
 
-async fn run(config: SenderConfig, mut rx: mpsc::Receiver<String>, shared: Arc<Mutex<Shared>>) {
+async fn run(config: SenderConfig, mut rx: mpsc::Receiver<String>, shared: Arc<Shared>) {
     let client = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none()) // a redirect would turn the POST into a GET
         .timeout(config.timeout)
@@ -172,10 +262,13 @@ async fn run(config: SenderConfig, mut rx: mpsc::Receiver<String>, shared: Arc<M
     {
         Ok(c) => c,
         Err(e) => {
-            shared
-                .lock()
-                .expect("sender state")
-                .warn("client", &format!("no HTTP client ({e}): nothing is sent"));
+            // No client, nothing can be sent: refuse more records and count what is queued as dropped.
+            rx.close();
+            let mut n = 0;
+            while rx.try_recv().is_ok() {
+                n += 1;
+            }
+            shared.drop_batch(n, "client", &format!("no HTTP client ({e})"), false);
             return;
         }
     };
@@ -202,10 +295,8 @@ async fn run(config: SenderConfig, mut rx: mpsc::Receiver<String>, shared: Arc<M
                 Err(_) => break,
             }
         }
-        if rx.is_closed() {
-            closing = true;
-        }
-        post(&client, &config, &batch, &shared, closing || rx.is_closed()).await;
+        closing = closing || rx.is_closed();
+        post(&client, &config, &batch, &shared, closing).await;
     }
 }
 
@@ -213,7 +304,7 @@ async fn post(
     client: &reqwest::Client,
     config: &SenderConfig,
     batch: &[String],
-    shared: &Mutex<Shared>,
+    s: &Shared,
     closing: bool,
 ) {
     let body = format!("{{\"records\": [{}]}}", batch.join(", "));
@@ -235,8 +326,13 @@ async fn post(
             Ok(r) => {
                 let status = r.status().as_u16();
                 if (200..300).contains(&status) {
-                    let text = r.text().await.unwrap_or_default();
-                    Outcome::Delivered(serde_json::from_str(&text).unwrap_or(Value::Null))
+                    // A reply cut short is retried (the collector skips records it already has: duplicates).
+                    match r.text().await {
+                        Ok(text) => {
+                            Outcome::Delivered(serde_json::from_str(&text).unwrap_or(Value::Null))
+                        }
+                        Err(e) => Outcome::Retry(format!("{e}")),
+                    }
                 } else if (300..400).contains(&status) {
                     let to = r
                         .headers()
@@ -244,26 +340,37 @@ async fn post(
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("")
                         .to_string();
-                    Outcome::Reject(format!("HTTP {status} redirect from {url} to {to}: point the edge at the final URL"))
+                    Outcome::Reject(
+                        format!("redirect:{status}"),
+                        format!("HTTP {status} redirect from {url} to {to}: point the edge at the final URL"),
+                    )
                 } else if matches!(status, 408 | 429 | 500 | 502 | 503 | 504) {
                     Outcome::Retry(format!("HTTP {status}"))
                 } else {
-                    Outcome::Reject(format!("HTTP {status} from {url}"))
+                    Outcome::Reject(
+                        format!("refused:{status}"),
+                        format!("HTTP {status} from {url}"),
+                    )
                 }
             }
         };
         match outcome {
             Outcome::Delivered(reply) => {
+                let n = batch.len() as u64;
+                if !s.settle(n) {
+                    return; // counted as dropped at close; delivered after all, but not counted twice
+                }
                 let rejected = reply
                     .get("rejected")
                     .and_then(Value::as_array)
-                    .map_or(0, |r| r.len()) as u64;
-                let duplicates = reply.get("duplicates").and_then(Value::as_u64).unwrap_or(0);
-                let mut s = shared.lock().expect("sender state");
-                s.settled += batch.len() as u64;
-                s.stats.sent += batch.len() as u64 - rejected.min(batch.len() as u64);
-                s.stats.rejected += rejected;
-                s.stats.duplicates += duplicates;
+                    .map_or(0, |r| r.len());
+                let rejected = (rejected as u64).min(n);
+                s.sent.fetch_add(n - rejected, Relaxed);
+                s.rejected.fetch_add(rejected, Relaxed);
+                let duplicates = crate::py::int_of(reply.get("duplicates"))
+                    .unwrap_or(0)
+                    .max(0) as u64;
+                s.duplicates.fetch_add(duplicates, Relaxed);
                 if rejected > 0 {
                     let first = reply["rejected"][0]
                         .get("error")
@@ -276,44 +383,35 @@ async fn post(
                 }
                 return;
             }
-            Outcome::Reject(why) => {
-                drop_batch(shared, batch.len(), &why, false);
+            Outcome::Reject(kind, why) => {
+                s.drop_batch(batch.len(), &kind, &why, false);
                 return;
             }
             Outcome::Retry(why) => {
+                s.retries.fetch_add(1, Relaxed);
+                s.error(&why);
                 error = why;
-                let mut s = shared.lock().expect("sender state");
-                s.stats.retries += 1;
-                s.stats.last_error = Some(error.clone());
             }
         }
         if attempt + 1 < attempts {
-            if closing {
+            if closing || s.closing.load(Relaxed) {
                 break; // shutting down: no backoff on the drain budget
             }
             let wait = config
                 .backoff
                 .saturating_mul(1 << attempt.min(16))
                 .min(Duration::from_secs(8));
-            tokio::time::sleep(wait).await;
+            let woken = s.wake.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable(); // (registered before the flag is read: a close in between still wakes it)
+            if !s.closing.load(Relaxed) {
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = woken => {}
+                }
+            }
         }
     }
-    drop_batch(
-        shared,
-        batch.len(),
-        &format!("gave up after {made} attempt(s) ({error})"),
-        true,
-    );
-}
-
-fn drop_batch(shared: &Mutex<Shared>, n: usize, why: &str, failed: bool) {
-    let mut s = shared.lock().expect("sender state");
-    s.settled += n as u64;
-    s.stats.dropped += n as u64;
-    s.stats.last_error = Some(why.to_string());
-    if failed {
-        s.stats.failed_batches += 1;
-    }
-    let kind = format!("drop:{}", why.split(' ').next().unwrap_or(""));
-    s.warn(&kind, &format!("{n} record(s) not delivered: {why}"));
+    let why = format!("gave up after {made} attempt(s) ({error})");
+    s.drop_batch(batch.len(), "gave-up", &why, true);
 }

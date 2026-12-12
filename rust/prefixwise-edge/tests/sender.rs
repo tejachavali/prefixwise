@@ -90,9 +90,9 @@ async fn records_arrive_in_order_in_one_batch_with_the_token() {
     let c = collector(vec![200]).await;
     let mut cfg = config(&c.url);
     cfg.token = Some("secret-token".into());
-    let sender = Sender::spawn(cfg);
+    let sender = Sender::spawn(cfg).unwrap();
     for i in 0..5 {
-        assert!(sender.send(record(i)));
+        assert!(sender.send_wire(record(i)));
     }
     sender.close(Duration::from_secs(5)).await;
     let bodies = c.bodies.lock().unwrap();
@@ -118,9 +118,9 @@ async fn a_full_batch_is_sent_without_waiting_and_the_rest_follows() {
     let c = collector(vec![200]).await;
     let mut cfg = config(&c.url);
     cfg.batch_size = 3;
-    let sender = Sender::spawn(cfg);
+    let sender = Sender::spawn(cfg).unwrap();
     for i in 0..7 {
-        sender.send(record(i));
+        sender.send_wire(record(i));
     }
     sender.close(Duration::from_secs(5)).await;
     let sizes: Vec<usize> = c
@@ -137,8 +137,8 @@ async fn a_full_batch_is_sent_without_waiting_and_the_rest_follows() {
 #[tokio::test]
 async fn a_collector_that_is_down_is_retried_with_backoff_until_it_answers() {
     let c = collector(vec![503, 502, 200]).await;
-    let sender = Sender::spawn(config(&c.url));
-    sender.send(record(1));
+    let sender = Sender::spawn(config(&c.url)).unwrap();
+    sender.send_wire(record(1));
     tokio::time::sleep(Duration::from_millis(400)).await;
     let stats = sender.stats();
     assert_eq!((stats.sent, stats.retries, stats.dropped), (1, 2, 0));
@@ -149,9 +149,9 @@ async fn a_collector_that_is_down_is_retried_with_backoff_until_it_answers() {
 #[tokio::test]
 async fn a_refused_batch_is_dropped_at_once_and_counted() {
     let c = collector(vec![401]).await;
-    let sender = Sender::spawn(config(&c.url));
-    sender.send(record(1));
-    sender.send(record(2));
+    let sender = Sender::spawn(config(&c.url)).unwrap();
+    sender.send_wire(record(1));
+    sender.send_wire(record(2));
     tokio::time::sleep(Duration::from_millis(300)).await;
     let stats = sender.stats();
     assert_eq!(
@@ -172,8 +172,8 @@ async fn a_batch_that_never_gets_through_is_dropped_after_its_last_attempt() {
     let c = collector(vec![500]).await;
     let mut cfg = config(&c.url);
     cfg.max_attempts = 3;
-    let sender = Sender::spawn(cfg);
-    sender.send(record(1));
+    let sender = Sender::spawn(cfg).unwrap();
+    sender.send_wire(record(1));
     tokio::time::sleep(Duration::from_millis(400)).await;
     let stats = sender.stats();
     assert_eq!(
@@ -188,9 +188,9 @@ async fn a_full_queue_drops_and_counts_and_never_blocks() {
     let mut cfg = config("http://127.0.0.1:9");
     cfg.queue_size = 4;
     cfg.max_attempts = 1;
-    let sender = Sender::spawn(cfg);
+    let sender = Sender::spawn(cfg).unwrap();
     let start = std::time::Instant::now();
-    let accepted = (0..1000).filter(|i| sender.send(record(*i))).count();
+    let accepted = (0..1000).filter(|i| sender.send_wire(record(*i))).count();
     assert!(
         start.elapsed() < Duration::from_millis(200),
         "send blocked: {:?}",
@@ -203,9 +203,66 @@ async fn a_full_queue_drops_and_counts_and_never_blocks() {
 #[tokio::test]
 async fn a_closed_sender_refuses_and_counts() {
     let c = collector(vec![200]).await;
-    let sender = Sender::spawn(config(&c.url));
+    let sender = Sender::spawn(config(&c.url)).unwrap();
     sender.close(Duration::from_secs(1)).await;
-    assert!(!sender.send(record(1)));
+    assert!(!sender.send_wire(record(1)));
     assert_eq!(sender.stats().dropped, 1);
     sender.close(Duration::from_secs(1)).await; // a second close does nothing
+}
+
+#[test]
+fn outside_a_tokio_runtime_the_sender_says_so_rather_than_panicking() {
+    assert!(Sender::spawn(SenderConfig::new("http://127.0.0.1:9")).is_err());
+}
+
+#[tokio::test]
+async fn a_close_that_runs_out_of_time_counts_every_record_once() {
+    // A collector that never answers: the drain cannot finish within the close's time.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let (sock, _) = listener.accept().await.unwrap();
+            held.push(sock); // read nothing, answer nothing
+        }
+    });
+    let mut cfg = config(&url);
+    cfg.batch_size = 2;
+    let sender = Sender::spawn(cfg).unwrap();
+    for i in 0..5 {
+        sender.send_wire(record(i));
+    }
+    sender.close(Duration::from_millis(300)).await;
+    let s = sender.stats();
+    assert_eq!(s.queued, 5);
+    assert_eq!(s.sent + s.rejected + s.dropped, 5, "{s:?}");
+    tokio::time::sleep(Duration::from_millis(200)).await; // the aborted task counts nothing more
+    let after = sender.stats();
+    assert_eq!(after.sent + after.rejected + after.dropped, 5, "{after:?}");
+}
+
+#[tokio::test]
+async fn closing_while_a_collector_is_down_does_not_wait_out_the_backoff() {
+    // As the Python edge's sender: once closing, a failing batch gets no more waits; the rest get one attempt.
+    let c = collector(vec![503]).await;
+    let sender = Sender::spawn(config_with_backoff(&c.url, Duration::from_secs(2))).unwrap();
+    sender.send_wire(record(1));
+    tokio::time::sleep(Duration::from_millis(200)).await; // the first attempt failed: now in its backoff
+    sender.send_wire(record(2));
+    let start = std::time::Instant::now();
+    sender.close(Duration::from_secs(5)).await;
+    assert!(
+        start.elapsed() < Duration::from_millis(1500),
+        "close took {:?}",
+        start.elapsed()
+    );
+    let s = sender.stats();
+    assert_eq!((s.dropped, s.pending), (2, 0), "{s:?}");
+}
+
+fn config_with_backoff(url: &str, backoff: Duration) -> SenderConfig {
+    let mut c = config(url);
+    c.backoff = backoff;
+    c
 }

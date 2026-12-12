@@ -5,9 +5,10 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::blocks::{extract_blocks, Api, Provider};
-use crate::facts::{body_facts, cache_writes, usage_facts};
+use crate::facts::{body_facts, cache_writes, normalize_usage, usage_facts};
+use crate::fingerprint::BlockFingerprint;
 use crate::fingerprint::{cache_markers, hex, Fingerprinter, SegmentSalt};
-use crate::py;
+use crate::py::{self, dget, or_empty, PyResult};
 use crate::record::{owner_label, params, TurnRecord};
 
 /// The edge's name and version on its records unless the gateway names its own.
@@ -49,6 +50,8 @@ impl Response {
     }
 
     /// An answer that failed for a reason the payload does not carry (a stream cut short, a client that left).
+    /// `error` is a label (`upstream_dropped`, `client_disconnected`, an error event's type), never a message: one
+    /// that is not a plain label is recorded as `upstream_error`, so no text can ride in it.
     pub fn failed(status: u16, error: &str) -> Response {
         Response {
             status,
@@ -251,9 +254,10 @@ impl Recorder {
         let judged = judge_body.as_ref().unwrap_or(&forward);
         let thread_lane = thread.is_some();
 
-        let given_key = header("x-api-key")
-            .or_else(|| header("api-key"))
-            .or_else(|| header("authorization"));
+        let nonempty = |name: &str| header(name).filter(|v| !v.is_empty());
+        let given_key = nonempty("x-api-key")
+            .or_else(|| nonempty("api-key"))
+            .or_else(|| nonempty("authorization"));
         let credential = hex(&Sha256::digest(given_key.unwrap_or("").as_bytes()))[..12].to_string();
         let facts_model = match body.as_object().and_then(|o| o.get("model")) {
             None => String::new(),
@@ -276,11 +280,8 @@ impl Recorder {
 
         // -- the response (finalize / record_failure) --
         let status = turn.response.status as i64;
-        let payload = match &turn.response.payload {
-            p @ Value::Object(_) => p.clone(),
-            _ => Value::Object(Map::new()),
-        };
-        let failed = status >= 400 || turn.response.error.is_some();
+        let payload = turn.response.payload.clone();
+        let mut failed = status >= 400 || turn.response.error.is_some();
         let mut usage = Value::Object(Map::new());
         let mut blocks = Vec::new();
         let mut error = None;
@@ -290,50 +291,69 @@ impl Recorder {
                 Some(e @ Value::Object(_)) => e.clone(),
                 _ => Value::Object(Map::new()),
             };
-            let kind = turn.response.error.clone().unwrap_or_else(|| {
-                py::get(&err, "type")
-                    .filter(|t| py::truthy(t))
-                    .map(py::str_of)
-                    .unwrap_or_else(|| format!("http_{status}"))
-            });
+            let kind = turn
+                .response
+                .error
+                .as_deref()
+                .map(failure_label)
+                .unwrap_or_else(|| {
+                    py::get(&err, "type")
+                        .filter(|t| py::truthy(t))
+                        .map(py::str_of)
+                        .unwrap_or_else(|| format!("http_{status}"))
+                });
             error = Some(kind.chars().take(80).collect());
         } else {
-            usage = py::get(&payload, "usage")
-                .filter(|u| py::truthy(u))
-                .cloned()
-                .unwrap_or(Value::Object(Map::new()));
-            let pairs = extract_blocks(judged, provider);
-            blocks = self.fingerprinter.fingerprint_blocks(&pairs);
-            if thread_lane {
-                for ((role, value), fp) in pairs.iter().zip(blocks.iter_mut()) {
-                    if role == "messages"
-                        && py::get(value, "role").and_then(Value::as_str) == Some("assistant")
-                    {
-                        fp.rendered = self.fingerprinter.rendered_hash(value);
+            // finalize, then _record. A response Python cannot read (a payload that is not an object, a usage
+            // value its int() refuses) makes the Python edge record the turn as `not_recorded` instead: so here.
+            let mut read = || -> PyResult<(Value, Vec<BlockFingerprint>)> {
+                let mut usage = or_empty(dget(&payload, "usage")?);
+                normalize_usage(provider, &usage)?;
+                let pairs = extract_blocks(judged, provider);
+                let mut blocks = self.fingerprinter.fingerprint_blocks(&pairs);
+                if thread_lane {
+                    for ((role, value), fp) in pairs.iter().zip(blocks.iter_mut()) {
+                        if role == "messages"
+                            && py::get(value, "role").and_then(Value::as_str) == Some("assistant")
+                        {
+                            fp.rendered = self.fingerprinter.rendered_hash(value);
+                        }
                     }
                 }
-            }
-            if provider == Provider::Anthropic {
-                if let Some(entry) = fallback_entry(&payload) {
-                    let answered = py::get(&entry, "model")
-                        .filter(|m| py::truthy(m))
-                        .or_else(|| py::get(&payload, "model").filter(|m| py::truthy(m)))
-                        .map(py::str_of);
-                    fallback = Some(answered.unwrap_or_default());
-                    if let (Some(u), Some(e)) = (usage.as_object_mut(), entry.as_object()) {
-                        for k in USAGE_COUNTS {
-                            if let Some(v) = e.get(k) {
-                                u.insert(k.into(), v.clone());
+                if provider == Provider::Anthropic {
+                    if let Some(entry) = fallback_entry(&payload) {
+                        let answered = py::get(&entry, "model")
+                            .filter(|m| py::truthy(m))
+                            .or_else(|| py::get(&payload, "model").filter(|m| py::truthy(m)))
+                            .map(py::str_of);
+                        fallback = Some(answered.unwrap_or_default());
+                        if let (Some(u), Some(e)) = (usage.as_object_mut(), entry.as_object()) {
+                            let mut merged = false;
+                            for k in USAGE_COUNTS {
+                                if let Some(v) = e.get(k) {
+                                    u.insert(k.into(), v.clone());
+                                    merged = true;
+                                }
+                            }
+                            if merged {
+                                normalize_usage(provider, &usage)?;
                             }
                         }
                     }
                 }
+                let writes = cache_writes(provider, &usage)?;
+                if py::truthy(&usage) {
+                    usage_facts(&mut facts, provider, &usage, writes)?;
+                }
+                Ok((usage, blocks))
+            };
+            match read() {
+                Ok((u, b)) => (usage, blocks) = (u, b),
+                Err(_) => {
+                    failed = true;
+                    error = Some("not_recorded".to_string());
+                }
             }
-        }
-        // _record
-        if py::truthy(&usage) {
-            let writes = cache_writes(provider, &usage);
-            usage_facts(&mut facts, provider, &usage, writes);
         }
         facts.done_at = Some(turn.done_at);
         let fell_back = fallback.as_deref().is_some_and(|f| !f.is_empty());
@@ -342,10 +362,10 @@ impl Recorder {
         } else {
             ctx_model.clone()
         };
-        let response_model = if failed {
-            None
-        } else if fell_back {
+        let response_model = if fell_back {
             Some(model.clone())
+        } else if failed {
+            None
         } else {
             py::get(&payload, "model")
                 .filter(|m| py::truthy(m))
@@ -412,6 +432,20 @@ impl Recorder {
             overhead_ms: turn.overhead_ms,
             done_at: turn.done_at,
         }
+    }
+}
+
+/// A failure's label as recorded: letters, digits and `_ . : -`, 80 characters at most; anything else is
+/// `upstream_error`.
+fn failure_label(label: &str) -> String {
+    let plain = (1..=80).contains(&label.len())
+        && label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'));
+    if plain {
+        label.to_string()
+    } else {
+        "upstream_error".to_string()
     }
 }
 
@@ -484,10 +518,14 @@ fn has_cache_breakpoint(body: &Value) -> bool {
 
 /// `cache_ttl_seconds`: the cache lifetime that applies to this request, or None if not known.
 fn cache_ttl_seconds(provider: Provider, body: &Value, header: Option<&str>) -> Option<f64> {
-    if let Some(raw) = header.filter(|h| !h.is_empty()) {
-        if let Ok(x) = raw.trim().parse::<f64>() {
-            return Some(x);
-        }
+    // Python's float(): `1_000`, digits of any script. A value that is not finite (nan, inf) is ignored here; the
+    // Python edge would write it as NaN or Infinity, which JSON from this crate cannot hold.
+    if let Some(x) = header
+        .filter(|h| !h.is_empty())
+        .and_then(py::float_str)
+        .filter(|x| x.is_finite())
+    {
+        return Some(x);
     }
     match provider {
         Provider::Anthropic => {
@@ -533,6 +571,16 @@ pub fn random_uuid() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_label_carries_no_text() {
+        assert_eq!(failure_label("upstream_dropped"), "upstream_dropped");
+        assert_eq!(failure_label("overloaded_error"), "overloaded_error");
+        assert_eq!(
+            failure_label("Your prompt about Acme's merger was refused"),
+            "upstream_error"
+        );
+    }
 
     #[test]
     fn a_random_request_id_is_a_v4_uuid() {

@@ -20,7 +20,7 @@ pub use edge::{random_uuid, unix_seconds, Recorder, Response, Turn, DEFAULT_EDGE
 pub use facts::Facts;
 pub use fingerprint::{BlockFingerprint, Fingerprinter, SegmentSalt};
 pub use record::{TurnRecord, RECORD_VERSION};
-pub use sender::{Sender, SenderConfig, SenderStats, INGEST_PATH};
+pub use sender::{NoRuntime, Sender, SenderConfig, SenderStats, INGEST_PATH};
 
 /// Every block of a request, fingerprinted: what the edge records for its prompt.
 pub fn fingerprint_request(
