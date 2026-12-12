@@ -12,7 +12,10 @@ import pytest
 
 from prefixwise.collector import Collector
 from prefixwise.intake import Intake
-from prefixwise.intake_pool import IntakePool, partition_key
+import os
+import signal
+
+from prefixwise.intake_pool import IntakePool, Partitioner, partition_key
 from prefixwise.ledger import Ledger
 from prefixwise.pricing import PriceTable
 from test_gateway_import import T0, _response
@@ -107,14 +110,111 @@ def test_close_judges_what_is_held(tmp_path):
     assert len(_rows(led)) == len(copies)
 
 
-def test_a_copy_that_is_not_one_is_rejected_in_the_collectors_process(tmp_path):
+def test_a_copy_that_is_not_one_is_rejected_and_counted(tmp_path):
     led = Ledger(str(tmp_path / "l.db"))
     pool = IntakePool(Collector(led, PriceTable.load()), workers=2, hmac_key=b"k")
     try:
-        assert pool.offer([{"request": {}}, "not a copy"])["rejected"] == 2
-        assert pool.stats()["rejected"] == 2
+        assert pool.offer([{"request": {}}, "not a copy"])["rejected"] == 1  # (not an object: here)
+        end = time.monotonic() + 10
+        while pool.stats()["rejected"] < 2 and time.monotonic() < end:  # (no request body: in its worker)
+            time.sleep(0.05)
+        assert pool.stats()["rejected"] == 2 and pool.stats()["held"] == 0
     finally:
         pool.close()
+
+
+def test_a_body_sent_as_a_string_is_partitioned_and_judged_as_an_object_is(tmp_path):
+    import json
+    copies = _copies(4)
+    for c in copies:  # as prefixwise-copy sends them
+        c["request"], c["response"] = json.dumps(c["request"]), json.dumps(c["response"])
+        c["request_headers"] = {}
+    assert len({partition_key(c) for c in copies[0::4]}) == 1  # one conversation's turns (interleaved by 4)
+    led = Ledger(str(tmp_path / "l.db"))
+    pool = IntakePool(Collector(led, PriceTable.load()), workers=2, window=0.2, hmac_key=b"k")
+    try:
+        pool.offer(copies)
+        s = _settle(pool, len(copies))
+    finally:
+        pool.close()
+    assert s["judged"] == len(copies)
+
+
+def _chat(c, system="You are a helpful assistant."):
+    return {"provider": "openai", "start_time": T0 + c, "end_time": T0 + c + 1, "status": 200,
+            "request": {"model": "gpt-5.6", "messages": [{"role": "system", "content": system},
+                                                         {"role": "user", "content": f"conversation {c}"}]},
+            "response": {"id": f"chatcmpl-{c}", "usage": {"prompt_tokens": 10, "completion_tokens": 1}}}
+
+
+def test_conversations_that_share_a_system_prompt_are_spread_over_the_workers():
+    """OpenAI chat: messages[0] is the system prompt every conversation shares; the conversation is its first
+    message after it."""
+    p = Partitioner(4)
+    assert len({p.worker(_chat(c)) for c in range(50)}) == 4
+
+
+def _responses(turn, previous=None):
+    body = {"model": "gpt-5.6", "input": [{"role": "user", "content": f"turn {turn}"}]}
+    if previous:
+        body["previous_response_id"] = previous
+    return {"provider": "openai", "start_time": T0 + turn, "end_time": T0 + turn + 1, "status": 200,
+            "request": body, "response": {"id": f"resp_{turn}", "object": "response",
+                                          "usage": {"input_tokens": 10, "output_tokens": 1}}}
+
+
+def test_a_responses_turn_goes_to_the_worker_of_the_response_it_continues():
+    """A Responses turn that continues one (previous_response_id) carries only its new items: it is routed to the
+    worker that judged its parent, which can stitch it."""
+    p = Partitioner(4)
+    for start in range(8):  # several conversations, so a mistake would show
+        first = _responses(start * 10)
+        w = p.worker(first)
+        prev = f"resp_{start * 10}"
+        for t in range(1, 4):
+            turn = _responses(start * 10 + t, previous=prev)
+            assert p.worker(turn) == w
+            prev = f"resp_{start * 10 + t}"
+
+
+def test_a_worker_that_dies_is_replaced_and_what_it_held_is_counted_lost(tmp_path):
+    led = Ledger(str(tmp_path / "l.db"))
+    pool = IntakePool(Collector(led, PriceTable.load()), workers=2, window=30.0, hmac_key=b"k")
+    try:
+        copies = _copies(6)
+        pool.offer(copies)
+        end = time.monotonic() + 10
+        while sum(s.get("received", 0) for s, _ in pool._worker) < len(copies) and time.monotonic() < end:
+            time.sleep(0.05)
+        held = pool._worker[0][0]["held"]
+        assert held > 0
+        os.kill(pool._procs[0].pid, signal.SIGKILL)
+        end = time.monotonic() + 10
+        while pool.stats()["restarts"] < 1 and time.monotonic() < end:
+            time.sleep(0.05)
+        s = pool.stats()
+        assert s["restarts"] == 1 and s["lost"] == held
+        assert pool._procs[0].is_alive()
+        later = _copies(6)
+        for c in later:
+            c["start_time"] += 1000
+            c["end_time"] += 1000
+        pool.offer(later)  # the dead worker's conversations are judged again, by its replacement
+    finally:
+        pool.close(timeout=40)
+    assert len(_rows(led)) == 2 * len(copies) - held
+
+
+def test_close_ends_even_when_a_worker_died_with_its_inbox_full(tmp_path):
+    led = Ledger(str(tmp_path / "l.db"))
+    pool = IntakePool(Collector(led, PriceTable.load()), workers=2, window=60.0, hmac_key=b"k")
+    os.kill(pool._procs[0].pid, signal.SIGKILL)
+    pool._procs[0].join(5)
+    for _ in range(50):  # fill what the dead worker's inbox can buffer
+        pool.offer(_copies(20))
+    start = time.monotonic()
+    pool.close(timeout=2)
+    assert time.monotonic() - start < 10
 
 
 def test_one_worker_is_the_one_process_intake(tmp_path):

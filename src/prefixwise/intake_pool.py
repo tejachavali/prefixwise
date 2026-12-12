@@ -5,16 +5,18 @@ cost is the edge's work, reading the request and fingerprinting it (about 80%), 
 beyond one core the work is split as a fleet of edges splits it (2 workers on 2 cores kept up with 1,300 a second,
 3 on 3 with 1,800: the collector's own process is then the limit):
 
-- the collector's process takes the copies (HTTP), checks each is one, and hands it to a worker chosen by its
-  conversation (`partition_key`: the session it names, else its opening message), so a conversation's copies are
-  always judged in order, by one worker;
+- the collector's process takes the copies (HTTP) and hands each to a worker chosen by its conversation
+  (`Partitioner`: the session it names, read without its body; else the body's own session or user; else the
+  first message after the system prompt; a Responses turn that continues another goes to its parent's worker), so
+  a conversation's copies are always judged in order, by one worker, which also checks each is a copy;
 - each worker is a process running the one-process intake (prefixwise.intake.Intake: the window, the order of the
   calls' own times, the proxy's prepare and finalize) with a collector that is a `RemoteCollector`: the turn
   records it builds are sent back to the collector's process;
 - the collector's process classifies the records and writes the ledger (`Collector.ingest_many`), as it does for
   any edge's.
 
-Every hop is bounded and never waits: a worker with `queue_size / N` copies outstanding takes no more (the copy is
+A worker that dies (killed, out of memory) is started again within a quarter of a second; the copies it held are
+counted lost (`/health` intake.lost, intake.restarts). Every hop is bounded and never waits: a worker with `queue_size / N` copies outstanding takes no more (the copy is
 dropped and counted), as does a worker's own intake, and a worker whose records cannot be handed back drops them
 and counts them. What one worker knows about other conversations' calls (a prefix another session wrote, a request
 sent while another with its prefix was in flight) is that worker's own, as for each edge of a fleet.
@@ -29,12 +31,17 @@ import sys
 import threading
 import time
 import zlib
+from collections import OrderedDict
 
 from .gateway_import import HEADER_KEYS, _get, _json
-from .intake import Intake, copy_entry
+from .intake import Intake
 
 SESSION_HEADERS = ("x-prefixwise-session-id", "x-session-id", "session-id", "thread-id", "x-claude-code-session-id")
 REQUEST_KEYS = ("request", "request_body", "body")
+RESPONSE_KEYS = ("response", "response_body")
+SYSTEM_ROLES = ("system", "developer")
+PARENTS = 200_000  # Responses ids remembered, to route a turn that continues one to its parent's worker
+WATCH_SECONDS = 0.25  # how often the workers are checked for life
 STATS_SECONDS = 0.2
 INBOX = 256  # offers waiting for a worker (each a list of copies; the copies are bounded per worker below)
 OUTBOX = 256  # record batches waiting for the collector's process
@@ -61,33 +68,82 @@ def _text(content) -> str:
     return ""
 
 
-def partition_key(raw: dict) -> str:
-    """Which conversation a copy belongs to, as far as the copy says it without being judged: the session its
-    headers or fields name, else its body's own (session_id, the metadata's user_id, user), else the text of its
-    opening message (which every later turn of the conversation sends again; cache markers are not text)."""
+def _session(raw: dict) -> str | None:
+    """The session a copy names in its headers or its own fields, without reading its body."""
     headers = _get(raw, HEADER_KEYS)
     if isinstance(headers, dict):
         lowered = {str(k).lower(): v for k, v in headers.items()}
         for name in SESSION_HEADERS:
             v = lowered.get(name)
             if isinstance(v, str) and v:
-                return "h:" + v
-    if isinstance(raw.get("session_id"), str) and raw["session_id"]:
-        return "h:" + raw["session_id"]
+                return v
+    v = raw.get("session_id")
+    return v if isinstance(v, str) and v else None
+
+
+def _opening(items) -> str:
+    """A conversation's identity from its items: the text of its first message that is not a system or developer
+    message (many conversations share their system prompt; cache markers are not text)."""
+    if isinstance(items, str):
+        return items[:1024]
+    if not isinstance(items, list):
+        return ""
+    for item in items:
+        if isinstance(item, dict) and item.get("role") not in SYSTEM_ROLES:
+            return _text(item.get("content", item.get("parts")))[:1024]
+    return ""
+
+
+def partition_key(raw: dict) -> str:
+    """Which conversation a copy belongs to, as far as the copy says without being judged: the session its headers
+    or fields name (its body is not read then); else its body's own (session_id, the metadata's user_id, user);
+    else the text of its first message after the system prompt (every later turn sends it again). A Responses
+    turn that continues another (previous_response_id) carries only its new items: `Partitioner` routes it to its
+    parent's worker; this key is the parent's id."""
+    session = _session(raw)
+    if session is not None:
+        return "h:" + session
     body = _json(_get(raw, REQUEST_KEYS))
     if not isinstance(body, dict):
         return ""
-    for v in (body.get("session_id"), (body.get("metadata") or {}).get("user_id")
-              if isinstance(body.get("metadata"), dict) else None, body.get("user")):
+    metadata = body.get("metadata")
+    for v in (body.get("session_id"), metadata.get("user_id") if isinstance(metadata, dict) else None,
+              body.get("user")):
         if isinstance(v, str) and v:
             return "b:" + v
-    items = body.get("messages") or body.get("input") or body.get("contents")
-    if isinstance(items, list) and items and isinstance(items[0], dict):
-        first = items[0]
-        return "o:" + _text(first.get("content", first.get("parts")))[:1024]
-    if isinstance(items, str):
-        return "o:" + items[:1024]
-    return ""
+    parent = body.get("previous_response_id")
+    if isinstance(parent, str) and parent:
+        return "r:" + parent
+    return "o:" + _opening(body.get("messages") or body.get("input") or body.get("contents"))
+
+
+def _response_id(raw: dict) -> str | None:
+    response = _json(_get(raw, RESPONSE_KEYS))
+    rid = response.get("id") if isinstance(response, dict) else None
+    return rid if isinstance(rid, str) and rid else None
+
+
+class Partitioner:
+    """Which worker judges a copy: by `partition_key`, so a conversation is judged in order by one worker; a
+    Responses turn that continues another goes to the worker that judged that one (its id is remembered, the
+    latest PARENTS of them), so the worker can stitch it."""
+
+    def __init__(self, workers: int):
+        self.workers = workers
+        self._parents: OrderedDict = OrderedDict()
+
+    def worker(self, raw: dict) -> int:
+        key = partition_key(raw)
+        i = self._parents.get(key[2:]) if key.startswith("r:") else None
+        if i is None:
+            i = zlib.crc32(key.encode("utf-8", "surrogatepass")) % self.workers
+        if not key.startswith("h:"):  # (a session named: its turns go by it; no ids to remember)
+            rid = _response_id(raw)
+            if rid is not None:
+                self._parents[rid] = i
+                while len(self._parents) > PARENTS:
+                    self._parents.popitem(last=False)
+        return i
 
 
 class _QueueBackend:
@@ -197,18 +253,20 @@ class IntakePool:
         options = {"window": self.window, "queue_size": self.per_worker,
                    "max_bytes": max(1, (one.MAX_BYTES if max_bytes is None else max_bytes) // self.workers),
                    "hmac_key": hmac_key, "prices": prices, "close_timeout": close_timeout}
-        ctx = multiprocessing.get_context("spawn")  # (no fork of a process with threads)
-        self._outbox = ctx.Queue(OUTBOX)
-        self._inboxes = [ctx.Queue(INBOX) for _ in range(self.workers)]
-        self._procs = [ctx.Process(target=_work, args=(i, self._inboxes[i], self._outbox, options),
-                                   name=f"prefixwise-intake-{i}", daemon=True) for i in range(self.workers)]
-        for p in self._procs:
-            p.start()
+        self._ctx = multiprocessing.get_context("spawn")  # (no fork of a process with threads)
+        self._options = options
+        self._outbox = self._ctx.Queue(OUTBOX)
+        self._inboxes: list = [None] * self.workers
+        self._procs: list = [None] * self.workers
+        for i in range(self.workers):
+            self._start(i)
+        self._partitioner = Partitioner(self.workers)
         self._lock = threading.Lock()
-        self._counts = {"received": 0, "rejected": 0, "dropped": 0}
+        self._counts = {"received": 0, "rejected": 0, "dropped": 0, "lost": 0, "restarts": 0}
         self._handed = [0] * self.workers  # copies handed to each worker
         self._worker = [({}, {}) for _ in range(self.workers)]  # each worker's last (intake stats, sender stats)
         self._ingested = 0  # records written here
+        self._sent_base = 0  # records that replaced workers had sent back
         self._errors = 0
         self._bye: set[int] = set()
         self._stop = threading.Event()
@@ -216,6 +274,41 @@ class IntakePool:
         self._warned: set[str] = set()
         self._drain = threading.Thread(target=self._run, name="prefixwise-intake-records", daemon=True)
         self._drain.start()
+
+    def _start(self, i: int) -> None:
+        """Worker i, with a new inbox. The inbox's feeder never holds up this process's exit: a worker that died
+        with its pipe full would otherwise hang it (what was in it is counted lost)."""
+        inbox = self._ctx.Queue(INBOX)
+        inbox.cancel_join_thread()
+        proc = self._ctx.Process(target=_work, args=(i, inbox, self._outbox, self._options),
+                                 name=f"prefixwise-intake-{i}", daemon=True)
+        proc.start()
+        self._inboxes[i], self._procs[i] = inbox, proc
+
+    def _replace_dead(self) -> None:
+        """A worker that died (killed, out of memory) is replaced; the copies it held are counted lost."""
+        if self._closed:
+            return
+        for i, proc in enumerate(self._procs):
+            if proc.is_alive():
+                continue
+            with self._lock:
+                if self._closed:
+                    return
+                lost = max(0, self._outstanding(i))
+                self._counts["lost"] += lost
+                self._counts["restarts"] += 1
+                self._sent_base += self._worker[i][1].get("sent", 0)  # (its records already written here)
+                self._handed[i] = 0
+                self._worker[i] = ({}, {})
+                old = self._inboxes[i]
+                self._start(i)
+            try:
+                old.close()
+            except (OSError, ValueError):
+                pass
+            self._warn(f"died-{i}", f"intake worker {i} ended (exit code {proc.exitcode}); started again, and the "
+                                    f"{lost} copies it held are lost (counted in /health: intake.lost)")
 
     # -- the sender's side --------------------------------------------------------------------------------
 
@@ -225,16 +318,17 @@ class IntakePool:
         return self._handed[i] - s.get("judged", 0) - s.get("failed", 0) - s.get("dropped", 0) - s.get("rejected", 0)
 
     def offer(self, copies: list) -> dict:
-        """Hand each copy that is one to its conversation's worker; drop and count those that do not fit. Never
-        blocks."""
+        """Hand each copy to its conversation's worker; drop and count those that do not fit. Never blocks. A copy
+        that is not an object is rejected here; one that is not a copy (no request body, response or start time)
+        is rejected by its worker, which reads it (counted in `stats`)."""
         out = {"queued": 0, "dropped": 0, "rejected": 0}
         batches: list[list] = [[] for _ in range(self.workers)]
         with self._lock:
             for raw in copies:
-                if not isinstance(raw, dict) or copy_entry(raw) is None:
+                if not isinstance(raw, dict):
                     out["rejected"] += 1
                     continue
-                i = zlib.crc32(partition_key(raw).encode("utf-8", "surrogatepass")) % self.workers
+                i = self._partitioner.worker(raw)
                 if self._closed or self._outstanding(i) + len(batches[i]) >= self.per_worker:
                     out["dropped"] += 1
                     continue
@@ -265,11 +359,13 @@ class IntakePool:
             pending = sum(max(0, s.get("queued", 0) - s.get("sent", 0) - s.get("dropped", 0) - s.get("rejected", 0))
                           for s in senders)
             in_transit = sum(self._handed) - sum(s.get("received", 0) for s in w)
-            return {"received": self._counts["received"], "rejected": self._counts["rejected"],
+            return {"received": self._counts["received"],
+                    "rejected": self._counts["rejected"] + sum(s.get("rejected", 0) for s in w),
+                    "lost": self._counts["lost"], "restarts": self._counts["restarts"],
                     "dropped": self._counts["dropped"] + sum(s.get("dropped", 0) for s in w)
                     + sum(s.get("dropped", 0) for s in senders),
                     "held": in_transit + sum(s.get("held", 0) for s in w) + pending
-                    + max(0, sent_back - self._ingested),
+                    + max(0, sent_back + self._sent_base - self._ingested),
                     "held_bytes": sum(s.get("held_bytes", 0) for s in w),
                     "judged": sum(s.get("judged", 0) for s in w), "failed": sum(s.get("failed", 0) for s in w),
                     "late": sum(s.get("late", 0) for s in w), "window_seconds": self.window,
@@ -304,7 +400,14 @@ class IntakePool:
     # -- the collector's side: records from the workers ------------------------------------------------------
 
     def _run(self) -> None:
+        watched = time.monotonic()
         while not (self._stop.is_set() and self._outbox.empty()):
+            if time.monotonic() - watched >= WATCH_SECONDS:
+                watched = time.monotonic()
+                try:
+                    self._replace_dead()
+                except Exception as exc:  # noqa: BLE001 - the drain must go on
+                    self._warn("restart", f"an intake worker could not be started again ({type(exc).__name__}: {exc})")
             try:
                 kind, *rest = self._outbox.get(timeout=0.05)
             except queue.Empty:
