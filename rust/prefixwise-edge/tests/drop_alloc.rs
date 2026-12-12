@@ -45,17 +45,22 @@ fn a_dropped_turn_allocates_only_its_own_box() {
     .unwrap();
     assert!(edge.record(turn())); // the queue's one place
     assert!(!edge.record(turn())); // (the first drop of its kind warns, once)
-    let turns: Vec<Turn> = (0..100).map(|_| turn()).collect();
-    let region = Region::new(GLOBAL);
-    for t in turns {
-        assert!(!edge.record(t));
-    }
-    let per = region.change().bytes_allocated as f64 / 100.0;
+                                   // The least of three samples: another thread of the process may allocate a little during one (seen on CI).
+    let per = (0..3)
+        .map(|_| {
+            let turns: Vec<Turn> = (0..100).map(|_| turn()).collect();
+            let region = Region::new(GLOBAL);
+            for t in turns {
+                assert!(!edge.record(t));
+            }
+            region.change().bytes_allocated as f64 / 100.0
+        })
+        .fold(f64::MAX, f64::min);
     println!("bytes allocated per dropped turn: {per}");
     assert!(
         per <= 256.0,
         "a drop allocates its box and nothing else: {per}"
     );
-    assert_eq!(edge.work().dropped, 101);
+    assert_eq!(edge.work().dropped, 301);
     drop(release);
 }
