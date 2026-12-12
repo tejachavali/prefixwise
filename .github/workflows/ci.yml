@@ -100,6 +100,22 @@ jobs:
           grep -q "sent: 3, dropped: 0, failed: 0" "$RUNNER_TEMP/out"
           sleep 4
           python -c "import sqlite3,sys; n=sqlite3.connect(sys.argv[1]).execute('select count(*) from entries where session_id=\'conversation-7\'').fetchone()[0]; assert n == 3, n" "$RUNNER_TEMP/c.db"
+      - name: A body cannot forge a row, one bad body fails only its copy, and large copies are cut into posts
+        working-directory: .
+        run: |
+          python -m prefixwise collect --port 8133 --ledger "$RUNNER_TEMP/h.db" & sleep 4
+          (cd rust/prefixwise-copy && cargo run --locked -q --example to_intake -- http://127.0.0.1:8133 hostile)
+          (cd rust/prefixwise-copy && cargo run --locked -q --example to_intake -- http://127.0.0.1:8133 large) | tee "$RUNNER_TEMP/large"
+          grep -q "sent: 103, dropped: 0, too_large: 0, failed: 0" "$RUNNER_TEMP/large"
+          sleep 5
+          python - "$RUNNER_TEMP/h.db" <<'PY'
+          import sqlite3, sys
+          c = sqlite3.connect(sys.argv[1])
+          by = dict(c.execute("select session_id, count(*) from entries group by session_id").fetchall())
+          assert "forged" not in by and "attacker" not in by, by  # the injection's copy is refused, alone
+          assert by.get("html-502") == 1 and by.get("conversation-7") == 6, by  # (3 in each run)
+          assert sum(1 for s in by if s.startswith("large-")) == 100, by
+          PY
       - name: Minimum Rust version (rust-version in Cargo.toml)
         run: rustup toolchain install 1.88 --profile minimal && cargo +1.88 check --locked --all-targets
 

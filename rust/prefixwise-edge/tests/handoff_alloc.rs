@@ -88,9 +88,10 @@ fn the_handoff_allocates_nothing_that_grows_with_the_body() {
     };
     let (small, large) = (least(1_000), least(1_000_000));
     println!("bytes allocated per handoff: {small} (1 kB body), {large} (1 MB body)");
-    assert_eq!(
-        small, large,
-        "the handoff's allocations do not depend on the body's size"
+    // (a few bytes either way are other threads': a copy or parse of the body would be a megabyte a call)
+    assert!(
+        (small - large).abs() <= 16.0,
+        "the handoff's allocations do not depend on the body's size: {small} vs {large}"
     );
     assert!(
         large <= 512.0,

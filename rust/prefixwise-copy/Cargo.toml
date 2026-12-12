@@ -23,3 +23,4 @@ reqwest = { version = "0.12", default-features = false }
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "time"] }
 stats_alloc = "0.1"
+serde_json = "1"  # tests only: to read what the sender wrote (the crate itself has no JSON parser)

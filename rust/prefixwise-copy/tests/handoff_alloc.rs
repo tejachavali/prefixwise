@@ -36,6 +36,7 @@ fn the_handoff_allocates_nothing_that_grows_with_the_bodies() {
     cfg.batch = 1;
     cfg.timeout = Duration::from_secs(60);
     cfg.queue = 10_000;
+    cfg.queue_bytes = 4 << 30; // (the batches share their bodies, but each copy counts them)
     let copies = Copies::spawn(cfg).unwrap();
     per_call(&copies, 10, 1_000); // (warm up)
     std::thread::sleep(Duration::from_millis(200));
@@ -46,9 +47,9 @@ fn the_handoff_allocates_nothing_that_grows_with_the_bodies() {
     };
     let (small, large) = (least(1_000), least(1_000_000));
     println!("bytes allocated per handoff: {small} (1 kB bodies), {large} (1 MB bodies)");
-    assert_eq!(
-        small, large,
-        "the handoff's allocations do not depend on the bodies' size"
+    assert!(
+        (small - large).abs() <= 16.0,
+        "the handoff's allocations do not depend on the bodies' size: {small} vs {large}"
     );
     assert!(large <= 256.0, "{large}");
 }

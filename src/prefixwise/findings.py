@@ -529,8 +529,10 @@ def findings(ledger, since: float | None = None, until: float | None = None,
             args.append(val)
             silent.append(f"{col} {op} ?")
             silent_args.append(val)
+    shed_clauses = ["detail = 'shed_under_load'"] + clauses[2:]  # (the window's clauses)
     with ledger.reader() as conn:
         not_reported = conn.execute("SELECT COUNT(*) FROM entries WHERE " + " AND ".join(clauses), args).fetchone()[0]
+        shed = conn.execute("SELECT COUNT(*) FROM entries WHERE " + " AND ".join(shed_clauses), args[2:]).fetchone()[0]
         no_usage = conn.execute("SELECT COUNT(*) FROM entries WHERE " + " AND ".join(silent), silent_args).fetchone()[0]
     errors = metrics.query(ledger, ["requests_failed"], by="error", **window)
     statuses = metrics.query(ledger, ["requests_failed"], by="status", **window)
@@ -560,6 +562,7 @@ def findings(ledger, since: float | None = None, until: float | None = None,
             "no_usage_requests": no_usage, "priced_at_an_earlier_rate": sorted(earlier_rate),
             "bill": bill(ledger, **window),
             "cache_not_reported": not_reported,
+            "shed_under_load": shed,  # rows an edge did not fingerprint under load: not judged (collector.ingest_shed)
             "unexplained_share": unexplained_share(ledger, since, until),
             "observed_lifetimes": observed_lifetimes(ledger, since, until),
             "tasks": task_costs(ledger, since, until)}
@@ -755,6 +758,12 @@ def _starts_with(col: str) -> str:
     return f"substr({col}, 1, length(?)) = ?"
 
 
+def _not_judged(f: dict) -> int:
+    """The `unknown` rows that are not misses of unknown cause: the server reported no cached tokens, or an edge
+    shed the turn under load."""
+    return (f.get("cache_not_reported") or 0) + (f.get("shed_under_load") or 0)
+
+
 def unexplained_share(ledger, since: float | None = None, until: float | None = None) -> dict | None:
     """The misses whose cause is not known, as a share of all misses and of the prompt tokens the
     misses left uncached; None when there are none.
@@ -939,7 +948,7 @@ f"{n:,} request{'' if n == 1 else 's'} on {m} (recorded before the table of {sin
             ceiling = ceiling_line(s)
             if ceiling:
                 lines.append(ceiling)
-        elif f["unexplained"] and sum(u["requests"] for u in f["unexplained"]) > (f.get("cache_not_reported") or 0):
+        elif f["unexplained"] and sum(u["requests"] for u in f["unexplained"]) > _not_judged(f):
             lines.append("No avoidable waste found among the misses whose cause is known." + _expiry_note(f, s))
         elif f["unexplained"]:
             lines.append("No avoidable waste found in the prompts." + _expiry_note(f, s))
@@ -951,8 +960,12 @@ f"{n:,} request{'' if n == 1 else 's'} on {m} (recorded before the table of {sin
                      "and many llama.cpp builds leave the count out, so the share served from cache above is not "
                      "known, not zero. Prefixwise still names every change to the prompt. With vLLM, start it with "
                      "--enable-prompt-tokens-details.")
-    if f["unexplained"] and sum(u["requests"] for u in f["unexplained"]) > blind:
-        n = sum(u["requests"] for u in f["unexplained"]) - blind
+    shed = f.get("shed_under_load") or 0
+    if shed:
+        lines.append(f"Not judged: {_req(shed)} shed under load by the edge (its queue was full, so it kept their "
+                     "usage and skipped their fingerprints); their tokens and cost are in the totals above.")
+    if f["unexplained"] and sum(u["requests"] for u in f["unexplained"]) > blind + shed:
+        n = sum(u["requests"] for u in f["unexplained"]) - blind - shed
         share = f.get("unexplained_share")
         if share:
             n = share["requests"]
@@ -1150,7 +1163,7 @@ def render_share(f: dict, since_label: str | None = None) -> str:
         lines.append(f"top cause: {w['what']} ({_req(w['requests'])})")
         if w.get("fix"):
             lines.append(f"fix: {w['fix']}")
-    elif f["unexplained"] and sum(u["requests"] for u in f["unexplained"]) > (f.get("cache_not_reported") or 0):
+    elif f["unexplained"] and sum(u["requests"] for u in f["unexplained"]) > _not_judged(f):
         lines.append("no avoidable waste among the misses whose cause is known")
     elif f["unexplained"]:
         lines.append("no avoidable waste in the prompts")
@@ -1161,6 +1174,8 @@ def render_share(f: dict, since_label: str | None = None) -> str:
                      f"({share['share_of_misses']:.1%})")
     if f.get("cache_not_reported"):
         lines.append("this server does not report cached tokens: the share served from cache is not known")
+    if f.get("shed_under_load"):
+        lines.append(f"not judged: {_req(f['shed_under_load'])} shed under load by the edge")
     unread = f.get("unread_writes") or []
     if unread:
         tok = sum(u["tokens"] or 0 for u in unread)
