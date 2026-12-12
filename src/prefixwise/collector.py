@@ -35,7 +35,7 @@ from .lifetime import LEDGER_SQL, READ_SQL, LifetimeTracker, ReadStepTracker
 from .gemini import caches_implicitly as gemini_caches_implicitly
 from .pricing import (PriceTable, WarnOnce, azure_misnamed_warning, azure_passed_over_warning,
                       azure_priced_as, azure_substitution_warning, azure_zone, breakdown,
-                      cache_reported, completion_tokens_of, normalize_usage, priced_as,
+                      cache_reported, completion_tokens_of, normalize_usage, priced_as, usage_problem,
                       write_reported)
 from .prom import Metrics
 from .records import RecordError, TurnRecord
@@ -521,6 +521,9 @@ class Collector:
         and says that turns between them were shed. The row's model is the record's: an edge that sheds reads it from
         the answer (a dated id where the request named an alias)."""
         provider, usage = rec.provider, rec.usage
+        problem = usage_problem(usage)
+        if problem:
+            raise RecordError(problem)
         prompt_tokens, cached = normalize_usage(provider, usage)
         parts = breakdown(provider, usage)
         priced = None if rec.azure_zone else str(priced_as(rec.model, rec.response_model, rec.vertex_location)
@@ -656,6 +659,9 @@ class Collector:
         record can be delivered again and compared with the same predecessor; a row the writer
         refuses later is counted (`_row_refused`)."""
         provider, session_id, usage = rec.provider, rec.session_id, rec.usage
+        problem = usage_problem(usage)
+        if problem:  # (from any edge in this process too: a count that is not one would forge the row)
+            raise RecordError(problem)
         prompt_tokens, cached = normalize_usage(provider, usage)
         native_reason, response_id, fps = rec.native_reason, rec.response_id, list(rec.blocks)
         now = rec.done_at or time.time()  # when the response completed (a record may arrive later)

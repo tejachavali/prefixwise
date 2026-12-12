@@ -41,6 +41,9 @@ BACKOFF_SECONDS = 0.25  # the first wait before a dead worker is started again; 
 BACKOFF_MAX = 30.0
 DEGRADED_AFTER = 3  # failures in a row of one worker that mark the intake degraded in /health
 STABLE_SECONDS = 10.0  # a worker up this long has stopped failing: its failures in a row end
+RECENT_SECONDS = 300.0  # restarts within this long ...
+RECENT_RESTARTS = 3  # ... this many of them mark the intake degraded, however long each run lasted
+FOLD_SECONDS = 60.0  # a start that ended this long ago, with every copy it took accounted for, joins the totals
 STATS_SECONDS = 0.2
 INBOX = 256  # offers waiting for a worker (each a list of copies; the copies are bounded per worker below)
 OUTBOX = 256  # record batches waiting for the collector's process
@@ -101,10 +104,11 @@ class Partitioner:
 
 
 class _QueueBackend:
-    """A worker's records, back to the collector's process (transport.Sender's backend)."""
+    """A worker's records, back to the collector's process (transport.Sender's backend), with which worker and
+    which start of it sent them (each copy is counted for the start that took it)."""
 
-    def __init__(self, outbox):
-        self.outbox = outbox
+    def __init__(self, outbox, index: int = 0, gen: int = 0):
+        self.outbox, self.index, self.gen = outbox, index, gen
 
     @property
     def name(self) -> str:
@@ -113,7 +117,7 @@ class _QueueBackend:
     def deliver(self, batch: list[dict]) -> dict:
         from .transport import Retry
         try:
-            self.outbox.put(("records", batch), timeout=1.0)
+            self.outbox.put(("records", self.index, self.gen, batch), timeout=1.0)
         except queue.Full:
             raise Retry("the collector's process is behind") from None
         return {"accepted": len(batch), "duplicates": 0, "rejected": []}
@@ -172,7 +176,7 @@ def _serve(index: int, gen: int, inbox, outbox, options: dict) -> None:
     began = time.monotonic()
     from .pricing import PriceTable
     from .transport import Sender
-    sender = Sender(_QueueBackend(outbox), batch_size=200, flush_seconds=0.05, max_attempts=3)
+    sender = Sender(_QueueBackend(outbox, index, gen), batch_size=200, flush_seconds=0.05, max_attempts=3)
     remote = _pool_collector(sender, PriceTable.load(options.get("prices")))
     intake = Intake(remote, window=options["window"], queue_size=options["queue_size"],
                     max_bytes=options["max_bytes"], hmac_key=options["hmac_key"], prices=options.get("prices"),
@@ -245,18 +249,20 @@ class IntakePool:
         # be started again, and the error its current start reported. `_gen`: which start of each worker is
         # current; messages from an earlier one are not counted.
         self._life = [{"state": "starting", "restarts": 0, "failures": 0, "last_error": None, "retry_at": 0.0,
-                       "started_at": 0.0, "reported": None, "reported_text": None} for _ in range(self.workers)]
+                       "started_at": 0.0, "reported": None, "reported_text": None, "recent": []}
+                      for _ in range(self.workers)]
         self._gen = [0] * self.workers
+        # What each start of each worker did, by (worker, start): copies handed to it; rows written here from its
+        # records (and of those, failures), its records refused here or not written; and its own last counts (its
+        # intake's and its sender's). Every copy handed to a start ends as one row, or one of its own refusals or
+        # drops, or is still held (a start running) or lost (a start that ended). `_totals`: starts folded in.
+        self._starts: dict = {}
+        self._totals = {"judged": 0, "failed": 0, "dropped": 0, "rejected": 0, "late": 0, "errors": 0, "lost": 0}
+        self._counts = {"received": 0, "rejected": 0, "dropped": 0, "restarts": 0}
+        self._lock = threading.Lock()
         for i in range(self.workers):
             self._start(i)
         self._partitioner = Partitioner(self.workers)
-        self._lock = threading.Lock()
-        self._counts = {"received": 0, "rejected": 0, "dropped": 0, "lost": 0, "restarts": 0}
-        self._handed = [0] * self.workers  # copies handed to each worker
-        self._worker = [({}, {}) for _ in range(self.workers)]  # each worker's last (intake stats, sender stats)
-        self._ingested = 0  # records written here
-        self._sent_base = 0  # records that replaced workers had sent back
-        self._errors = 0
         self._bye: set[int] = set()
         self._stop = threading.Event()
         self._closed = False
@@ -270,6 +276,8 @@ class IntakePool:
         inbox = self._ctx.Queue(INBOX)
         inbox.cancel_join_thread()
         self._gen[i] += 1
+        self._starts[(i, self._gen[i])] = {"handed": 0, "rows": 0, "failure_rows": 0, "refused": 0, "errors": 0,
+                                            "intake": {}, "sender": {}, "ended_at": None}
         life = self._life[i]
         life["started_at"], life["reported"], life["reported_text"] = time.monotonic(), None, None
         proc = self._ctx.Process(target=_work, args=(i, self._gen[i], inbox, self._outbox, self._options),
@@ -296,6 +304,7 @@ class IntakePool:
                     self._start(i)
                     life["state"] = "starting"
                     life["restarts"] += 1
+                    life["recent"] = [t for t in life["recent"] if now - t < RECENT_SECONDS] + [now]
                     self._counts["restarts"] += 1
                 try:
                     old.close()
@@ -307,11 +316,9 @@ class IntakePool:
             with self._lock:
                 if self._closed:
                     return
-                lost = max(0, self._outstanding(i))
-                self._counts["lost"] += lost
-                self._sent_base += self._worker[i][1].get("sent", 0)  # (its records already written here)
-                self._handed[i] = 0
-                self._worker[i] = ({}, {})
+                start = self._starts[(i, self._gen[i])]
+                start["ended_at"] = now
+                lost = _open(start)  # (as it stands: its records still on their way here are still counted)
                 # (up less than STABLE_SECONDS: one more failure in a row; up longer: the first of a new streak)
                 stable = now - life["started_at"] >= STABLE_SECONDS
                 life["failures"] = 1 if stable else life["failures"] + 1
@@ -321,14 +328,31 @@ class IntakePool:
                 error = life["reported_text"] or life["last_error"]
             self._warn(f"died-{i}-{error}", f"intake worker {i} ended ({error}); starting it again in {wait:g} s "
                                             f"(and after each failure in a row, twice as long, up to {BACKOFF_MAX:g} "
-                                            f"s); {lost} copies it held are lost (/health: intake.workers, intake.lost)")
+                                            f"s); about {lost} copies it held are lost (/health: intake.workers, "
+                                            "intake.lost)")
+        self._fold(now)
+
+    def _fold(self, now: float) -> None:
+        """Starts that ended FOLD_SECONDS ago, with every copy they took accounted for, join the totals."""
+        with self._lock:
+            for key, start in list(self._starts.items()):
+                if start["ended_at"] is None or now - start["ended_at"] < FOLD_SECONDS:
+                    continue
+                t, (judged, failed, dropped, rejected, late, errors) = self._totals, _figures(start)
+                t["judged"] += judged
+                t["failed"] += failed
+                t["dropped"] += dropped
+                t["rejected"] += rejected
+                t["late"] += late
+                t["errors"] += errors
+                t["lost"] += _open(start)
+                del self._starts[key]
 
     # -- the sender's side --------------------------------------------------------------------------------
 
     def _outstanding(self, i: int) -> int:
-        """Copies handed to worker i and not yet judged, failed or dropped there (as it last said: never less)."""
-        s = self._worker[i][0]
-        return self._handed[i] - s.get("judged", 0) - s.get("failed", 0) - s.get("dropped", 0) - s.get("rejected", 0)
+        """Copies handed to worker i's current start and not yet a row or a refusal."""
+        return _open(self._starts[(i, self._gen[i])])
 
     def offer(self, copies: list) -> dict:
         """Hand each copy to its conversation's worker; drop and count those that do not fit. Never blocks. A copy
@@ -359,7 +383,7 @@ class IntakePool:
                 except queue.Full:
                     out["dropped"] += len(batch)
                     continue
-                self._handed[i] += len(batch)
+                self._starts[(i, self._gen[i])]["handed"] += len(batch)
                 out["queued"] += len(batch)
             self._counts["received"] += len(copies)
             self._counts["rejected"] += out["rejected"]
@@ -369,29 +393,40 @@ class IntakePool:
         return out
 
     def stats(self) -> dict:
-        """As Intake.stats, over the workers, with `workers`. held: copies handed on and not yet written here."""
+        """As Intake.stats, over the workers and every start of each. They add up: received = judged + failed +
+        dropped + rejected + lost + held. judged and failed are the rows written here (failed also counts copies
+        that left no row: a request that could not be prepared); held: copies with a worker that is running, not
+        yet a row; lost: those a worker that ended took and never finished. `workers`: each one's life; degraded:
+        one failed DEGRADED_AFTER times in a row, or restarted RECENT_RESTARTS times within RECENT_SECONDS."""
+        now = time.monotonic()
         with self._lock:
-            w = [s for s, _ in self._worker]
-            senders = [s for _, s in self._worker]
-            sent_back = sum(s.get("sent", 0) for s in senders)
-            pending = sum(max(0, s.get("queued", 0) - s.get("sent", 0) - s.get("dropped", 0) - s.get("rejected", 0))
-                          for s in senders)
-            in_transit = sum(self._handed) - sum(s.get("received", 0) for s in w)
-            return {"received": self._counts["received"],
-                    "rejected": self._counts["rejected"] + sum(s.get("rejected", 0) for s in w),
-                    "lost": self._counts["lost"], "restarts": self._counts["restarts"],
-                    "dropped": self._counts["dropped"] + sum(s.get("dropped", 0) for s in w)
-                    + sum(s.get("dropped", 0) for s in senders),
-                    "held": in_transit + sum(s.get("held", 0) for s in w) + pending
-                    + max(0, sent_back + self._sent_base - self._ingested),
-                    "held_bytes": sum(s.get("held_bytes", 0) for s in w),
-                    "judged": sum(s.get("judged", 0) for s in w), "failed": sum(s.get("failed", 0) for s in w),
-                    "late": sum(s.get("late", 0) for s in w), "window_seconds": self.window,
-                    "errors": self._errors,
-                    "workers": [{"id": i, "state": life["state"], "restarts": life["restarts"],
-                                 "failures_in_a_row": life["failures"], "last_error": life["last_error"]}
-                                for i, life in enumerate(self._life)],
-                    "degraded": any(life["failures"] >= DEGRADED_AFTER for life in self._life)}
+            t = dict(self._totals)
+            held = held_bytes = 0
+            for (i, gen), start in self._starts.items():
+                judged, failed, dropped, rejected, late, errors = _figures(start)
+                t["judged"] += judged
+                t["failed"] += failed
+                t["dropped"] += dropped
+                t["rejected"] += rejected
+                t["late"] += late
+                t["errors"] += errors
+                if start["ended_at"] is None and gen == self._gen[i]:
+                    held += _open(start)
+                    held_bytes += start["intake"].get("held_bytes", 0)
+                else:
+                    t["lost"] += _open(start)
+            workers = [{"id": i, "state": life["state"], "restarts": life["restarts"],
+                        "restarts_recent": sum(1 for r in life["recent"] if now - r < RECENT_SECONDS),
+                        "failures_in_a_row": life["failures"], "last_error": life["last_error"]}
+                       for i, life in enumerate(self._life)]
+            return {"received": self._counts["received"], "judged": t["judged"], "failed": t["failed"],
+                    "dropped": self._counts["dropped"] + t["dropped"],
+                    "rejected": self._counts["rejected"] + t["rejected"],
+                    "lost": t["lost"], "held": held, "held_bytes": held_bytes, "late": t["late"],
+                    "errors": t["errors"], "restarts": self._counts["restarts"], "window_seconds": self.window,
+                    "workers": workers,
+                    "degraded": any(w["failures_in_a_row"] >= DEGRADED_AFTER or w["restarts_recent"] >= RECENT_RESTARTS
+                                    for w in workers)}
 
     def close(self, timeout: float = 5.0) -> None:
         """Stop taking copies; each worker judges what it holds (for at most `timeout`) and sends it back; then
@@ -438,16 +473,28 @@ class IntakePool:
             except (EOFError, OSError):
                 return
             if kind == "records":
-                (batch,) = rest
+                index, gen, batch = rest
                 times = [r.pop("_at", None) if isinstance(r, dict) else None for r in batch]
                 try:
-                    self.collector.ingest_many(batch, at=times)
+                    out = self.collector.ingest_many(batch, at=times)
                 except Exception as exc:  # noqa: BLE001 - a ledger that refused: counted, the intake goes on
-                    with self._lock:
-                        self._errors += len(batch)
+                    out = None
                     self._warn("ingest", f"copies' records not written ({type(exc).__name__}: {exc})")
                 with self._lock:
-                    self._ingested += len(batch)
+                    start = self._starts.get((index, gen))
+                    if start is None:
+                        continue
+                    if out is None:
+                        start["errors"] += len(batch)
+                        continue
+                    refused = {r.get("index") for r in out.get("rejected", [])}
+                    start["refused"] += len(refused)
+                    for n, r in enumerate(batch):
+                        if n in refused:
+                            continue
+                        start["rows"] += 1
+                        if isinstance(r, dict) and (r.get("error") or (r.get("status") or 0) >= 400):
+                            start["failure_rows"] += 1
             elif kind == "error":
                 index, gen, kind_of_error, text = rest
                 with self._lock:
@@ -456,9 +503,11 @@ class IntakePool:
             else:
                 index, gen, istats, sstats = rest
                 with self._lock:
-                    if gen != self._gen[index]:  # (from a start of this worker that has died)
+                    start = self._starts.get((index, gen))
+                    if start is not None:  # (a start's own counts, even after it ended: they only grow)
+                        start["intake"], start["sender"] = istats, sstats
+                    if gen != self._gen[index]:  # (its life is the current start's)
                         continue
-                    self._worker[index] = (istats, sstats)
                     life = self._life[index]
                     if life["state"] == "starting":
                         life["state"] = "running"
@@ -466,6 +515,22 @@ class IntakePool:
                         life["failures"] = 0  # (up long enough: it works, and its failures in a row end)
                     if kind == "bye":
                         self._bye.add(index)
+
+
+def _figures(start: dict) -> tuple:
+    """A start's (judged, failed, dropped, rejected, late, errors): rows written from its records, its own
+    refusals and drops, records refused or not written here."""
+    i, snd = start["intake"], start["sender"]
+    rows = start["rows"]
+    return (rows - start["failure_rows"], start["failure_rows"] + i.get("unrecorded", 0),
+            i.get("dropped", 0) + snd.get("dropped", 0) + snd.get("rejected", 0),
+            i.get("rejected", 0) + start["refused"], i.get("late", 0), start["errors"])
+
+
+def _open(start: dict) -> int:
+    """A start's copies not yet a row, a refusal or a drop."""
+    judged, failed, dropped, rejected, _late, errors = _figures(start)
+    return max(0, start["handed"] - judged - failed - dropped - rejected - errors)
 
 
 __all__ = ["IntakePool", "intake_for", "partition_key", "workers_from"]

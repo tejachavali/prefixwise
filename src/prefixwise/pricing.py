@@ -46,6 +46,7 @@ would have read them. Without the request's usage, paid is the input rate.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -247,6 +248,40 @@ def _rate_12h(r: dict):
     at the short tier's 12-hour rate. Every built-in row sets both."""
     rate = r.get("cache_write_12h")
     return r.get("cache_write") if rate is None else rate
+
+
+MAX_USAGE_COUNT = 10 ** 12  # more tokens than any request could hold: a count past it is not one
+
+
+def usage_problem(usage, _depth: int = 0) -> str | None:
+    """Why a usage object cannot be a provider's count, or None: a number in it (at any depth, as in
+    cache_creation or prompt_tokens_details) that is negative, not finite, or past MAX_USAGE_COUNT, or numeric text
+    that would read as one. Usage is what a row's tokens and cost are made of: such a count would forge them (a
+    negative cost). Checked wherever usage comes from outside this process (a record, a copy, a log line) and
+    before a row is written."""
+    if _depth > 4 or not isinstance(usage, dict):
+        return None
+    for key, value in usage.items():
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, dict):
+            problem = usage_problem(value, _depth + 1)
+            if problem:
+                return problem
+            continue
+        if isinstance(value, str):
+            text = value.strip()
+            if not text.lstrip("-").isdigit():
+                continue
+            value = int(text) if len(text) < 20 else MAX_USAGE_COUNT + 1
+        if isinstance(value, (int, float)):
+            try:
+                v = float(value)
+            except OverflowError:
+                return f"usage {key} is too large"
+            if not math.isfinite(v) or v < 0 or v > MAX_USAGE_COUNT:
+                return f"usage {key} is not a token count"
+    return None
 
 
 def normalize_usage(provider: str, usage: dict) -> tuple[int, int]:

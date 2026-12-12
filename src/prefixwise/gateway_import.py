@@ -205,6 +205,9 @@ def entry_of(raw, where: str = "") -> dict | None:
         response = {}  # a failed call's error body may be text, or absent: it is still a failed request's row
     if not isinstance(body, dict) or not isinstance(response, dict) or start is None:
         return None
+    from .pricing import usage_problem
+    if usage_problem(response.get("usage")):  # (a count that is not one would forge the row's tokens and cost)
+        return None
     logged_end = _get(raw, END_KEYS)
     end = parse_time(logged_end)
     if end is None and logged_end is not None and not isinstance(logged_end, str):
@@ -334,7 +337,8 @@ class Replay:
         self._responses = is_responses_body
         self.clock = _Clock()
         proxy.clock = self.clock
-        self.stats = {"imported": 0, "failed": 0, "late": 0, "held": 0, "first": None, "last": None}
+        # (unrecorded: of the failed, those that left no row at all: a request that could not be prepared)
+        self.stats = {"imported": 0, "failed": 0, "late": 0, "held": 0, "unrecorded": 0, "first": None, "last": None}
         self._events: list = []  # heap of (time, order, n, step)
         self._entries: dict[int, dict] = {}  # n -> entry, until its response is recorded
         self._hold: dict[int, float] = {}  # n -> hold_until
@@ -429,6 +433,7 @@ class Replay:
 
     def _failed_at_start(self, n: int) -> None:
         """A request that could not be prepared has nothing to record: its later events are dropped with it."""
+        self.stats["unrecorded"] += 1
         self._events = [ev for ev in self._events if ev[2] != n]
         heapq.heapify(self._events)
         self._done(n)

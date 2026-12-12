@@ -135,7 +135,7 @@ class Intake:
         # held: copies taken in and not yet let go (queued, in the window, or being judged), and their bytes:
         # raised when a copy is taken in, lowered when the replay lets it go, both under the lock
         self._counts = {"received": 0, "rejected": 0, "dropped": 0, "held": 0, "held_bytes": 0}
-        self._judged = {"imported": 0, "failed": 0, "late": 0}  # the replay's, as the judging thread last left them
+        self._judged = {"imported": 0, "failed": 0, "late": 0, "unrecorded": 0}  # the replay's, as the judging thread last left them
         self._stop = threading.Event()  # no more copies taken; those held are judged
         self._abandon = threading.Event()  # close() stopped waiting: judge nothing more
         self._warned: set[str] = set()
@@ -178,7 +178,8 @@ class Intake:
         after the window), window_seconds."""
         with self._lock:
             return {**self._counts, "judged": self._judged["imported"], "failed": self._judged["failed"],
-                    "late": self._judged["late"], "window_seconds": self.window}
+                    "late": self._judged["late"], "unrecorded": self._judged["unrecorded"],
+                    "window_seconds": self.window}
 
     def close(self, timeout: float = 5.0) -> None:
         """Stop taking copies and judge those held, for at most `timeout` seconds; then judge nothing more (the

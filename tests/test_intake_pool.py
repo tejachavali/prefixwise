@@ -218,9 +218,10 @@ def test_a_worker_that_dies_is_replaced_and_what_it_held_is_counted_lost(tmp_pat
         copies = _copies(6)
         pool.offer(copies)
         end = time.monotonic() + 10
-        while sum(s.get("received", 0) for s, _ in pool._worker) < len(copies) and time.monotonic() < end:
+        current = lambda i: pool._starts[(i, pool._gen[i])]["intake"]  # noqa: E731
+        while sum(current(i).get("received", 0) for i in (0, 1)) < len(copies) and time.monotonic() < end:
             time.sleep(0.05)
-        held = pool._worker[0][0]["held"]
+        held = current(0)["held"]
         assert held > 0
         os.kill(pool._procs[0].pid, signal.SIGKILL)
         end = time.monotonic() + 10
@@ -428,7 +429,7 @@ def test_a_dead_workers_last_stats_do_not_count_for_the_next_one(tmp_path):
         gen = pool._gen[0]
         pool._outbox.put(("stats", 0, gen - 1, {"received": 999, "judged": 999}, {}))  # (from an earlier start)
         time.sleep(0.5)
-        assert pool._worker[0][0].get("received", 0) != 999
+        assert pool._starts[(0, gen)]["intake"].get("received", 0) != 999  # (its own start's counts only)
     finally:
         pool.close()
 
@@ -441,3 +442,98 @@ def test_close_does_not_wait_for_a_goodbye_from_a_dead_worker(tmp_path):
     start = time.monotonic()
     pool.close(timeout=5)
     assert time.monotonic() - start < 4
+
+
+def _identity(s):
+    return s["judged"] + s["failed"] + s["dropped"] + s["rejected"] + s["lost"] + s["held"]
+
+
+def _ledger_rows(led):
+    led.flush()
+    with led.reader() as conn:
+        return conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+
+
+def test_the_counts_add_up_across_restarts_and_judged_is_the_ledgers_rows(tmp_path):
+    """A restart keeps every count of the starts before it: what was received is judged, failed, dropped,
+    rejected, lost or still held, exactly; and judged is the rows the ledger got."""
+    led = Ledger(str(tmp_path / "l.db"))
+    pool = IntakePool(Collector(led, PriceTable.load()), workers=2, window=0.2, hmac_key=b"k",
+                      _die_after={0: 1.5})
+    try:
+        end, n = time.monotonic() + 9.0, 0
+        while time.monotonic() < end:
+            pool.offer(_conversation(3000 + n)[:2] + ["not a copy"])  # (sessions on both workers, and a reject)
+            n += 1
+            time.sleep(0.05)
+        assert pool.stats()["workers"][0]["restarts"] >= 2
+        time.sleep(3.0)
+        for _ in range(100):  # a moment when nothing moves: two equal reads around the ledger's count
+            a = pool.stats()
+            rows = _ledger_rows(led)
+            b = pool.stats()
+            if a == b:
+                break
+            time.sleep(0.1)
+        assert a == b
+        assert a["received"] == 3 * n == _identity(a), a
+        assert a["judged"] + a["failed"] == rows and a["judged"] > 0, (a, rows)
+        assert a["rejected"] >= n
+    finally:
+        pool.close(timeout=5)
+
+
+def test_a_worker_that_restarts_often_is_degraded_even_if_each_run_lasts(tmp_path, monkeypatch):
+    """A worker that crashes every so often, each time after it counted as stable, still shows: 3 restarts within
+    RECENT_SECONDS make the intake degraded (restarts_recent in /health)."""
+    import prefixwise.intake_pool as pool_module
+    monkeypatch.setattr(pool_module, "STABLE_SECONDS", 1.0)
+    pool = IntakePool(Collector(Ledger(str(tmp_path / "l.db")), PriceTable.load()), workers=2, hmac_key=b"k",
+                      _die_after={0: 1.5})
+    try:
+        end = time.monotonic() + 30
+        while pool.stats()["workers"][0]["restarts"] < 3 and time.monotonic() < end:
+            time.sleep(0.1)
+        s = pool.stats()
+        w0 = s["workers"][0]
+        assert w0["failures_in_a_row"] <= 2, w0  # (each run lasted: no streak)
+        assert w0["restarts_recent"] >= 3 and s["degraded"] is True, s
+    finally:
+        pool.close()
+
+
+@pytest.mark.parametrize("usage", [{"input_tokens": -1_000_000_000, "output_tokens": 1},
+                                   {"input_tokens": float("nan"), "output_tokens": 1},
+                                   {"input_tokens": 10, "cache_read_input_tokens": 10 ** 15, "output_tokens": 1},
+                                   {"input_tokens": 10, "output_tokens": "-5"},
+                                   {"input_tokens": 10, "output_tokens": 1, "cache_creation": {"ephemeral_5m_input_tokens": -7}}])
+def test_a_copy_with_usage_that_is_not_a_count_is_refused(tmp_path, usage):
+    """Usage is what the bill is made of: a negative, non-finite or absurd count would forge a row (a negative
+    cost). Such a copy is refused and counted, in one process or many."""
+    copies = _copies(2)
+    bad = dict(copies[0], response=dict(copies[0]["response"], usage=usage))
+    led = Ledger(str(tmp_path / "l.db"))
+    intake = Intake(Collector(led, PriceTable.load()), window=0.2, hmac_key=b"k")
+    try:
+        out = intake.offer([bad] + copies)
+        assert out["rejected"] == 1
+        _settle(intake, len(copies))
+    finally:
+        intake.close()
+    assert _ledger_rows(led) == len(copies)
+    led.flush()
+    with led.reader() as conn:
+        assert conn.execute("SELECT MIN(COALESCE(cost, 0)), MIN(prompt_tokens) FROM entries").fetchone()[0] >= 0
+
+
+def test_a_record_with_negative_usage_is_rejected_at_the_collector():
+    import json
+    from prefixwise.records import TurnRecord
+    led = Ledger(":memory:")
+    col = Collector(led, PriceTable.load())
+    rec = TurnRecord(provider="anthropic", api="messages", model="claude-sonnet-4-5", session_id="s", agent_id="a",
+                     request_id="r1", usage={"input_tokens": -5000, "output_tokens": 1})
+    out = col.ingest_many([json.loads(json.dumps(rec.to_dict()))])
+    assert out["accepted"] == 0 and len(out["rejected"]) == 1
+    with pytest.raises(Exception):
+        col.ingest(rec)  # (an edge in the same process: refused too)
