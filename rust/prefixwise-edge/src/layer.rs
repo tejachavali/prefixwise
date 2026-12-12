@@ -108,6 +108,8 @@ pub(crate) struct Call {
     status: Option<u16>,
     streamed: bool,
     chunks: Vec<Bytes>,
+    /// The bytes of `chunks`, kept as they come (a sum over them on every chunk would be quadratic).
+    kept: usize,
     /// The answer's body ended (false: dropped before its end).
     ended: bool,
     /// The answer's body failed.
@@ -122,7 +124,7 @@ pub(crate) struct Call {
 impl Call {
     /// The bytes it holds: its request and the answer kept so far.
     pub(crate) fn bytes(&self) -> usize {
-        self.request.len() + self.chunks.iter().map(Bytes::len).sum::<usize>()
+        self.request.len() + self.kept
     }
 
     /// The turn, read from the bytes; None when the request body is not JSON (not a turn to record).
@@ -254,6 +256,7 @@ where
                     status: None,
                     streamed: false,
                     chunks: Vec::new(),
+                    kept: 0,
                     ended: false,
                     broken: false,
                     too_large: false,
@@ -361,13 +364,13 @@ impl<B: Body<Data = Bytes>> Body for RecordingBody<B> {
             Poll::Ready(Some(Ok(frame))) => {
                 if let (Some(call), Some(data)) = (this.call.as_mut(), frame.data_ref()) {
                     if !call.too_large {
-                        if call.bytes() - call.request.len() + data.len()
-                            > this.edge.limits().max_body_bytes
-                        {
+                        if call.kept + data.len() > this.edge.limits().max_body_bytes {
                             // (the answer passes through whole; the edge lets go of what it kept)
                             call.too_large = true;
                             call.chunks = Vec::new();
+                            call.kept = 0;
                         } else {
+                            call.kept += data.len();
                             call.chunks.push(data.clone());
                         }
                     }

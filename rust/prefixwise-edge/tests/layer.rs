@@ -555,3 +555,58 @@ async fn turns_wait_to_be_built_only_up_to_the_queue_byte_limit() {
     assert!(edge.record(turn(10)));
     edge.close(Duration::from_secs(5)).await;
 }
+
+/// An answer of `n` small chunks, streamed (an SSE answer is many small frames).
+struct Chunks {
+    left: usize,
+}
+
+impl http_body::Body for Chunks {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        if self.left == 0 {
+            return std::task::Poll::Ready(None);
+        }
+        self.left -= 1;
+        std::task::Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from_static(
+            b"data: {\"type\":\"ping\"}\n\n",
+        )))))
+    }
+}
+
+#[tokio::test]
+async fn a_long_stream_costs_the_request_path_time_linear_in_its_chunks() {
+    // Each chunk is kept with a running total: 200,000 chunks (5 MB, under the limit) pass in a moment, where a sum
+    // over the chunks kept on every chunk took 22 s in a release build.
+    let (url, _records) = collector().await;
+    let edge = edge(&url);
+    let provider = service_fn(|_req: http::Request<Bytes>| async {
+        Ok::<_, std::convert::Infallible>(
+            http::Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(Chunks { left: 200_000 })
+                .unwrap(),
+        )
+    });
+    let mut svc = EdgeLayer::new(edge.clone()).layer(provider);
+    let body = json!({"model": "m", "max_tokens": 8, "stream": true, "messages": [{"role": "user", "content": "hi"}]});
+    let resp = svc
+        .ready()
+        .await
+        .unwrap()
+        .call(messages_request(&body))
+        .await
+        .unwrap();
+    let start = std::time::Instant::now();
+    let got = resp.into_body().collect().await.unwrap().to_bytes();
+    let took = start.elapsed();
+    assert_eq!(got.len(), 200_000 * "data: {\"type\":\"ping\"}\n\n".len());
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+    edge.close(Duration::from_secs(10)).await;
+}
