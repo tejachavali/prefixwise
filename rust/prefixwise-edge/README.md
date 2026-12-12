@@ -115,7 +115,7 @@ HMAC key on the Rust side only, it fails.
 
 The Python edge is the reference. `tools/edge_fixtures.py` (repository root) runs request shapes through it with a
 fixed key, salt and clock and saves what it built, byte for byte, as
-[conformance fixtures](../../tests/edge_fixtures/README.md). `cargo test` replays every fixture through this crate
+[conformance fixtures](https://github.com/tejachavali/prefixwise/blob/main/tests/edge_fixtures/README.md). `cargo test` replays every fixture through this crate
 and compares: the blocks extracted from each request, each block's four hashes (`raw`, `canonical`, `masked`,
 `unspaced`), its size, its volatile kinds and its segment digests, and the record's wire bytes as the Python edge
 sends them (`json.dumps(record.to_dict())`).
@@ -192,9 +192,11 @@ python e2e.py               # (from the repository root: python rust/prefixwise-
 Not published: `publish = false` in `Cargo.toml`. To publish it to crates.io, a maintainer would need to:
 
 1. Check that the name `prefixwise-edge` is free on crates.io, and own it (a crates.io account linked to GitHub).
-2. Remove `publish = false`; add `LICENSE` beside `Cargo.toml` (or `license-file`), since `cargo package` packs
-   only the crate's directory; keep the tests out of the package (`exclude = ["tests/"]`), as they read the
-   fixtures from the repository.
+2. Remove `publish = false`. Keep out of the package what only works inside the repository:
+   `exclude = ["tests/fixtures.rs", "e2e.py"]` (the fixture tests read `tests/edge_fixtures/` at the repository's
+   root; the end-to-end check needs the Python package). Advisable, not required (`license = "MIT"` is enough for
+   crates.io): a copy of `LICENSE` beside `Cargo.toml`, since `cargo package` packs only the crate's directory.
+   Links in this README to the repository's other files are absolute, so they work on crates.io.
 3. Run `cargo package` and `cargo publish --dry-run` and look at the file list.
 4. Pick a tag scheme apart from the Python package's (`prefixwise-edge-v0.1.0`), and a release job:
    crates.io's trusted publishing (GitHub OIDC, no stored token) or a `CARGO_REGISTRY_TOKEN` secret.

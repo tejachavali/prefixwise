@@ -284,7 +284,7 @@ def main() -> int:
     procs: list = []
     servers: list = []
     try:
-        subprocess.run(["cargo", "build", "-q", "--example", "router", "--features", "tower"], cwd=CRATE, check=True)
+        subprocess.run(["cargo", "build", "-q", "--locked", "--example", "router", "--features", "tower"], cwd=CRATE, check=True)
         router = CRATE / "target" / "debug" / "examples" / "router"
         upstream, provider_url = serve_in_thread(Provider)
         servers.append(upstream)
