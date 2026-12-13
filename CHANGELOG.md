@@ -31,6 +31,16 @@
 - **An edge in Rust, part 1** (`rust/prefixwise-edge`, not published): block extraction and fingerprints for Anthropic Messages and OpenAI Chat Completions and Responses, identical to the Python edge's on every conformance fixture. For gateways written in Rust, which cannot host the Python edge in their process.
 - **Edge conformance fixtures** (`tools/edge_fixtures.py`, `tests/edge_fixtures/`): 70 turns (Anthropic Messages, OpenAI Chat Completions and Responses) run through the Python edge with a fixed key, salt and clock, saved as the request, the response and the exact record the edge builds, byte for byte. They are what another edge has to match; `tests/test_edge_fixtures.py` fails when a change to the Python edge changes a record and the fixtures were not regenerated in the same pull request.
 
+## 0.16.1: 2026-12-13
+
+**Security:**
+
+- **The proxy could send a request, with the provider key, to a host other than the configured upstream.** `prefixwise serve` (and `prefixwise run`) built the upstream URL by appending the client's request-target to the upstream URL, and accepted a request-target that did not start with "/". Such a target could change the host of that URL, and the request went there with `PREFIXWISE_API_KEY` (or the client's own credentials). Anyone who could send requests to the proxy could do this: any local process when it listens on localhost without `PREFIXWISE_AUTH_TOKEN`, or any client that has the token. Affected: 0.3.0 to 0.16.0. Now a request-target that is not a path starting with "/" (origin-form) is answered 400 before routing or auth, and every upstream URL (pass-through, the OpenAI, Anthropic, Azure, Google Cloud and Gemini routes, and the engine endpoints) must have the configured upstream's scheme, host and port, or the request is answered 400 and not sent. Upgrade every `serve` and `run`; `collect` and the other edges never forwarded a client's path.
+
+**Before you upgrade** (from 0.16.0):
+
+- **Request paths:** a request-target that is not origin-form (absolute-form `http://host/path`, authority-form `host:port`, `*`, or any target that does not start with "/") and a path that contains a backslash are answered 400. A path that starts with "//" is read as starting with one "/" on every Python version, as Python 3.11 and later already did.
+
 ## 0.16.0: 2026-12-12
 
 For gateways run for many teams, and from running behind a real one: a copy intake, so a gateway in another language (Rust, Go) can send Prefixwise a background copy of each call instead of putting a proxy in its request path; every request now records its owner (team, org, project) and the edge that saw it (ledger schema 15); fix advice for Anthropic's async tools; a note when LiteLLM before 1.114 re-writes the cache for Claude on Vertex AI; and a false miss fixed that a gateway writing sorted JSON keys caused (found running Nasiko's LLM Router in front of Prefixwise, on the real Anthropic API).

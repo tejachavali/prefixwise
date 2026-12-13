@@ -5,12 +5,14 @@ on as a GET without its body), and copies every header to the new address except
 Content-Type. So an `Authorization`, `x-api-key` or `api-key` would go to whatever host the redirect names.
 The requests Prefixwise sends with credentials (to the upstream, an engine, the collector or a ClickHouse
 sink) go through `urlopen` here instead: a redirect raises `Redirected`, and the request goes nowhere else.
+Their URLs are built with `join`, which keeps the configured base's scheme, host and port.
 """
 
 from __future__ import annotations
 
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -55,3 +57,29 @@ def redirect_note(exc: urllib.error.HTTPError) -> str | None:
     return (f"the upstream answered {exc.code} (a redirect{to}). Prefixwise does not follow redirects, so the "
             "request and its credentials are not sent to another address: set the upstream URL to the address "
             "it should be sent to")
+
+
+class OffBase(ValueError):
+    """A path that, joined to a base URL, would not go to that base's scheme, host and port."""
+
+
+def _authority(url: str) -> tuple:
+    """(scheme, netloc, host as urllib.request reads it): what a path joined to a base must leave as it was."""
+    parts = urllib.parse.urlsplit(url)
+    try:
+        host = urllib.request.Request(url).host
+    except ValueError:  # no scheme: no request can be made to it either
+        host = None
+    return parts.scheme.lower(), parts.netloc, host
+
+
+def join(base: str, path: str) -> str:
+    """The URL of `path` ("/v1/models?limit=2") on `base` (a configured upstream or engine URL, with or without
+    a path of its own): base + path. Raises OffBase, so that nothing is sent, unless `path` starts with "/"
+    and the URL has the base's scheme, host and port. Appended to a base, a path with no leading "/" names
+    another host: "7:9/x" after http://127.0.0.1 is 127.0.0.17, ".example.com/x" after https://api.openai.com
+    is api.openai.com.example.com, "@host/x" after anything is host; and the request's key would go there."""
+    url = base.rstrip("/") + path
+    if path.startswith("/") and _authority(url) == _authority(base):
+        return url
+    raise OffBase('the path does not start with "/", or does not stay on the configured host: not sent')

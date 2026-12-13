@@ -635,7 +635,7 @@ def probe_upstream(upstream_url: str, timeout: float = 1.5, api_key: str | None 
     def get(path: str):
         """(status, parsed JSON or None); None, None when unreachable."""
         try:
-            req = urllib.request.Request(base + path, headers=headers)
+            req = urllib.request.Request(nofollow.join(base, path), headers=headers)
             with nofollow.urlopen(req, timeout=timeout) as r:
                 raw = r.read()
             try:
