@@ -9,7 +9,7 @@ The interface a plugin is written against (`__all__`):
     SCOPES                 proxy, ingest, read, admin (admin implies all)
     Principal              who is calling: key id, scopes, org, how they proved it
     AuthRequest            what an authenticator sees of a request: method, path, headers, transport, peer cert
-    AuthError              a refusal: 401, 403 or 429 with a stable code
+    AuthError              a refusal: 401, 403, 429 or 503 with a stable code
     Authenticator          authenticate(request) -> Principal | None, and optionally audit(event)
     AuditEvent             what an authenticator's audit() gets after each response (no query, body or credential)
     ENTRY_POINT_GROUP      `prefixwise.auth`: where --auth-plugin NAME is looked up
@@ -22,8 +22,8 @@ The interface a plugin is written against (`__all__`):
 A plugin is how you plug in your own authenticator, for example one that checks your identity provider's tokens: a
 callable that takes no arguments, reads its own settings from the environment and returns an Authenticator.
 
-The rest is the server's: Chain (the authenticators in order: plugins, the key file, the legacy token), route_for,
-LegacyToken, load_plugin. The key file is prefixwise.keyfile.
+The rest is the server's: Chain (the authenticators in order: plugins, the key file, the legacy token), LegacyToken,
+load_plugin. The key file is prefixwise.keyfile.
 
 Credentials: `X-Prefixwise-Token` on every route; `Authorization: Bearer` only on the routes Prefixwise answers
 itself. On a route forwarded to a provider, `Authorization` is the provider's: an authenticator never sees it

@@ -389,7 +389,7 @@ PASSTHROUGH_HEADERS = ("authorization", "x-api-key", "anthropic-version", "anthr
 ENGINE_ONLY_HEADERS = ("x-forwarded-for", "cookie")
 # Cookie names reserved for Prefixwise's own credentials, never forwarded: pw_*, and the same behind the browser's
 # __Host- and __Secure- prefixes (__Host-pw_session).
-PREFIXWISE_COOKIES = re.compile(r"(?:__host-|__secure-)?pw_", re.IGNORECASE)
+RESERVED_COOKIE = re.compile(r"(?:__host-|__secure-)?pw_", re.IGNORECASE)
 # Never passed, even when named in PREFIXWISE_PASS_HEADERS: Prefixwise's own headers, and headers
 # urllib sets for the body Prefixwise sends.
 NEVER_PASSED = ("host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade",
@@ -2200,7 +2200,7 @@ class PrefixwiseProxy:
             passed.pop("x-api-key", None)
         if "cookie" in passed:  # cookies named pw_ (or __Host-pw_, __Secure-pw_) are Prefixwise's own: never forwarded
             kept = "; ".join(c.strip() for c in passed["cookie"].split(";")
-                             if c.strip() and not PREFIXWISE_COOKIES.match(c.strip()))
+                             if c.strip() and not RESERVED_COOKIE.match(c.strip()))
             if kept:
                 passed["cookie"] = kept
             else:
@@ -2614,11 +2614,6 @@ MAX_BODY_BYTES = int(os.environ.get("PREFIXWISE_MAX_BODY_BYTES", str(32 * 1024 *
 # hold a connection by sending its body slowly. A connection that falls behind is closed.
 BODY_SECONDS = float(os.environ.get("PREFIXWISE_BODY_SECONDS", "30"))
 MIN_BODY_BYTES_PER_SECOND = float(os.environ.get("PREFIXWISE_MIN_BODY_BYTES_PER_SECOND", "65536"))
-# Request bodies one key may be sending at once (a quarter of PREFIXWISE_MAX_CONNECTIONS by default; 0: no cap). Past
-# it, the next request with a body from that key is 429 `too_many_uploads`, so one key's slow bodies cannot take every
-# connection. Responses being streamed back do not count.
-MAX_UPLOADS_PER_KEY = int(os.environ.get("PREFIXWISE_MAX_UPLOADS_PER_KEY",
-                                         str(max(1, int(os.environ.get("PREFIXWISE_MAX_CONNECTIONS", "1024")) // 4))))
 
 
 class _TimedBody:
@@ -2970,6 +2965,10 @@ TLS_HANDSHAKE_SECONDS = float(os.environ.get("PREFIXWISE_TLS_HANDSHAKE_SECONDS",
 # the new one closed instead. Per address: PREFIXWISE_MAX_CONNECTIONS_PER_IP, by default 64 on a server that
 # listens beyond localhost and off on localhost (every local client is 127.0.0.1); 0 turns it off.
 MAX_CONNECTIONS = int(os.environ.get("PREFIXWISE_MAX_CONNECTIONS", "1024"))
+# Request bodies one key may be sending at once (a quarter of PREFIXWISE_MAX_CONNECTIONS by default; 0: no cap). Past
+# it, the next request with a body from that key is 429 `too_many_uploads`, so one key's slow bodies cannot take every
+# connection. Responses being streamed back do not count.
+MAX_UPLOADS_PER_KEY = int(os.environ.get("PREFIXWISE_MAX_UPLOADS_PER_KEY", str(max(1, MAX_CONNECTIONS // 4))))
 _PER_IP_SETTING = os.environ.get("PREFIXWISE_MAX_CONNECTIONS_PER_IP")
 MAX_CONNECTIONS_PER_IP_EXPOSED = 64
 # How long a connection may take to send its request line and headers (each read), before the request has begun:
