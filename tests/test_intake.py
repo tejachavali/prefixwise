@@ -89,6 +89,7 @@ def test_a_replay_in_progress_leaves_wall_time_to_the_rest_of_the_process(tmp_pa
 
 # -- the HTTP intake on `prefixwise collect` ----------------------------------------------------------------
 
+import signal
 import threading
 import urllib.error
 import urllib.request
@@ -232,22 +233,45 @@ from pathlib import Path
 import prefixwise
 
 
-def _start(args, tmp_path, name, env_extra=None):
+def _start(args, tmp_path, name, env_extra=None, command=None, deadline=30.0):
+    """A `prefixwise` server subprocess and its URL, once its banner names the port. One that misses the deadline
+    dumps every thread's stack (faulthandler, on SIGABRT) into its output before it is stopped, and the assertion
+    carries that output, so a slow start shows where it was stuck."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("PREFIXWISE_")}
-    env.update({"PYTHONPATH": str(Path(prefixwise.__file__).resolve().parents[1]), **(env_extra or {})})
+    env.update({"PYTHONPATH": str(Path(prefixwise.__file__).resolve().parents[1]), "PYTHONFAULTHANDLER": "1",
+                **(env_extra or {})})
     out = open(tmp_path / f"{name}.out", "w+")
-    proc = subprocess.Popen([sys.executable, "-m", "prefixwise", *args, "--port", "0",
-                             "--ledger", str(tmp_path / f"{name}.db")], stdout=out, stderr=subprocess.STDOUT,
-                            env=env, cwd=tmp_path)
-    end = time.time() + 30
-    while time.time() < end:
+    argv = command or [sys.executable, "-m", "prefixwise", *args, "--port", "0",
+                       "--ledger", str(tmp_path / f"{name}.db")]
+    proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, env=env, cwd=tmp_path)
+    started = time.time()
+    while time.time() < started + deadline:
         out.seek(0)
         m = re.search(r"on http://127\.0\.0\.1:(\d+)", out.read())
         if m:
             return proc, f"http://127.0.0.1:{m.group(1)}"
         assert proc.poll() is None, (tmp_path / f"{name}.out").read_text()
         time.sleep(0.05)
-    raise AssertionError("did not start")
+    proc.send_signal(signal.SIGABRT)  # faulthandler writes each thread's stack, then the process ends
+    try:
+        proc.wait(10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    raise AssertionError(f"did not start within {deadline:g} s (alive the whole time); its output and stacks:\n"
+                         + (tmp_path / f"{name}.out").read_text())
+
+
+def test_a_server_that_does_not_start_in_time_is_reported_with_its_output_and_stack(tmp_path):
+    # One run of the full suite under load hit "did not start" with the process alive and nothing else to go on.
+    # A server that misses the deadline is now asked for every thread's stack (faulthandler) before it is stopped.
+    hung = [sys.executable, "-c", "import time; print('booting', flush=True); time.sleep(60)"]
+    with pytest.raises(AssertionError) as raised:
+        _start([], tmp_path, "hung", command=hung, deadline=2.0)
+    message = str(raised.value)
+    assert "did not start within 2" in message
+    assert "booting" in message
+    assert "most recent call first" in message and 'File "<string>", line 1' in message
 
 
 def _sorted_keys(body):
