@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -116,7 +116,13 @@ struct Shared {
     abandoned: AtomicBool,
     last_error: Mutex<Option<String>>,
     warned: Mutex<HashSet<String>>,
+    /// The reasons for dropped records already warned about, by the address of their static text: a drop on the
+    /// request path takes no lock and allocates nothing (`note_dropped`).
+    drop_reasons: [AtomicUsize; DROP_REASONS],
 }
+
+/// Distinct drop reasons warned about (there are four); a fifth is counted, not warned about.
+const DROP_REASONS: usize = 8;
 
 impl Shared {
     /// One line per kind of trouble, written with no lock held and never panicking (a closed stderr).
@@ -172,16 +178,21 @@ impl Sender {
     /// Starts the background task on the current tokio runtime; `Err` outside one.
     pub fn spawn(config: SenderConfig) -> Result<Sender, NoRuntime> {
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| NoRuntime)?;
+        Ok(Sender::spawn_on(&runtime, config))
+    }
+
+    /// Starts the background task on the given runtime (the edge's own: [`crate::Edge`]).
+    pub fn spawn_on(runtime: &tokio::runtime::Handle, config: SenderConfig) -> Sender {
         let (tx, rx) = mpsc::channel(config.queue_size.max(1));
         let shared = Arc::new(Shared::default());
         let url = config.url.clone();
         let task = runtime.spawn(run(config, rx, shared.clone()));
-        Ok(Sender {
+        Sender {
             tx: Mutex::new(Some(tx)),
             shared,
             task: Mutex::new(Some(task)),
             url,
-        })
+        }
     }
 
     pub fn url(&self) -> &str {
@@ -217,10 +228,24 @@ impl Sender {
 
     /// A record lost before it reached the queue (the edge's build queue was full, or building it failed):
     /// counted as dropped.
-    pub(crate) fn note_dropped(&self, why: &str) {
+    pub(crate) fn note_dropped(&self, why: &'static str) {
         self.shared.dropped.fetch_add(1, Relaxed);
-        self.shared
-            .warn(why, &format!("records are being dropped: {why}"));
+        // Warned about once per reason, the first time: no lock and no allocation after that (this runs on the
+        // gateway's request path when the edge is full).
+        let key = why.as_ptr() as usize;
+        for slot in &self.shared.drop_reasons {
+            match slot.compare_exchange(0, key, Relaxed, Relaxed) {
+                Ok(_) => {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "prefixwise-edge: records are being dropped: {why}"
+                    );
+                    return;
+                }
+                Err(seen) if seen == key => return,
+                Err(_) => {}
+            }
+        }
     }
 
     pub fn stats(&self) -> SenderStats {

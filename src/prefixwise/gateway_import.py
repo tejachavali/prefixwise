@@ -40,6 +40,7 @@ import datetime as _dt
 import hashlib
 import heapq
 import json
+import math
 import os
 import time as _time
 from pathlib import Path
@@ -107,7 +108,12 @@ def parse_time(value) -> float | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        v = float(value)
+        try:
+            v = float(value)
+        except OverflowError:  # (an integer too large for a float: no time)
+            return None
+        if not math.isfinite(v):  # (NaN and Infinity, which Python's json reads)
+            return None
         return v / 1e9 if v > 1e17 else v / 1e6 if v > 1e14 else v / 1e3 if v > 1e11 else v  # ns, us, ms, s
     if isinstance(value, str):
         text = value.strip()
@@ -125,17 +131,32 @@ def parse_time(value) -> float | None:
     return None
 
 
+def _finite(value) -> bool:
+    """A number that is one: not a bool, finite, small enough for a float."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
 def _status(value) -> int:
     """A logged status: a number (or numeric text) as is; "success"/"ok" is 200; other text
-    ("failure", "error") is a failure; absent is 200."""
+    ("failure", "error") is a failure; absent is 200. Raises ValueError for a number that is no status (NaN,
+    Infinity, outside 0 to 999): the line or copy is refused."""
     if value is None:
         return 200
     if isinstance(value, bool):
         return 200 if value else 500
     if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value) or not 0 <= value < 1000:
+            raise ValueError(f"not a status: {value!r}"[:80])
         return int(value)
     text = str(value).strip().lower()
     if text.isdigit():
+        if len(text) > 3:
+            raise ValueError(f"not a status: {text[:20]!r}")
         return int(text)
     return 200 if text in ("success", "succeeded", "ok", "completed") else 500
 
@@ -176,20 +197,28 @@ def entry_of(raw, where: str = "") -> dict | None:
     body, response = _json(_get(raw, REQUEST_KEYS)), _json(_get(raw, RESPONSE_KEYS))
     start = parse_time(_get(raw, START_KEYS))
     logged = _get(raw, STATUS_KEYS)
-    status = _status(logged)
+    try:
+        status = _status(logged)
+    except ValueError:  # (a number that is no status: refused)
+        return None
     if not isinstance(response, dict) and _failed(logged, response):
         response = {}  # a failed call's error body may be text, or absent: it is still a failed request's row
     if not isinstance(body, dict) or not isinstance(response, dict) or start is None:
         return None
-    end = parse_time(_get(raw, END_KEYS))
+    from .pricing import usage_problem
+    if usage_problem(response.get("usage")):  # (a count that is not one would forge the row's tokens and cost)
+        return None
+    logged_end = _get(raw, END_KEYS)
+    end = parse_time(logged_end)
+    if end is None and logged_end is not None and not isinstance(logged_end, str):
+        return None  # (an end time that is a number and no time: NaN, Infinity, too large)
     if end is None:
         ms = _get(raw, LATENCY_MS_KEYS)
         s = _get(raw, LATENCY_S_KEYS)
-        end = start + (float(ms) / 1000.0 if isinstance(ms, (int, float)) else
-                       float(s) if isinstance(s, (int, float)) else 0.0)
+        end = start + (float(ms) / 1000.0 if _finite(ms) else float(s) if _finite(s) else 0.0)
     ttft = _get(raw, TTFT_MS_KEYS)
     first = parse_time(_get(raw, FIRST_BYTE_KEYS))
-    if first is None and isinstance(ttft, (int, float)) and not isinstance(ttft, bool):
+    if first is None and _finite(ttft):
         first = start + float(ttft) / 1000.0
     return {"start": start, "end": max(start, end), "body": body, "response": response,
             "provider": _provider(raw, body, response),
@@ -233,7 +262,10 @@ def read_log_counts(path: str | os.PathLike) -> tuple[list[dict], int, list[int]
                 except ValueError:
                     bad += 1
                     continue
-                entry = entry_of(raw, f"{f.name}:{n}")
+                try:
+                    entry = entry_of(raw, f"{f.name}:{n}")
+                except Exception:  # noqa: BLE001 - a line built to break the reader is a bad line, not a crash
+                    entry = None
                 if entry is None:
                     bad += 1
                     continue
@@ -308,7 +340,8 @@ class Replay:
         self._responses = is_responses_body
         self.clock = _Clock()
         proxy.clock = self.clock
-        self.stats = {"imported": 0, "failed": 0, "late": 0, "held": 0, "first": None, "last": None}
+        # (unrecorded: of the failed, those that left no row at all: a request that could not be prepared)
+        self.stats = {"imported": 0, "failed": 0, "late": 0, "held": 0, "unrecorded": 0, "first": None, "last": None}
         self._events: list = []  # heap of (time, order, n, step)
         self._entries: dict[int, dict] = {}  # n -> entry, until its response is recorded
         self._hold: dict[int, float] = {}  # n -> hold_until
@@ -403,6 +436,7 @@ class Replay:
 
     def _failed_at_start(self, n: int) -> None:
         """A request that could not be prepared has nothing to record: its later events are dropped with it."""
+        self.stats["unrecorded"] += 1
         self._events = [ev for ev in self._events if ev[2] != n]
         heapq.heapify(self._events)
         self._done(n)

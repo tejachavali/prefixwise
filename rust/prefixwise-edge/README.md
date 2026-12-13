@@ -7,6 +7,14 @@ It builds the **turn record** the Python edge builds for the same request, respo
 sends it to a `prefixwise collect` server in the background. Prompt text never leaves the gateway's process, and
 nothing in the request path waits. Not published to crates.io (see [Publishing](#publishing)).
 
+
+> **In process, with a measured cost.** This crate fingerprints in the gateway's own process, on threads of its
+> own. Measured in Nasiko's LLM Router on pinned cores (2026-12-12): with its threads on a core of their own,
+> sequential latency was within run-to-run noise, but throughput at saturation fell 6% and 15.5% in two runs (stock
+> varied by 5%); with its threads on the router's own core, 60%. A gateway that must not do Prefixwise's work at
+> all sends a copy of each call to a collector beside it instead: `rust/prefixwise-copy` (a handoff and a
+> background post; the GUIDE's "Gateways in Rust").
+
 ## This crate or the copy intake
 
 Two ways for a Rust gateway to use Prefixwise give the same verdicts:
@@ -46,7 +54,7 @@ use prefixwise_edge::layer::{EdgeLayer, Identity};
 use prefixwise_edge::{Edge, Recorder, SenderConfig};
 use tower::{service_fn, Layer, Service, ServiceExt};
 
-// Once per process, inside the tokio runtime:
+// Once per process (no tokio runtime needed: the edge has threads of its own):
 let edge = Arc::new(Edge::spawn(Recorder::new(Some(key), "my-router/1.4.0"), SenderConfig::new(collector_url))?);
 
 // The provider client, as a service: a whole request body in, any streaming body out (here reqwest's).
@@ -115,6 +123,11 @@ copied, or a `Vec<u8>`), its own `serde_json::Value`, or this crate's `json::Val
 the edge's thread, never on the request path. A `serde_json::Value` is read as `serde_json::to_vec` writes it, which
 is what `reqwest`'s `.json()` sends.
 
+**Hand in bytes.** The request body as the `Bytes` the gateway sends (`.body(sent.clone())`), and the answer as the
+`Bytes` it read (`resp.bytes().await?`, then `.clone()` before the gateway parses it): a `Bytes` clone is a reference
+count, so the request path does no work that grows with the body. A `serde_json::Value` handed in has to be cloned
+by the gateway first, which does.
+
 Optionally, for the facts one turn's record holds about the edge's other calls (above, under tower), say when the
 request went out and when its answer began; the turn then carries the same request id:
 
@@ -135,17 +148,65 @@ measured to its end), but it was never in flight for others, so it sets no other
 a request sent and not yet built are held until its turn is built (10,000 at most, the oldest going first; a turn
 whose facts went is judged as of when it completed).
 
-`Edge::record` hands the turn to one background thread, which fingerprints it (CPU work, kept off the async
-runtime: hashing and masking the whole prompt) and queues its record for the sender, in the order turns were
-recorded. A turn holds its request body, so that queue is short (1,024 turns, and 256 MiB of bodies); records wait
-in the sender's (10,000). `Recorder::build` gives the record in hand instead, on the calling thread.
+When `sent` was called with the body as bytes, the turn's build takes what `sent` read (the body and headers) rather
+than reading the body again, within 64 MiB of bodies held; so `sent` must be given the turn's own request and
+headers.
+
+`Recorder::build` gives the record in hand instead, on the calling thread.
+
+### Beside the gateway, never in its way
+
+The request path only hands off. `Edge::record`, `sent` and `started` (and the tower layer) move the turn into a
+bounded queue with `try_send` and return: no lock, no parsing, no copy of a body; a full queue drops the turn and
+counts it. A test (`tests/handoff_alloc.rs`) counts the allocations of 100 handoffs of 1 kB bodies and of 1 MB
+bodies: 216 bytes each in both (the turn's box). `cargo run --release --example handoff` times it: on a 4-core
+cloud VM, 10 kB and 185 kB bodies at 2,000 turns a second, about 270 ns at the median and 1 to 2 µs at the 99th
+percentile.
+
+The work happens on the edge's own threads, outside the gateway's tokio runtime:
+
+- **Builders** (`Options::builders`, default 1): fingerprint the turns (hashing and masking the whole prompt, about
+  1 ms for a 10 kB turn). A request's `sent`, `started` and turn go to one builder (by request id).
+- **The sender**: a thread with a one-thread tokio runtime of its own, posting records to the collector
+  (`Options::own_runtime`; turned off, it runs on the runtime current when the edge is spawned, as before).
+
+The queue holds 1,024 turns (`Options::queue`) and 256 MiB of bodies (`Limits`). Under pressure the edge sheds its
+own work: past `Options::shed_from` of a builder's queue (default half), it records a share of turns with their
+cheap facts only (usage, timing, model, labels; no fingerprints), a share that rises from 0 at the mark to every
+turn when the queue is full. Each such record carries the share (`shed`), and the collector writes it as a row with
+its tokens and cost and no verdict ("not judged: shed under load"; collector 0.17 or later). The optional `sent`
+work is skipped first. A shed turn's session comes from its headers only (one only the body names is `default`).
+`Edge::work()` counts turns built, shed and dropped.
+
+To keep the edge off the gateway's cores, or below its priority, `Options::on_thread_start` is called on each of
+the edge's threads as it starts, with its name (`prefixwise-edge-build-0`, `prefixwise-edge-send`). This crate
+makes no OS calls of its own; the gateway uses what it already has, for example:
+
+```rust
+let options = Options {
+    builders: 2,
+    on_thread_start: Some(Arc::new(|_name: &str| {
+        // Linux: a lower priority for this thread (libc), and cores the gateway does not use (core_affinity).
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+        core_affinity::set_for_current(core_affinity::CoreId { id: 3 });
+    })),
+    ..Options::default()
+};
+let edge = Edge::spawn_with(recorder, SenderConfig::new(collector_url), options)?;
+```
+
+Or put the whole gateway process and its edge threads on separate cores with `taskset` / cgroups: the edge's
+threads are named, so `ps -L` and `/proc/<pid>/task/*/comm` find them.
+
+When even that is too close, run the edge out of process: the copy intake (`docs/GUIDE.md`) takes a background
+copy of each call from the gateway, and a collector on another host does all of the work.
 
 A thread that panics while building a record (a bug in this crate) is caught, and the turn counted as dropped; the
 thread goes on. Not in a gateway built with `panic = "abort"`, where any panic ends the process.
 
 ### Limits
 
-As the Python edge's defaults (`Limits`, `Edge::spawn_with_limits`): a request body or an answer over 32 MiB is not
+As the Python edge's defaults (`Limits`, `Edge::spawn_with_limits`, or `Options::limits`): a request body or an answer over 32 MiB is not
 recorded (the Python proxy passes such a body through unexamined), and turns wait to be built only while their
 bodies come to 256 MiB or less. Past either, the turn is dropped and counted (`SenderStats::dropped`), never waited
 for; the answer still reaches the client whole. Bytes are counted where they are known without work on the request

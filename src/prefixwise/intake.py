@@ -51,7 +51,9 @@ from .records import valid_edge
 PATH = "/api/v1/copies"
 EDGE = f"prefixwise-intake/{__version__}"  # the edge a copy's row is recorded as (GLOSSARY.md: Edge, Intake)
 WINDOW = float(os.environ.get("PREFIXWISE_INTAKE_WINDOW", "2"))  # seconds each copy is held for the others to come
-QUEUE_SIZE = int(os.environ.get("PREFIXWISE_INTAKE_COPIES", "1000"))  # copies held at once, judged or waiting
+# Copies held at once, judged or waiting. Each is held WINDOW seconds, so at most QUEUE_SIZE / WINDOW copies a
+# second are judged (1,000 held capped the intake at 500 a second: measured 2026-12-12); memory is bounded by MAX_BYTES.
+QUEUE_SIZE = int(os.environ.get("PREFIXWISE_INTAKE_COPIES", "20000"))
 MAX_BYTES = int(os.environ.get("PREFIXWISE_INTAKE_BYTES", str(256 * 1024 * 1024)))  # their request bytes
 POLL_SECONDS = 0.05
 # A copy's own fields read as the headers the proxy reads, where neither its recorded headers nor its request body
@@ -89,6 +91,17 @@ def copy_entry(raw) -> dict | None:
     return entry
 
 
+def _read(raw):
+    """A copy as the replay takes it, or None when it is not one, whatever it holds: one copy that cannot be read
+    is refused and counted, never the others with it."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return copy_entry(raw)
+    except Exception:  # noqa: BLE001 - a copy built to break the reader is refused like any other
+        return None
+
+
 def parse_copies(data: bytes) -> list:
     """The copies in a request body: a JSON array, one JSON object, or NDJSON. Raises ValueError."""
     text = data.decode("utf-8-sig").strip()  # (a byte order mark, as some writers add, is not JSON)
@@ -122,7 +135,7 @@ class Intake:
         # held: copies taken in and not yet let go (queued, in the window, or being judged), and their bytes:
         # raised when a copy is taken in, lowered when the replay lets it go, both under the lock
         self._counts = {"received": 0, "rejected": 0, "dropped": 0, "held": 0, "held_bytes": 0}
-        self._judged = {"imported": 0, "failed": 0, "late": 0}  # the replay's, as the judging thread last left them
+        self._judged = {"imported": 0, "failed": 0, "late": 0, "unrecorded": 0}  # the replay's, as the judging thread last left them
         self._stop = threading.Event()  # no more copies taken; those held are judged
         self._abandon = threading.Event()  # close() stopped waiting: judge nothing more
         self._warned: set[str] = set()
@@ -134,7 +147,7 @@ class Intake:
     def offer(self, copies: list) -> dict:
         """Queue each copy that is one and fits; drop and count the rest. A copy's size, for the byte bound, is
         its own compact JSON. Returns {"queued", "dropped", "rejected"}. Never blocks."""
-        entries = [copy_entry(raw) if isinstance(raw, dict) else None for raw in copies]
+        entries = [_read(raw) for raw in copies]
         valid = [(e, raw) for e, raw in zip(entries, copies) if e is not None]
         for entry, raw in valid:
             entry["size"] = len(json.dumps(raw, separators=(",", ":"), default=str))  # ASCII: chars are bytes
@@ -165,7 +178,8 @@ class Intake:
         after the window), window_seconds."""
         with self._lock:
             return {**self._counts, "judged": self._judged["imported"], "failed": self._judged["failed"],
-                    "late": self._judged["late"], "window_seconds": self.window}
+                    "late": self._judged["late"], "unrecorded": self._judged["unrecorded"],
+                    "window_seconds": self.window}
 
     def close(self, timeout: float = 5.0) -> None:
         """Stop taking copies and judge those held, for at most `timeout` seconds; then judge nothing more (the
