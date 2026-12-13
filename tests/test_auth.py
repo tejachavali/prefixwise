@@ -1858,3 +1858,27 @@ def test_workers_keep_two_orgs_on_one_session_id_apart(pool_orgs):
     assert acme(pool_orgs, "POST", "/api/v1/copies", [lines[1]])[0] == 202  # its next turn, sent by acme
     assert until(lambda: len(rows()) == 2, seconds=30)
     assert {r["org"]: r["cause"] for r in rows()} == {"globex": "first_write", "acme": "first_write"}
+
+
+def test_an_edge_with_a_remote_collector_keeps_each_org_s_conversation_state_its_own():
+    # Spec review: RemoteCollector kept its chain state by the bare session id while the proxy asks by (org, id), so
+    # an org-bound turn never found its own parent and an unbound caller on the same session id found the org's.
+    from prefixwise.collector import scoped
+    from prefixwise.records import TurnRecord
+    from prefixwise.transport import RemoteCollector
+
+    class _Quiet:
+        url = "test"
+
+        def send(self, record):
+            return True
+
+    remote = RemoteCollector(_Quiet())
+    rec = TurnRecord(provider="openai", api="responses", model="m", session_id="s", agent_id="a", request_id="r1",
+                     response_id="resp_acme", org="acme", org_bound=True, usage={})
+    remote.ingest(rec)
+    identity = ("a rewritten opening", None)  # (no system prompt: the same conversation)
+    lane_of = lambda org: (scoped(org, "s"), "m")  # noqa: E731 - as proxy builds it
+    assert remote.chain_parent(scoped("acme", "s"), lane_of("acme"), identity, False, None) == "resp_acme"
+    assert remote.chain_parent("s", lane_of(None), identity, False, None) is None
+    assert remote.chain_parent(scoped("globex", "s"), lane_of("globex"), identity, False, None) is None
