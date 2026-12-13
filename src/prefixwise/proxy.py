@@ -2879,8 +2879,9 @@ def _is_loopback(host: str) -> bool:
 
 # A client that connects over TLS and stalls holds only its own thread, this long in all (not per read).
 TLS_HANDSHAKE_SECONDS = float(os.environ.get("PREFIXWISE_TLS_HANDSHAKE_SECONDS", "10"))
-# Connections served at once, in all and per client address. Past either, the oldest connection that has not sent a
-# whole request yet is closed to make room (a flood of idle connections sheds its own); only when none is idle is
+# Connections served at once, in all and per client address. Past either, a connection that has not sent a whole
+# request yet is closed to make room: the oldest from the address holding the most of them (a flood of idle
+# connections sheds its own, not a slow client's that came earlier); only when none is idle is
 # the new one closed instead. Per address: PREFIXWISE_MAX_CONNECTIONS_PER_IP, by default 64 on a server that
 # listens beyond localhost and off on localhost (every local client is 127.0.0.1); 0 turns it off.
 MAX_CONNECTIONS = int(os.environ.get("PREFIXWISE_MAX_CONNECTIONS", "1024"))
@@ -2926,13 +2927,23 @@ class _Serving:
         return len(self._conns)
 
     def _idle(self, peer=None):
-        """The oldest connection that has not sent a whole request (from `peer`, when given), or None."""
-        return next((c for c, (addr, requested) in self._conns.items()
-                     if not requested and (peer is None or addr == peer)), None)
+        """The oldest connection that has not sent a whole request from `peer`, or, with no peer, from the address
+        holding the most such connections (a flood gives up its own before a slow client that came earlier does);
+        None when there is none."""
+        if peer is None:
+            counts: dict = {}
+            for addr, requested in self._conns.values():
+                if not requested:
+                    counts[addr] = counts.get(addr, 0) + 1
+            if not counts:
+                return None
+            peer = max(counts, key=counts.__getitem__)
+        return next((c for c, (addr, requested) in self._conns.items() if not requested and addr == peer), None)
 
     def process_request(self, request, client_address):
-        """A thread for the connection. Past MAX_CONNECTIONS, or past per_ip_cap from its address, the oldest idle
-        connection (one that has sent no whole request) is closed to make room; when none is, the new one is."""
+        """A thread for the connection. Past per_ip_cap from its address, that address's oldest idle connection (one
+        that has sent no whole request) is closed to make room; past MAX_CONNECTIONS, the oldest idle one of the
+        address holding the most idle ones; when none is, the new one is closed."""
         peer = client_address[0] if isinstance(client_address, tuple) else None
         shed = []
         with self._active_lock:

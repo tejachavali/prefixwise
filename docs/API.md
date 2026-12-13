@@ -235,9 +235,10 @@ get one event saying how many (`dropped`, with an empty method and path and stat
 
 **Connections.** A server serves at most `PREFIXWISE_MAX_CONNECTIONS` connections at once (default 1,024), and at most
 `PREFIXWISE_MAX_CONNECTIONS_PER_IP` from one client address (default 64 on a server listening beyond localhost, off on
-localhost, where every client is 127.0.0.1; 0 turns it off). Past either, the oldest connection that has not yet
-sent a whole request is closed to make room, so a flood of idle connections sheds its own and other clients are
-still served; only when every connection is busy with a request is the new one closed instead. A connection has
+localhost, where every client is 127.0.0.1; 0 turns it off). Past the per-address cap, that address's oldest connection
+that has not yet sent a whole request is closed to make room; past the total, the oldest such connection of the
+address holding the most of them, so a flood of idle connections sheds its own, not a slow client's that came
+earlier, and other clients are still served; only when every connection is busy with a request is the new one closed instead. A connection has
 `PREFIXWISE_HEADER_TIMEOUT_SECONDS` (default 5) for each read of its request line and headers, then
 `PREFIXWISE_CLIENT_TIMEOUT` for the rest. A TLS handshake must finish within `PREFIXWISE_TLS_HANDSHAKE_SECONDS`
 (default 10) in all.

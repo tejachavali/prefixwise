@@ -1612,6 +1612,29 @@ def test_an_idle_tls_flood_does_not_keep_an_mtls_client_out(tmp_path, pki):
         server.stop()
 
 
+def test_a_flood_is_shed_from_its_own_address_not_a_slow_client_connected_earlier(tmp_path):
+    # N13: the oldest idle connection overall was shed first, so a client still sending its headers (slowly, as
+    # over a poor link) lost its connection to a flood that started after it. The address holding the most idle
+    # connections now gives one up.
+    server = Server(tmp_path, env={"PREFIXWISE_MAX_CONNECTIONS": "8", "PREFIXWISE_HEADER_TIMEOUT_SECONDS": "30"})
+    port = int(server.url.rsplit(":", 1)[1])
+    (slow,) = idle_from("127.0.0.2", port, 1)
+    slow.sendall(b"GET /health HTTP/1.1\r\n")
+    time.sleep(0.2)
+    flood = idle_from("127.0.0.1", port, 20)
+    try:
+        time.sleep(0.3)
+        assert not closed(slow)
+        slow.sendall(b"Host: x\r\n\r\n")
+        slow.settimeout(5)
+        assert slow.recv(64).startswith(b"HTTP/1.0 200"), "the slow client was shed"
+        assert sum(closed(s) for s in flood) >= 12
+    finally:
+        for s in flood + [slow]:
+            s.close()
+        server.stop()
+
+
 def test_a_connection_that_sends_no_request_is_closed_after_the_header_timeout(tmp_path):
     server = Server(tmp_path, env={"PREFIXWISE_HEADER_TIMEOUT_SECONDS": "1"})
     port = int(server.url.rsplit(":", 1)[1])
