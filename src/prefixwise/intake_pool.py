@@ -8,7 +8,10 @@ beyond one core the work is split as a fleet of edges splits it (2 workers on 2 
 - the collector's process takes the copies (HTTP) and hands each to a worker chosen by the session its gateway
   named (`Partitioner`: a header or the copy's own field, never the body), so a conversation's copies are always
   judged in order, by one worker, which also checks each is a copy. Copies that name no session all go to one
-  worker: a gateway that wants them spread sends a session id with every copy;
+  worker: a gateway that wants them spread sends a session id with every copy. The credential check and an
+  org-bound key's binding (prefixwise.auth, intake.bind_org) run there too, before any copy is handed to a worker;
+  the bound org travels beside the copies, never read from them, and each worker keeps its orgs' conversations
+  apart;
 - each worker is a process running the one-process intake (prefixwise.intake.Intake: the window, the order of the
   calls' own times, the proxy's prepare and finalize) with a collector that is a `RemoteCollector`: the turn
   records it builds are sent back to the collector's process;
@@ -197,12 +200,13 @@ def _serve(index: int, gen: int, inbox, outbox, options: dict) -> None:
         try:
             item = inbox.get(timeout=STATS_SECONDS)
         except queue.Empty:
-            item = []
+            item = ([], None)
         if item is None:
             break
-        if item:
+        batch, bound = item
+        if batch:
             try:
-                intake.offer(item)
+                intake.offer(batch, bound=bound)
             except Exception as exc:  # noqa: BLE001 - copies that break the reader are refused there; never fatal
                 if not warned:
                     warned = True
@@ -368,10 +372,12 @@ class IntakePool:
         """Copies handed to worker i's current start and not yet a row or a refusal."""
         return _open(self._starts[(i, self._gen[i])])
 
-    def offer(self, copies: list) -> dict:
+    def offer(self, copies: list, bound: str | None = None) -> dict:
         """Hand each copy to its conversation's worker; drop and count those that do not fit. Never blocks. A copy
         that is not an object is rejected here; one that is not a copy (no request body, response or start time)
-        is rejected by its worker, which reads it (counted in `stats`)."""
+        is rejected by its worker, which reads it (counted in `stats`). bound: as Intake.offer's, the org the
+        sender's key is bound to, checked here (the HTTP handler: auth and bind_org) and handed to the worker beside
+        the copies, never read from them."""
         out = {"queued": 0, "dropped": 0, "rejected": 0}
         batches: list[list] = [[] for _ in range(self.workers)]
         with self._lock:
@@ -393,7 +399,7 @@ class IntakePool:
                 if not batch:
                     continue
                 try:
-                    self._inboxes[i].put_nowait(batch)
+                    self._inboxes[i].put_nowait((batch, bound))
                 except queue.Full:
                     out["dropped"] += len(batch)
                     continue

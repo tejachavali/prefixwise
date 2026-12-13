@@ -1682,3 +1682,73 @@ def test_a_wide_unix_socket_with_no_keys_says_every_local_user_gets_every_scope(
         assert until(lambda: "every local user who can open it has every scope" in server.output)
     finally:
         server.stop()
+
+
+# -- the copy intake across worker processes (`collect --intake-workers N`) ----------------------------------------
+# The check and the org binding run in the collector's own process, before a copy is handed to a worker.
+
+@pytest.fixture(scope="module")
+def pool_keys(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("pool-keys")
+    server = Server(tmp, "--keys-file", str(scoped_keys(tmp)), "--intake-workers", "2", command="collect",
+                    env={"PREFIXWISE_INTAKE_WINDOW": "0"})
+    yield server
+    server.stop()
+
+
+@pytest.fixture(scope="module")
+def pool_orgs(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("pool-orgs")
+    server = Server(tmp, "--auth-plugin", PLUGIN, "--intake-workers", "2", command="collect", env=plugin_env())
+    yield server
+    server.stop()
+
+
+def test_workers_copies_without_a_token_are_refused_before_any_worker_sees_them(pool_keys):
+    status, payload, _ = pool_keys.request("POST", "/api/v1/copies", body=copies(None, None))
+    assert (status, code_of(payload)) == (401, "unauthenticated")
+    status, payload, _ = pool_keys.request("POST", "/api/v1/copies", body=copies(None), token=TOKENS["read"])
+    assert (status, code_of(payload)) == (403, "insufficient_scope")
+    health = pool_keys.request("GET", "/health")[1]
+    assert health["intake"]["received"] == 0, health["intake"]
+
+
+def test_workers_judge_copies_sent_with_an_ingest_key(pool_keys):
+    status, payload, _ = pool_keys.request("POST", "/api/v1/copies", body=copies(None, None, None, None),
+                                           token=TOKENS["ingest"])
+    assert (status, payload["queued"]) == (202, 4), payload
+    read = lambda s, m, p: s.request(m, p, token=TOKENS["read"])  # noqa: E731
+    assert until(lambda: len(request_rows(pool_keys, read)) == 4, seconds=30)
+    assert all(r["cause"] for r in request_rows(pool_keys, read))
+    assert len(pool_keys.request("GET", "/health")[1]["intake"]["workers"]) == 2
+
+
+def test_workers_copies_sent_with_an_org_bound_key_get_its_org(pool_orgs):
+    status, payload, _ = acme(pool_orgs, "POST", "/api/v1/copies", copies(None, "acme", None, None))
+    assert (status, payload["queued"]) == (202, 4), payload
+    assert until(lambda: len(request_rows(pool_orgs, admin)) == 4, seconds=30)
+    assert {r["org"] for r in request_rows(pool_orgs, admin)} == {"acme"}
+
+
+@pytest.mark.parametrize("other", ["beta", "header:beta"])
+def test_workers_copies_naming_another_org_are_refused_whole(pool_orgs, other):
+    before = pool_orgs.request("GET", "/health")[1]["intake"]["received"]
+    status, payload, _ = acme(pool_orgs, "POST", "/api/v1/copies", copies(None, None, other))
+    assert (status, code_of(payload)) == (403, "org_mismatch")
+    assert pool_orgs.request("GET", "/health")[1]["intake"]["received"] == before
+
+
+def test_workers_keep_two_orgs_on_one_session_id_apart(pool_orgs):
+    from test_gateway_import import _response
+
+    lines = copies(None, None)
+    for c in lines:
+        c["request_headers"]["x-prefixwise-session-id"] = "pool-shared"
+    lines[1]["response"] = _response("openai", 2, 20_400, 0)  # a miss: what it is compared with decides its cause
+    rows = lambda: [r for r in request_rows(pool_orgs, admin) if r["org"] in ("globex", "acme")  # noqa: E731
+                    and r.get("session_id") == "pool-shared"]
+    assert globex(pool_orgs, "POST", "/api/v1/copies", [lines[0]])[0] == 202
+    assert until(lambda: len(rows()) == 1, seconds=30)
+    assert acme(pool_orgs, "POST", "/api/v1/copies", [lines[1]])[0] == 202  # its next turn, sent by acme
+    assert until(lambda: len(rows()) == 2, seconds=30)
+    assert {r["org"]: r["cause"] for r in rows()} == {"globex": "first_write", "acme": "first_write"}
