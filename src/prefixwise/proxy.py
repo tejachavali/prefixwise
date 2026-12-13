@@ -2851,13 +2851,16 @@ def thread_id(org: str | None, response_id) -> str:
 
 
 def _unsafe_forward_path(raw_path: str) -> bool:
-    """A path to forward that an upstream could read as another: an encoded slash or backslash in a segment, or a
-    `.` or `..` segment, plain or encoded (Google Cloud's and Azure's paths name a project, a location, a deployment
-    in their segments)."""
+    """A path to forward that an upstream could read as another: a backslash in a segment, raw or encoded (some
+    servers read it as a slash), an encoded slash, an encoded `%` (`%252e%252e` is `..` to anything that decodes it
+    once more), or a `.` or `..` segment, plain or encoded (Google Cloud's and Azure's paths name a project, a
+    location, a deployment in their segments)."""
     path = raw_path.partition("?")[0]
+    if "\\" in path:
+        return True
     for segment in path.split("/"):
         lowered = segment.lower()
-        if "%2f" in lowered or "%5c" in lowered or urllib.parse.unquote(segment) in (".", ".."):
+        if "%2f" in lowered or "%5c" in lowered or "%25" in lowered or urllib.parse.unquote(segment) in (".", ".."):
             return True
     return False
 
@@ -3241,7 +3244,7 @@ def make_handler(proxy: PrefixwiseProxy):
                 return True
             self._audited = True
             if not rule.own and _unsafe_forward_path(self.path):
-                self._json(400, _error(400, "a forwarded path may not hold an encoded slash or a . or .. segment"))
+                self._json(400, _error(400, "a forwarded path may not hold a backslash, an encoded slash or %, or a . or .. segment"))
                 return False
             for name in ("X-Prefixwise-Token", "X-Prefixwise-Org"):  # which one counts would be a guess
                 if len(self.headers.get_all(name) or ()) > 1:

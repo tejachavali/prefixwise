@@ -147,7 +147,7 @@ came with it.
 needs exactly one. The first row that matches a request is its route; `{id}` is one path segment, a trailing `/*` is
 that path and anything under it. A request's path is made normal first, the same way for the check and for answering
 it: runs of slashes count as one and a trailing slash is dropped (`//metrics/` is `GET /metrics`). A path forwarded
-to the provider may not hold an encoded slash (`%2F`, `%5C`) or a `.` or `..` segment: that is a 400.
+to the provider may not hold a backslash (raw or `%5C`), an encoded slash (`%2F`), an encoded `%` (`%25`, so `%252e%252e` is refused) or a `.` or `..` segment: that is a 400.
 
 | route | scope | org |
 |---|---|---|

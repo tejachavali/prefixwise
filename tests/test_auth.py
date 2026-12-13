@@ -1528,7 +1528,11 @@ def test_no_spelling_of_a_route_prefixwise_answers_itself_is_ever_forwarded(tmp_
 
 
 @pytest.mark.parametrize("path", ["/v1/files/a%2Fb", "/v1/files/a%2fb", "/v1/files/../organization",
-                                  "/v1/projects/x/locations/y/../../z:rawPredict", "/v1/a/%2E%2E/b"])
+                                  "/v1/projects/x/locations/y/../../z:rawPredict", "/v1/a/%2E%2E/b",
+                                  # N14: a raw backslash, and %25 (an encoded %: %252e%252e is .. once an upstream
+                                  # or a router between decodes it again)
+                                  "/v1/files/a\\b", "/v1/files/..\\organization", "/v1/a/%252e%252e/b",
+                                  "/v1/a/%252E%252E/b", "/v1/files/a%252fb", "/v1/files/a%25"])
 def test_a_forwarded_path_with_an_encoded_slash_or_dot_dot_is_refused(tmp_path, upstream, path):
     url, seen = upstream
     server = Server(tmp_path, "--keys-file", str(scoped_keys(tmp_path)), "--upstream", url, "--engine", "none")
