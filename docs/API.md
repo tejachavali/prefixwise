@@ -218,6 +218,7 @@ The codes are stable:
 | 403 | `org_mismatch` | an org-bound key reached past its org |
 | 403 | `route_not_allowed` | an org-bound key asked for a provider path that is not a model call |
 | 429 | `rate_limited` | a plugin limits the key; `Retry-After` says when to try again |
+| 429 | `too_many_uploads` | the key is already sending `PREFIXWISE_MAX_UPLOADS_PER_KEY` request bodies at once; `Retry-After: 1` |
 | 503 | a plugin's own | a plugin cannot check credentials right now (its key store is stale, say) and fails closed; `Retry-After` when it gives one |
 
 A plugin may refuse with its own codes, with status 401, 403, 429 or 503. What a plugin imports from
@@ -240,7 +241,12 @@ that has not yet sent a whole request is closed to make room; past the total, th
 address holding the most of them, so a flood of idle connections sheds its own, not a slow client's that came
 earlier, and other clients are still served; only when every connection is busy with a request is the new one closed instead. A connection has
 `PREFIXWISE_HEADER_TIMEOUT_SECONDS` (default 5) for each read of its request line and headers, then
-`PREFIXWISE_CLIENT_TIMEOUT` for the rest. A TLS handshake must finish within `PREFIXWISE_TLS_HANDSHAKE_SECONDS`
+`PREFIXWISE_CLIENT_TIMEOUT` for the rest. A request body must arrive within `PREFIXWISE_BODY_SECONDS` (default 30)
+plus a second for each `PREFIXWISE_MIN_BODY_BYTES_PER_SECOND` bytes received (default 65,536), however the client
+spaces its bytes; a body that falls behind has its connection closed. One key may be sending at most
+`PREFIXWISE_MAX_UPLOADS_PER_KEY` request bodies at once (default a quarter of `PREFIXWISE_MAX_CONNECTIONS`; 0 turns
+it off); past that its next request with a body is 429 `too_many_uploads`. Responses being streamed back do not
+count. So a valid key cannot hold connections by sending bodies slowly. A TLS handshake must finish within `PREFIXWISE_TLS_HANDSHAKE_SECONDS`
 (default 10) in all.
 
 **Cost.** Checking a key is a SHA-256 and a dictionary lookup, with no disk or network on the request path.

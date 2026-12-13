@@ -922,6 +922,7 @@ class PrefixwiseProxy:
         self.collect_only = False  # `prefixwise collect`: a collector with no upstream (serves /api/v1/ingest)
         self.log_consumer = None  # `prefixwise collect --log`: reads the record log into this collector
         self.intake = None  # `prefixwise collect`: the copy intake (prefixwise.intake), POST /api/v1/copies
+        self.uploads = _Uploads(MAX_UPLOADS_PER_KEY)  # request bodies being received, per key
         self.spans = _spans(otel if otel is not None else os.environ.get("PREFIXWISE_OTEL"))
         # Self-hosted engine behind the proxy (vllm, sglang), and its KV-event
         # stream for the engine join (prefixwise.engines).
@@ -2608,6 +2609,90 @@ class PrefixwiseProxy:
 
 
 MAX_BODY_BYTES = int(os.environ.get("PREFIXWISE_MAX_BODY_BYTES", str(32 * 1024 * 1024)))
+# A request body must arrive within BODY_SECONDS, plus a second for each MIN_BODY_BYTES_PER_SECOND bytes received
+# (32 MiB at the default rate: about 9 minutes), however the client spaces its bytes: a caller with a valid key cannot
+# hold a connection by sending its body slowly. A connection that falls behind is closed.
+BODY_SECONDS = float(os.environ.get("PREFIXWISE_BODY_SECONDS", "30"))
+MIN_BODY_BYTES_PER_SECOND = float(os.environ.get("PREFIXWISE_MIN_BODY_BYTES_PER_SECOND", "65536"))
+# Request bodies one key may be sending at once (a quarter of PREFIXWISE_MAX_CONNECTIONS by default; 0: no cap). Past
+# it, the next request with a body from that key is 429 `too_many_uploads`, so one key's slow bodies cannot take every
+# connection. Responses being streamed back do not count.
+MAX_UPLOADS_PER_KEY = int(os.environ.get("PREFIXWISE_MAX_UPLOADS_PER_KEY",
+                                         str(max(1, int(os.environ.get("PREFIXWISE_MAX_CONNECTIONS", "1024")) // 4))))
+
+
+class _TimedBody:
+    """A request's body stream with a deadline that grows with what has arrived (BODY_SECONDS, plus a second per
+    MIN_BODY_BYTES_PER_SECOND bytes). Each read waits at most until the deadline; past it, TimeoutError (an OSError:
+    the connection is closed, as for a client that stalls). Reads take what one receive gives, so a client cannot
+    stretch one read by trickling bytes into it."""
+
+    def __init__(self, rfile, conn, seconds: float = BODY_SECONDS, rate: float = MIN_BODY_BYTES_PER_SECOND):
+        self._rfile, self._conn = rfile, conn
+        self._start, self._seconds, self._rate = time.monotonic(), seconds, rate
+        self._got = 0
+
+    def _arm(self) -> None:
+        allowed = self._seconds + (self._got / self._rate if self._rate > 0 else math.inf)
+        left = self._start + allowed - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the request body arrived too slowly")
+        if left != math.inf:
+            self._conn.settimeout(min(left, CLIENT_TIMEOUT))
+
+    def read(self, n: int) -> bytes:
+        parts, want = [], n
+        while want > 0:
+            self._arm()
+            chunk = self._rfile.read1(min(want, 65536))
+            if not chunk:
+                break
+            self._got += len(chunk)
+            parts.append(chunk)
+            want -= len(chunk)
+        return b"".join(parts)
+
+    def readline(self, limit: int) -> bytes:
+        out = bytearray()
+        while len(out) < limit:
+            self._arm()
+            buffered = self._rfile.peek(1)  # (at most one receive when nothing is buffered)
+            if not buffered:
+                break
+            end = buffered.find(b"\n", 0, limit - len(out))
+            take = end + 1 if end >= 0 else min(len(buffered), limit - len(out))
+            out += self._rfile.read(take)  # (already buffered: never waits)
+            self._got += take
+            if end >= 0:
+                break
+        return bytes(out)
+
+
+class _Uploads:
+    """Request bodies being received, per key (MAX_UPLOADS_PER_KEY)."""
+
+    def __init__(self, cap: int):
+        self.cap = cap
+        self._lock = threading.Lock()
+        self._by_key: dict[str, int] = {}
+        self.refused = 0
+
+    def enter(self, key: str) -> bool:
+        with self._lock:
+            n = self._by_key.get(key, 0)
+            if self.cap > 0 and n >= self.cap:
+                self.refused += 1
+                return False
+            self._by_key[key] = n + 1
+            return True
+
+    def leave(self, key: str) -> None:
+        with self._lock:
+            n = self._by_key.get(key, 0) - 1
+            if n > 0:
+                self._by_key[key] = n
+            else:
+                self._by_key.pop(key, None)
 
 
 MAX_ID_CHARS = 256  # session / agent / task ids: labels, not payloads
@@ -3219,6 +3304,7 @@ def make_handler(proxy: PrefixwiseProxy):
             self.wfile.write(data)
 
         _principal: auth.Principal | None = None  # who this request is from, once _authorize let it through
+        _upload_key: str | None = None  # the key whose upload slot this request's body holds (proxy.uploads)
         _audited: bool = False  # this request went through _authorize: its outcome is an audit event
         _status: int = 0
 
@@ -3236,6 +3322,7 @@ def make_handler(proxy: PrefixwiseProxy):
             try:
                 super().handle_one_request()
             finally:
+                self._uploaded()  # a route that never read its body
                 if self._audited and proxy.auth.audited:  # handed to the audit thread: never waited for
                     p, rule = self._principal, self._rule
                     # The route as the table writes it (no ids); a path only a wildcard matched, cut short.
@@ -3279,6 +3366,16 @@ def make_handler(proxy: PrefixwiseProxy):
                 self._principal = exc.principal  # (who was refused, for the audit event; nothing else reads it)
                 self._refuse(exc)
                 return False
+            p = self._principal
+            if p is not None and p.via != "open" and self._has_body():
+                key = f"{p.via}:{p.key_id}"
+                if not proxy.uploads.enter(key):
+                    self.close_connection = True  # its body is not read
+                    self._refuse(auth.AuthError(429, "too_many_uploads",
+                                                f"this key is sending {proxy.uploads.cap} request bodies already",
+                                                retry_after=1, principal=p))
+                    return False
+                self._upload_key = key
             return True
 
         def _model_call(self, method: str, path: str) -> bool:
@@ -3316,22 +3413,42 @@ def make_handler(proxy: PrefixwiseProxy):
             (Envoy-based gateways do, e.g. Plano), by chunks. Reading only Content-Length there would
             forward an empty body. Raises ClientError on a malformed or oversized body; OSError when
             the client stalls or hangs up."""
-            codings = [t.strip().lower() for v in (self.headers.get_all("Transfer-Encoding") or [])
-                       for t in v.split(",") if t.strip()]
-            if codings:
-                if codings != ["chunked"]:  # a compressed body would reach the classifier undecoded
-                    raise ClientError("unsupported Transfer-Encoding: only chunked is accepted")
-                self.close_connection = True  # the connection's framing is ours to end
-                return _read_chunked(self.rfile, MAX_BODY_BYTES)
             try:
-                length = int(self.headers.get("Content-Length", 0) or 0)
-            except ValueError:
-                raise ClientError("Content-Length is not a number")
-            if length < 0:
-                raise ClientError("Content-Length is negative")
-            if length > MAX_BODY_BYTES:
-                raise BodyTooLarge(f"body larger than {MAX_BODY_BYTES} bytes")
-            return self.rfile.read(length)
+                codings = [t.strip().lower() for v in (self.headers.get_all("Transfer-Encoding") or [])
+                           for t in v.split(",") if t.strip()]
+                if codings:
+                    if codings != ["chunked"]:  # a compressed body would reach the classifier undecoded
+                        raise ClientError("unsupported Transfer-Encoding: only chunked is accepted")
+                    self.close_connection = True  # the connection's framing is ours to end
+                    return _read_chunked(_TimedBody(self.rfile, self.connection), MAX_BODY_BYTES)
+                try:
+                    length = int(self.headers.get("Content-Length", 0) or 0)
+                except ValueError:
+                    raise ClientError("Content-Length is not a number")
+                if length < 0:
+                    raise ClientError("Content-Length is negative")
+                if length > MAX_BODY_BYTES:
+                    raise BodyTooLarge(f"body larger than {MAX_BODY_BYTES} bytes")
+                return _TimedBody(self.rfile, self.connection).read(length)
+            except OSError:
+                self.close_connection = True  # stalled, too slow or gone: what is left of its body is not a request
+                raise
+            finally:
+                self._uploaded()
+                try:
+                    self.connection.settimeout(self.timeout)
+                except OSError:
+                    pass
+
+        def _has_body(self) -> bool:
+            return bool(self.headers.get("Transfer-Encoding")) or self.headers.get("Content-Length", "0").strip() \
+                not in ("", "0")
+
+        def _uploaded(self) -> None:
+            """The body is in (or never will be): the key's upload slot is free again."""
+            key, self._upload_key = self._upload_key, None
+            if key is not None:
+                proxy.uploads.leave(key)
 
         def _passthrough(self, method: str):
             body = None

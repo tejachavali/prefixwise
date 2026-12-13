@@ -1635,6 +1635,85 @@ def test_a_flood_is_shed_from_its_own_address_not_a_slow_client_connected_earlie
         server.stop()
 
 
+# -- bodies: a valid key cannot hold connections by sending a body slowly (N12) -------------------------------
+
+def slow_body(port, token, path="/api/v1/ingest", length=1000, chunked=False):
+    s = socket.create_connection(("127.0.0.1", port))
+    framing = b"Transfer-Encoding: chunked\r\n" if chunked else f"Content-Length: {length}\r\n".encode()
+    s.sendall(f"POST {path} HTTP/1.1\r\nHost: x\r\nX-Prefixwise-Token: {token}\r\n".encode() + framing
+              + b"Content-Type: application/json\r\n\r\n" + (b"a\r\n{\"records\"" if chunked else b"{\"records\""))
+    return s
+
+
+def trickle(sock, seconds):
+    """One byte every 0.2 s for `seconds`; True when the server closed the connection meanwhile."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            sock.sendall(b" ")
+        except OSError:
+            return True
+        if closed(sock, 0.2):
+            return True
+    return False
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_a_body_sent_too_slowly_is_cut_off(tmp_path, chunked):
+    server = Server(tmp_path, "--keys-file", str(scoped_keys(tmp_path)), command="collect",
+                    env={"PREFIXWISE_BODY_SECONDS": "1"})
+    port = int(server.url.rsplit(":", 1)[1])
+    s = slow_body(port, TOKENS["ingest"], chunked=chunked)
+    try:
+        assert trickle(s, 4), "a body trickled in for 4 s was still being read"
+    finally:
+        s.close()
+        server.stop()
+
+
+def test_a_body_sent_steadily_is_not_cut_off(tmp_path):
+    server = Server(tmp_path, "--keys-file", str(scoped_keys(tmp_path)), command="collect",
+                    env={"PREFIXWISE_BODY_SECONDS": "1", "PREFIXWISE_MIN_BODY_BYTES_PER_SECOND": "1000"})
+    port = int(server.url.rsplit(":", 1)[1])
+    body = json.dumps({"records": [], "pad": "x" * 3000}).encode()
+    s = socket.create_connection(("127.0.0.1", port))
+    try:
+        s.sendall(f"POST /api/v1/ingest HTTP/1.1\r\nHost: x\r\nX-Prefixwise-Token: {TOKENS['ingest']}\r\n"
+                  f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode())
+        for i in range(0, len(body), 500):  # 2,500 bytes a second for about 1.4 s: past 1 s, above the rate
+            s.sendall(body[i:i + 500])
+            time.sleep(0.2)
+        s.settimeout(5)
+        assert s.recv(64).startswith(b"HTTP/1.0 200")
+    finally:
+        s.close()
+        server.stop()
+
+
+def test_one_key_sends_at_most_its_cap_of_bodies_at_once(tmp_path):
+    server = Server(tmp_path, "--keys-file", str(scoped_keys(tmp_path)), command="collect",
+                    env={"PREFIXWISE_MAX_UPLOADS_PER_KEY": "2"})
+    port = int(server.url.rsplit(":", 1)[1])
+    held = [slow_body(port, TOKENS["ingest"]) for _ in range(2)]
+    try:
+        time.sleep(0.3)
+        status, payload, headers = server.request("POST", "/api/v1/ingest", body={"records": []},
+                                                  token=TOKENS["ingest"])
+        assert (status, code_of(payload)) == (429, "too_many_uploads"), payload
+        assert headers.get("Retry-After") == "1"
+        # another key is not held up by this one's
+        assert server.request("POST", "/api/v1/ingest", body={"records": []}, token=TOKENS["admin"])[0] == 200
+        # a request with no body is not an upload
+        assert server.request("GET", "/api/v1/summary", token=TOKENS["admin"])[0] == 200
+        held.pop().close()
+        assert until(lambda: server.request("POST", "/api/v1/ingest", body={"records": []},
+                                            token=TOKENS["ingest"])[0] == 200)
+    finally:
+        for s in held:
+            s.close()
+        server.stop()
+
+
 def test_a_connection_that_sends_no_request_is_closed_after_the_header_timeout(tmp_path):
     server = Server(tmp_path, env={"PREFIXWISE_HEADER_TIMEOUT_SECONDS": "1"})
     port = int(server.url.rsplit(":", 1)[1])
