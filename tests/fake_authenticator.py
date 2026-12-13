@@ -24,6 +24,10 @@ class FakeAuthenticator:
             token = bearer[7:] if bearer.startswith("Bearer fake-") else None
         if token == "fake-limited":
             raise AuthError(429, "rate_limited", "slow down", retry_after=2.5)
+        if token == "fake-stale":
+            raise AuthError(503, "store_stale", "the key store could not be refreshed", retry_after=5)
+        if token == "fake-crash":
+            raise RuntimeError("the identity provider's answer did not parse")
         found = self.tokens.get(token) if token else None
         if found is None:
             return None

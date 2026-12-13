@@ -38,7 +38,7 @@ from .pricing import (PriceTable, WarnOnce, azure_misnamed_warning, azure_passed
                       cache_reported, completion_tokens_of, normalize_usage, priced_as, usage_problem,
                       write_reported)
 from .prom import Metrics
-from .records import RecordError, TurnRecord
+from .records import OrgMismatch, RecordError, TurnRecord
 
 SEEN_REQUESTS = 200_000  # request ids remembered for idempotent ingest (a retried batch adds no rows)
 UNWRITTEN_ROWS = 10_000  # rows the ledger refused, kept for a redelivery of their record (newest kept)
@@ -286,6 +286,12 @@ def _same_answer(a: str, b: str, asked: str) -> bool:
     return any(x == asked and re.fullmatch(re.escape(asked) + _SNAPSHOT_TAIL, y) for x, y in ((a, b), (b, a)))
 
 
+def scoped(org: str | None, key: str | None) -> str | None:
+    """A session id or response id as conversation state keys it: within its org's own when a key bound to that org
+    sent it (prefixwise.auth), so the same id in two orgs is two conversations; unchanged otherwise."""
+    return key if org is None or key is None else f"{org}\x1f{key}"
+
+
 class Collector:
     def __init__(self, ledger: Ledger, prices: PriceTable, metrics: Metrics | None = None,
                  scorer: AgreementScorer | None = None):
@@ -344,11 +350,11 @@ class Collector:
 
     # -- what the edge asks before a request goes out -----------------------------------------
 
-    def stitched_opening(self, previous_response_id: str):
+    def stitched_opening(self, previous_response_id: str, org: str | None = None):
         """The opening of the conversation a stitched Responses turn continues, if its parent is
-        known (None otherwise)."""
+        known (None otherwise). org: the request's bound org (see scoped)."""
         with self._lock:
-            prior = self.snapshot_by_response.get(str(previous_response_id))
+            prior = self.snapshot_by_response.get(scoped(org, str(previous_response_id)))
         return _identity(prior.blocks)[0] if prior is not None else None
 
     def chain_parent(self, session_id: str, lane: tuple, identity: tuple, compaction: bool,
@@ -422,7 +428,8 @@ class Collector:
         prefixwise.intake_pool).
 
         org: the sender's key is bound to this org (prefixwise.auth): a record naming no org gets it, and a batch
-        with a record naming another is refused whole (auth.AuthError 403 org_mismatch), before any is ingested."""
+        with a record naming another is refused whole (records.OrgMismatch), before any is ingested. Its records'
+        conversations are that org's own (scoped)."""
         if not isinstance(items, list):
             raise RecordError("records must be a list")
         if len(items) > MAX_BATCH:
@@ -439,14 +446,12 @@ class Collector:
             except Exception as exc:  # noqa: BLE001 - a record built to break the reader: refused alone, not the batch
                 parsed.append(RecordError(f"malformed record ({type(exc).__name__})"))
         if org is not None:
-            from .auth import AuthError
             other = next((r.org for r in parsed if isinstance(r, TurnRecord) and r.org not in (None, org)), None)
             if other is not None:
-                raise AuthError(403, "org_mismatch", f"this key is bound to org {org!r}; a record names {other!r} "
-                                                     "(nothing in this batch was recorded)")
+                raise OrgMismatch(org, other, "record")
             for rec in parsed:
                 if isinstance(rec, TurnRecord):
-                    rec.org = org
+                    rec.org, rec.org_bound = org, True
         for i, rec in enumerate(parsed):
             if isinstance(rec, RecordError):
                 rejected.append({"index": i, "error": str(rec)})
@@ -677,10 +682,14 @@ class Collector:
         over, so in classification order. If `Ledger.record` raises, nothing has changed here, so the
         record can be delivered again and compared with the same predecessor; a row the writer
         refuses later is counted (`_row_refused`)."""
-        provider, session_id, usage = rec.provider, rec.session_id, rec.usage
+        provider, usage = rec.provider, rec.usage
         problem = usage_problem(usage)
         if problem:  # (from any edge in this process too: a count that is not one would forge the row)
             raise RecordError(problem)
+        # Conversation state is keyed by session (and a Responses turn by its response id) within the org a bound
+        # key sent it for: the same session id in another org is another session (scoped).
+        org = rec.org if rec.org_bound else None
+        session_id = scoped(org, rec.session_id)
         prompt_tokens, cached = normalize_usage(provider, usage)
         native_reason, response_id, fps = rec.native_reason, rec.response_id, list(rec.blocks)
         now = rec.done_at or time.time()  # when the response completed (a record may arrive later)
@@ -733,7 +742,7 @@ class Collector:
         unseen_thread = bool(rec.thread_start_unseen)
         lifetime_evidence = None  # set below when this turn shows how long the cache held (prefixwise.lifetime)
         if stitched:
-            stitched_fps, prior = self._stitch(str(rec.previous_response_id), fps)
+            stitched_fps, prior = self._stitch(scoped(org, str(rec.previous_response_id)), fps)
             if stitched_fps is None:
                 unknown_parent = True  # continues a turn this collector never saw
             else:
@@ -752,7 +761,7 @@ class Collector:
                                compaction_event=rec.compaction_event,
                                params=dict(rec.params), has_breakpoint=rec.has_breakpoint,
                                ttl_seconds=rec.ttl_seconds, fork_parent_session_id=rec.fork_of,
-                               session_id=session_id)
+                               session_id=rec.session_id)
         curr.engine = rec.engine is not None
         if unknown_minimum(curr):  # (before any verdict: an earlier point of the conversation is judged with it too)
             curr.observed_read_step = self.read_steps.estimate(provider, rec.model)
@@ -965,7 +974,7 @@ class Collector:
             priced_model = str(priced_as(rec.model, rec.response_model, rec.vertex_location) or rec.model)
         held = held_for_turn(prev, result.cause.value, cached)
         entry = LedgerEntry(
-            session_id=session_id, agent_id=rec.agent_id,
+            session_id=rec.session_id, agent_id=rec.agent_id,
             provider=provider, model=rec.model, cause=result.cause.value,
             prompt_tokens=prompt_tokens, cached_tokens=cached,
             avoidable_tokens=avoidable_for_turn(result.legit, prompt_tokens, cached,
@@ -1073,7 +1082,7 @@ class Collector:
         # A later turn that continues its response must still find it.)
         if late:
             if response_id and rec.api == "responses":
-                self.snapshot_by_response[response_id] = curr
+                self.snapshot_by_response[scoped(org, response_id)] = curr
         elif unseen_thread:
             pass  # its blocks are a fragment of a conversation not known here: no turn to compare the next with
         else:
@@ -1093,7 +1102,7 @@ class Collector:
             if response_id:
                 self.last_response_id[session_id] = response_id
                 if rec.api == "responses":
-                    self.snapshot_by_response[response_id] = curr
+                    self.snapshot_by_response[scoped(org, response_id)] = curr
         return {"request_id": rec.request_id, "status": rec.status, "cause": result.cause.value,
                 "legit": result.legit, "native_reason": native_reason, "usage": usage,
                 "prompt_tokens": prompt_tokens, "cached_tokens": cached,

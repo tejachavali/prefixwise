@@ -31,8 +31,8 @@ once with {"queued", "dropped", "rejected"}. The sender never waits on the judgi
   most 5 seconds (PrefixwiseProxy.close); the rest are let go unjudged;
 - a copy with an error status (400 or more) is a failed request's row, whatever its response body.
 
-Needs the `ingest` scope (prefixwise.auth); a key bound to an org binds its copies to it (bind_org). Copies sent twice are judged twice: unlike a log file, nothing
-here can tell a retry from a second identical call.
+Needs the `ingest` scope (prefixwise.auth); a key bound to an org binds its copies to it (bind_org). Copies sent
+twice are judged twice: unlike a log file, nothing here can tell a retry from a second identical call.
 """
 
 from __future__ import annotations
@@ -45,7 +45,8 @@ import threading
 import time
 
 from . import __version__
-from .gateway_import import HEADER_KEYS, Replay, _get, entry_of, pipeline
+from .gateway_import import HEADER_KEYS, Replay, entry_of, owner_headers, pipeline
+from .records import OrgMismatch
 from .records import valid_edge
 
 PATH = "/api/v1/copies"
@@ -115,29 +116,39 @@ def parse_copies(data: bytes) -> list:
 
 
 def bind_org(copies: list, org: str) -> None:
-    """Hold copies sent with a key bound to `org` (prefixwise.auth) to it: a copy that names no org gets it; when
-    any names another (X-Prefixwise-Org in its headers, else its `org` field, as gateway_import reads them), the
-    whole request is refused (auth.AuthError 403 org_mismatch), so nothing of it is half-written."""
-    from .auth import AuthError, ORG_HEADER
+    """Hold copies sent with a key bound to `org` (prefixwise.auth) to it. The org a copy names is the one its row
+    would get (gateway_import.owner_headers: its X-Prefixwise-Org header, else its `org` field); when any names
+    another, the whole request is refused (records.OrgMismatch), so nothing of it is half-written. Then each copy's
+    headers name `org`, as a proxied request's do."""
+    from .proxy import OWNER_HEADERS
 
-    named = []
+    header = OWNER_HEADERS["org"]
     for raw in copies:
-        if not isinstance(raw, dict):
-            named.append(None)  # not a copy: rejected and counted by offer()
-            continue
-        headers = _get(raw, HEADER_KEYS)
-        value = {str(k).lower(): v for k, v in headers.items()}.get(ORG_HEADER) if isinstance(headers, dict) else None
-        if value is None:
-            value = _get(raw, ("org",))
-        if value is not None and value != org:
-            raise AuthError(403, "org_mismatch", f"this key is bound to org {org!r}; a copy names {value!r} "
-                                                 "(none of these copies was taken)")
-        named.append(value)
-    for raw, value in zip(copies, named):
-        if isinstance(raw, dict) and value is None:
-            for k in [k for k in raw if str(k).lower() == "org"]:
-                del raw[k]
-            raw["org"] = org
+        if isinstance(raw, dict):  # (anything else is not a copy: rejected and counted by offer())
+            named = owner_headers(raw).get(header)
+            if named is not None and named != org:
+                raise OrgMismatch(org, named, "copy")
+    for raw in copies:
+        if isinstance(raw, dict):
+            _logged_headers(raw)[header] = org
+
+
+def _logged_headers(raw: dict) -> dict:
+    """The headers dict gateway_import reads from a copy (the first of HEADER_KEYS it finds), its owner's org header
+    taken out in every spelling; a new one, at `request_headers`, when it has none."""
+    from .proxy import OWNER_HEADERS
+
+    for name in HEADER_KEYS:
+        spelled = [k for k in raw if str(k).lower() == name]
+        if spelled and raw[spelled[-1]] is not None:  # (as gateway_import._get reads them: the last spelling)
+            if not isinstance(raw[spelled[-1]], dict):
+                raw[spelled[-1]] = {}  # (headers that are not an object are not read at all)
+            logged = raw[spelled[-1]]
+            for k in [k for k in logged if str(k).lower() == OWNER_HEADERS["org"]]:
+                del logged[k]
+            return logged
+    raw["request_headers"] = {}
+    return raw["request_headers"]
 
 
 class Intake:
@@ -170,10 +181,17 @@ class Intake:
 
     # -- the sender's side (HTTP handler threads) ----------------------------------------------------------
 
-    def offer(self, copies: list) -> dict:
+    def offer(self, copies: list, bound: str | None = None) -> dict:
         """Queue each copy that is one and fits; drop and count the rest. A copy's size, for the byte bound, is
-        its own compact JSON. Returns {"queued", "dropped", "rejected"}. Never blocks."""
+        its own compact JSON. Returns {"queued", "dropped", "rejected"}. Never blocks. bound: the org the sender's
+        key is bound to (bind_org first): those copies' conversations are that org's own."""
+        from .proxy import ORG_BOUND_KEY
+
         entries = [_read(raw) for raw in copies]
+        if bound is not None:
+            for entry in entries:
+                if entry is not None:
+                    entry["headers"][ORG_BOUND_KEY] = bound
         valid = [(e, raw) for e, raw in zip(entries, copies) if e is not None]
         for entry, raw in valid:
             entry["size"] = len(json.dumps(raw, separators=(",", ":"), default=str))  # ASCII: chars are bytes

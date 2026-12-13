@@ -16,9 +16,11 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from . import __version__
+from .auth import SCOPES
 from .check import BASELINE_FILE, DEFAULT_FAIL_ON, DEFAULT_FIRST_TURN_DELAY, STRICT_EXTRA
 
 DEFAULT_LEDGER = "prefixwise.db"
@@ -200,35 +202,63 @@ def _keys_path(args) -> str:
     return args.file or os.environ.get("PREFIXWISE_KEYS_FILE") or DEFAULT_KEYS_FILE
 
 
+def _expiry(text: str) -> float:
+    """--expires: a duration from now (90d, 12h, 2w; a bare number is days) or an ISO 8601 time, in the future."""
+    from .gateway_import import parse_time
+
+    try:
+        when = time.time() + _duration_seconds(text)
+    except ValueError:
+        when = parse_time(text)
+    if when is None:
+        sys.exit(f"prefixwise: --expires takes a duration like 90d, 12h or 2w, or an ISO 8601 time such as "
+                 f"2027-06-30T00:00:00Z, not {text!r}")
+    if when <= time.time():
+        sys.exit(f"prefixwise: --expires {text} is not in the future")
+    return when
+
+
+def octal_mode(text: str) -> int:
+    """--unix-socket-mode: a file mode in octal, 0 to 777."""
+    try:
+        mode = int(text, 8)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not an octal file mode such as 600 or 660") from None
+    if not 0 <= mode <= 0o777:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a file mode (0 to 777)")
+    return mode
+
+
 def cmd_keys(args) -> int:
-    from . import auth
+    from . import keyfile
 
     path = _keys_path(args)
     try:
         if args.keys_command == "new":
-            expires = auth.parse_expiry(args.expires) if args.expires else None
-            token, entry = auth.create_key(path, args.name, args.scope, expires=expires,
-                                           cert_subject=args.cert_subject)
+            expires = _expiry(args.expires) if args.expires else None
+            token, entry = keyfile.create_key(path, args.name, args.scope, expires=expires, cert_cn=args.cert_cn,
+                                              cert_dn=args.cert_dn)
             print(token)  # stdout: the token alone, shown this once
             print(f"prefixwise: key {entry['id']} ({entry['name']}; {', '.join(entry['scopes'])}"
                   f"{'; expires ' + entry['expires'] if entry['expires'] else ''}) added to {path}. The token is "
                   "shown only now: Prefixwise keeps its SHA-256.", file=sys.stderr)
             return 0
         if args.keys_command == "list":
-            keys = auth.list_keys(path)
+            keys = keyfile.list_keys(path)
             if not keys:
                 print(f"No keys in {path}.")
                 return 0
-            rows = [[k.id, k.name, ",".join(sorted(k.scopes)), auth.format_time(k.expires) if k.expires else "never",
-                     auth.describe(k), k.cert_subject or "-"] for k in keys]
-            print(_table(rows, ["id", "name", "scopes", "expires", "status", "cert subject"]))
+            rows = [[k.id, k.name, ",".join(sorted(k.scopes)),
+                     keyfile.format_time(k.expires) if k.expires else "never", keyfile.describe(k),
+                     (f"CN={k.cert_cn}" if k.cert_cn else k.cert_dn_text) or "-"] for k in keys]
+            print(_table(rows, ["id", "name", "scopes", "expires", "status", "certificate"]))
             return 0
-        if not auth.revoke_key(path, args.id):
+        if not keyfile.revoke_key(path, args.id):
             sys.exit(f"prefixwise: no key {args.id} in {path}")
         print(f"prefixwise: key {args.id} revoked in {path}; a running server stops taking it within a second "
               "(or at once on SIGHUP)", file=sys.stderr)
         return 0
-    except (auth.KeyFileError, ValueError, OSError) as exc:
+    except (keyfile.KeyFileError, OSError) as exc:
         sys.exit(f"prefixwise: {path}: {exc}")
 
 
@@ -1210,7 +1240,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--unix-socket", metavar="PATH",
                        help="listen on this Unix socket instead of a port, for a sidecar: the file's permissions are "
                             "the access control (keys, if configured, apply too)")
-        p.add_argument("--unix-socket-mode", type=lambda v: int(v, 8), default=0o600, metavar="MODE",
+        p.add_argument("--unix-socket-mode", type=octal_mode, default=0o600, metavar="MODE",
                        help="the socket file's mode, in octal (default: 600, owner only; 660 lets the group in)")
 
     p = sub.add_parser("collect", help="run a collector: one ledger for several edges (prefixwise serve "
@@ -1313,14 +1343,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     q = keys.add_parser("new", help="add a key and print its token, once (Prefixwise keeps only its SHA-256)")
     q.add_argument("--name", required=True, help="what the key is for, e.g. router or grafana")
-    q.add_argument("--scope", action="append", required=True, choices=["proxy", "ingest", "read", "admin"],
+    q.add_argument("--scope", action="append", required=True, choices=sorted(SCOPES),
                    help="what it may do (repeatable): proxy (model traffic), ingest (write records and copies), "
                         "read (the API and /metrics), admin (everything)")
     q.add_argument("--expires", metavar="WHEN", help="a duration from now (90d, 12h, 2w) or an ISO 8601 time; "
                                                      "default: never")
-    q.add_argument("--cert-subject", metavar="NAME",
-                   help="under mTLS, a client certificate with this CN (or full RFC 4514 subject) is this key, "
-                        "with no token")
+    q.add_argument("--cert-cn", metavar="NAME",
+                   help="under mTLS, a client certificate whose one common name is this is this key, with no token")
+    q.add_argument("--cert-dn", metavar="SUBJECT",
+                   help="under mTLS, a client certificate with this whole subject (RFC 4514, e.g. CN=router,O=Example; "
+                        "in any order) is this key, with no token")
     keys_file_opt(q)
     q = keys.add_parser("list", help="the keys in the file: id, name, scopes, expiry, status (never a token)")
     keys_file_opt(q)

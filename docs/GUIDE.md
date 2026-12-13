@@ -464,7 +464,7 @@ Size the collector's memory limit to what the intake may hold: `PREFIXWISE_INTAK
 
 On one host without Kubernetes, the same separation comes from pinning: the gateway on its cores and the collector on others (`taskset -c 0-1 my-router`, `taskset -c 2 prefixwise collect`), or a cgroup per service. A Rust gateway that runs the edge crate in its own process can do the same for the crate's threads (`Options::on_thread_start` in the crate's README).
 
-**Showing it to your own customers.** Prefixwise is the data source; your gateway's backend decides who sees what. The API has one shared token (`PREFIXWISE_AUTH_TOKEN`) that reads every org's rows, so keep it in your backend: it queries with `?org=<customer>` and shows each customer only their own rows. Never hand the token to a customer's browser. Three ways to read the results: the HTTP API ([docs/API.md](API.md): summary, breakdowns, request rows, findings, fixes), the OpenTelemetry spans in the traces your dashboard already shows, and `prefixwise export` for a warehouse.
+**Showing each org its own numbers.** Prefixwise is the data source; your gateway's backend decides who sees what. Give the backend a key with only the `read` scope (`prefixwise keys new --name backend --scope read`, [Keys, TLS and a Unix socket](#keys-tls-and-a-unix-socket)): it reads every org's rows, so keep it in your backend, query with `?org=<org>`, and show each org only its own rows. Never hand a key to a browser. (A key an auth plugin binds to one org reads only that org's rows.) Three ways to read the results: the HTTP API ([docs/API.md](API.md): summary, breakdowns, request rows, findings, fixes), the OpenTelemetry spans in the traces your dashboard already shows, and `prefixwise export` for a warehouse.
 
 Checked against the proxy: the same conversation through `prefixwise serve` and as copies through the intake gets the same cause, detail and tokens on every turn, including a gateway that writes JSON with sorted keys and moves its `cache_control` marker each turn (`tests/test_intake.py`).
 
@@ -601,7 +601,7 @@ Each detail is claimed only when all of its conditions hold; otherwise there is 
 
 **Response headers:** `X-Prefixwise-Request-Id` always; `X-Prefixwise-Cause`, `X-Prefixwise-Legit`, `X-Prefixwise-Avoidable-Tokens` on non-streaming responses; `X-Prefixwise-Fixes` when a fix rewrote the request. Streamed requests are classified when the stream ends: read them from `GET /requests/<id>`.
 
-**Environment** (the proxy; the middleware's own variables are in [docs/VLLM.md](VLLM.md)): `PREFIXWISE_UPSTREAM_URL`, `PREFIXWISE_API_KEY` (overrides client auth; `x-api-key` for Anthropic, `api-key` to an Azure host; never sent to Google Cloud), `PREFIXWISE_LEDGER_PATH`, `PREFIXWISE_HMAC_KEY` (any long random string: every hash and digest of prompt content is keyed with it, so a short message cannot be guessed from one; read by every edge: `serve`, `run`, the vLLM middleware, `prefixwise.wrap` and the LiteLLM callback), `PREFIXWISE_MAX_SESSIONS` (default 10,000), `PREFIXWISE_FIXES` (e.g. `canonical_tools`, or `optimize` for every proven fix), `PREFIXWISE_AUTH_TOKEN` (require `X-Prefixwise-Token`), `PREFIXWISE_KEYS_FILE` (scoped keys: `--keys-file`), `PREFIXWISE_MAX_BODY_BYTES`, `PREFIXWISE_PRICES` (your own rates file), `PREFIXWISE_AZURE_DEPLOYMENTS` (each Azure deployment's zone, which sets its price: `my-gpt=eu,*=global`; see Azure above), `PREFIXWISE_PASS_HEADERS` (more request headers to pass upstream, comma-separated: a router's own session header; the routing keys of sgl-router, SGLang Model Gateway, Dynamo, vLLM and SGLang pass already), `PREFIXWISE_CLIENT_TIMEOUT` (default 120 s), `PREFIXWISE_DRAIN_SECONDS` (default 8), `PORT`.
+**Environment** (the proxy; the middleware's own variables are in [docs/VLLM.md](VLLM.md)): `PREFIXWISE_UPSTREAM_URL`, `PREFIXWISE_API_KEY` (overrides client auth; `x-api-key` for Anthropic, `api-key` to an Azure host; never sent to Google Cloud), `PREFIXWISE_LEDGER_PATH`, `PREFIXWISE_HMAC_KEY` (any long random string: every hash and digest of prompt content is keyed with it, so a short message cannot be guessed from one; read by every edge: `serve`, `run`, the vLLM middleware, `prefixwise.wrap` and the LiteLLM callback), `PREFIXWISE_MAX_SESSIONS` (default 10,000), `PREFIXWISE_FIXES` (e.g. `canonical_tools`, or `optimize` for every proven fix), `PREFIXWISE_AUTH_TOKEN` (require `X-Prefixwise-Token`), `PREFIXWISE_KEYS_FILE` (scoped keys: `--keys-file`), `PREFIXWISE_MAX_BODY_BYTES`, `PREFIXWISE_PRICES` (your own rates file), `PREFIXWISE_AZURE_DEPLOYMENTS` (each Azure deployment's zone, which sets its price: `my-gpt=eu,*=global`; see Azure above), `PREFIXWISE_PASS_HEADERS` (more request headers to pass upstream, comma-separated: a router's own session header; the routing keys of sgl-router, SGLang Model Gateway, Dynamo, vLLM and SGLang pass already), `PREFIXWISE_CLIENT_TIMEOUT` (default 120 s), `PREFIXWISE_MAX_CONNECTIONS` (connections served at once, default 1,024; [docs/API.md](API.md#auth)), `PREFIXWISE_DRAIN_SECONDS` (default 8), `PORT`.
 
 Less often needed: `PREFIXWISE_HOST` (the address `serve` and `collect` listen on; default `127.0.0.1`), `PREFIXWISE_MOCK_UPSTREAM=1` (answer with synthetic responses even when an upstream is set, as `--mock` does), `PREFIXWISE_FORWARD_SESSION_ID=1` (leave a body `session_id` in the forwarded request for a gateway that reads it; by default it is removed for every upstream but OpenRouter, since most APIs reject unknown fields), `PREFIXWISE_LANE_THREADS` (how many interleaved conversations are remembered per session and model; default 64, each costing about 0.75 kB per message of its latest turn) and `PREFIXWISE_LANE_BLOCKS` (the most blocks those remembered turns hold between them; default 16,000, about 12 MB; the 8 most recent conversations are kept whatever their size), `PREFIXWISE_THREADS`, `PREFIXWISE_THREAD_BYTES` and `PREFIXWISE_THREAD_SECONDS` (how many Anthropic message threads an edge holds in memory, so a continue request can be judged as its conversation, the most bytes of their conversations' JSON between them, and how long after its last use a thread is dropped; default 256 threads, 256 MB and one hour, the least recently used dropped first), `PREFIXWISE_LITELLM_BODY_BYTES` (the most bytes, counted as compact JSON, of the request bodies the LiteLLM callback keeps from a streamed or Messages API call's start to its end, at most 256 of them; default 256 MB, the oldest let go first; a stream whose body was let go is classified from LiteLLM's messages, and a Messages API call's may go unrecorded), and `PREFIXWISE_ASGI_WORKERS` (threads the vLLM middleware classifies and writes on; default 32). With a Redis record log between edges and collectors: `PREFIXWISE_LOG` (its `redis://` URL for `collect`; an edge is pointed at the log with `PREFIXWISE_COLLECTOR`, and the vLLM middleware reads `PREFIXWISE_LOG` too), `PREFIXWISE_LOG_PARTITIONS` (default 16; edges and collectors must agree), `PREFIXWISE_LOG_MAXLEN` (records kept per partition; default 1,000,000), `PREFIXWISE_LOG_REPLAY_SECONDS` (how far back a starting collector reads the log to rebuild its conversations; default 24 hours) and `PREFIXWISE_LOG_SKIP_VERSION_CHECK=1` (skip the check for Redis 7.0 or later, for a compatible server that reports an older version). `prefixwise run` and `prefixwise check` set `PREFIXWISE_URL` (the proxy's address) for the command they start, and `check` sets `PREFIXWISE_CHECK=1`; the bundled pytest plugin does nothing unless both are set.
 
@@ -658,10 +658,12 @@ untouched. `PREFIXWISE_AUTH_TOKEN` keeps working beside a key file, as a key wit
 If an edit leaves the file broken, the server keeps the keys it had and says so once on stderr.
 
 **TLS.** `--tls-cert server.pem --tls-key server.key` serves HTTPS (TLS 1.2 or later). Add `--tls-client-ca ca.pem`
-to require client certificates (mTLS); a key with a `cert_subject` (`prefixwise keys new --cert-subject router ...`)
-is then the client whose certificate has that CN, or that whole subject (`CN=router,O=Example`), with no token. The
-TLS handshake runs in each connection's own thread with a 10-second limit, so a client that connects and sends
-nothing holds up no one else. Terminating TLS at a load balancer or a mesh sidecar instead works as before.
+to require client certificates (mTLS). A key can then be a certificate, with no token: `prefixwise keys new
+--cert-cn router ...` is the client whose certificate's one common name is `router`, and `--cert-dn
+'CN=router,O=Example'` the one whose whole subject is that, written in any order. The TLS handshake runs in each
+connection's own thread and must finish within 10 seconds in all, so a client that connects and sends nothing, or
+sends a byte at a time, holds up no one else. Terminating TLS at a load balancer or a mesh sidecar instead works as
+before.
 
 **A Unix socket for a sidecar.** In the same pod or host, a socket file keeps the port off the network:
 
@@ -672,13 +674,17 @@ curl --unix-socket /run/prefixwise/pw.sock http://localhost/health
 
 The socket is created owner-only (mode 600; `--unix-socket-mode 660` lets the group in, for an app running as
 another user in the same group). With no keys configured, the file's permissions are the access control and no
-token is needed; with keys, they apply on the socket too. A socket file left by a server that is gone is replaced;
-anything else at that path is refused, never removed.
+token is needed; with keys, they apply on the socket too, and a wider mode with no keys gets a warning at start. A
+socket file left by a server that is gone is replaced; anything else at that path is refused, never removed.
+Kubernetes `httpGet` probes cannot reach a socket: use an `exec` probe instead, for example
+`curl -sf --unix-socket /run/prefixwise/pw.sock http://localhost/health` (or Python's `http.client` where the image
+has no curl).
 
 **Your own authenticator.** `--auth-plugin NAME` plugs in your own authenticator, for example one that checks your
 identity provider's tokens: an entry point in the group `prefixwise.auth`, or `module:callable`. It is tried before
-the key file, may bind a caller to an org (their reads are then that org's rows only, and their requests are
-recorded under it), and may have an `audit(event)` hook that is called after each response, off the request path.
+the key file, may bind a caller to an org (their reads are then that org's rows only, their requests are recorded
+under it and judged only against that org's own conversations, and they reach only model calls upstream), and may
+have an `audit(event)` hook that is called after each response, off the request path.
 The interface is `prefixwise.auth`; [docs/API.md](API.md#auth) describes what it is given.
 
 ## Self-hosted engines: vLLM, SGLang, LMCache

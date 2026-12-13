@@ -4,26 +4,30 @@ A request names its caller with a credential; an authenticator turns that into a
 org if any); the route the request is for needs one scope. Every server (`serve`, `collect`) checks this in its front
 request handler, once per request, before the body is read.
 
+The interface a plugin is written against (`__all__`):
+
     SCOPES                 proxy, ingest, read, admin (admin implies all)
     Principal              who is calling: key id, scopes, org, how they proved it
     AuthRequest            what an authenticator sees of a request: method, path, headers, transport, peer cert
     AuthError              a refusal: 401, 403 or 429 with a stable code
     Authenticator          authenticate(request) -> Principal | None, and optionally audit(event)
     AuditEvent             what an authenticator's audit() gets after each response (no query, body or credential)
-    ROUTES / route_for     the scope (and the org rule) of every route
-    KeyFile                the key file: scoped keys stored as SHA-256 digests, reloaded on change and on SIGHUP
-    LegacyToken            PREFIXWISE_AUTH_TOKEN as one key, id `legacy`, with every scope
-    Chain                  the authenticators in order: plugins, the key file, the legacy token
-    load_plugin            --auth-plugin NAME: an entry point in group `prefixwise.auth`, or module:callable
+    ENTRY_POINT_GROUP      `prefixwise.auth`: where --auth-plugin NAME is looked up
+    ROUTES / route_for     every route, the one scope it needs, and how a key bound to an org is held to it there
+    Headers                a request's headers, case-insensitive (what AuthRequest.headers is)
+    presented_token        the token a request presents: X-Prefixwise-Token, else Bearer where Prefixwise reads it
+    new_token              a new token: pwk_ + 32 random bytes in base64url
+    token_sha256           the SHA-256 hex digest a token is stored and looked up by
 
 A plugin is how you plug in your own authenticator, for example one that checks your identity provider's tokens: a
 callable that takes no arguments, reads its own settings from the environment and returns an Authenticator.
 
+The rest is the server's: Chain (the authenticators in order: plugins, the key file, the legacy token), route_for,
+LegacyToken, load_plugin. The key file is prefixwise.keyfile.
+
 Credentials: `X-Prefixwise-Token` on every route; `Authorization: Bearer` only on the routes Prefixwise answers
 itself. On a route forwarded to a provider, `Authorization` is the provider's: an authenticator never sees it
-there, and it is forwarded untouched.
-
-A token is never printed, logged or stored: the key file holds its SHA-256, and lookups are by that digest.
+there, and it is forwarded untouched. A token is never printed, logged or stored, only its SHA-256.
 Standard library only.
 """
 
@@ -32,28 +36,28 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import json
 import os
 import queue
 import re
 import secrets
-import stat
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Protocol
 from urllib.parse import parse_qs
 
+__all__ = ["SCOPES", "Principal", "AuthRequest", "AuthError", "Authenticator", "AuditEvent", "ENTRY_POINT_GROUP",
+           "ROUTES", "route_for", "Headers", "presented_token", "new_token", "token_sha256"]
+
 SCOPES = frozenset({"proxy", "ingest", "read", "admin"})  # admin implies all
-TOKEN_PREFIX = "pwk_"  # a key-file token: pwk_ + 32 random bytes in base64url, so secret scanners can match it
+ENTRY_POINT_GROUP = "prefixwise.auth"
 TOKEN_HEADER = "x-prefixwise-token"
-ORG_HEADER = "x-prefixwise-org"
-RELOAD_SECONDS = 1.0  # how often the key file's mtime is checked
-AUDIT_QUEUE = 10_000  # audit events waiting for the audit thread; past that they are dropped and counted
+TOKEN_PREFIX = "pwk_"
+# Audit events waiting for the audit thread; past that they are dropped, counted, and told to the hooks.
+AUDIT_QUEUE = int(os.environ.get("PREFIXWISE_AUTH_AUDIT_QUEUE", "10000"))
+AUDIT_PATH_CHARS = 256  # an audit event's path when its route has no template: cut to this
 
 
 # -- the seam ------------------------------------------------------------------------------------------------------
@@ -81,13 +85,18 @@ class AuthRequest:
 
 
 class AuthError(Exception):
-    """A refusal. status is 401, 403 or 429; code is stable (docs/API.md lists them); message is for people."""
+    """A refusal. status is 401, 403, 429 or 503 (an authenticator that cannot check a credential now, say its store
+    is stale, fails closed); code is stable (docs/API.md lists the server's); message is for people. retry_after, in
+    seconds, is sent as Retry-After. principal: who was refused, when known (a key without the scope, a revoked key):
+    their audit event names them."""
 
-    def __init__(self, status: int, code: str, message: str, retry_after: float | None = None):
-        if status not in (401, 403, 429):
-            raise ValueError(f"an AuthError is a 401, 403 or 429, not {status}")
+    def __init__(self, status: int, code: str, message: str, retry_after: float | None = None, *,
+                 principal: Principal | None = None):
+        if status not in (401, 403, 429, 503):
+            raise ValueError(f"an AuthError is a 401, 403, 429 or 503, not {status}")
         super().__init__(message)
         self.status, self.code, self.message, self.retry_after = status, code, message, retry_after
+        self.principal = principal
 
 
 @dataclass(frozen=True)
@@ -100,23 +109,33 @@ class AuditEvent:
     path: str
     status: int
     remote_addr: str | None
+    # Set only on the event that reports a gap: how many events were dropped before it (the hooks fell behind).
+    # That event has method "", path "" and status 0.
+    dropped: int = 0
 
 
 class Authenticator(Protocol):
     """authenticate: a Principal for a credential it recognises and accepts; None for no credential it recognises
     (the next authenticator is tried); raises AuthError for one it recognises but refuses (expired, revoked, rate
-    limited).
+    limited). Any other exception is a 401 `auth_error` for that request, counted in /metrics.
 
     Optional: `audit(self, event: AuditEvent) -> None`, called after each response is written, off the request
-    path. What it raises is counted (/metrics: prefixwise_auth_audit_errors_total) and otherwise ignored."""
+    path. What it raises is counted (/metrics: prefixwise_auth_audit_errors_total) and otherwise ignored. (Not a
+    member of this Protocol, so an authenticator without one still is one.)"""
 
     def authenticate(self, request: AuthRequest) -> Principal | None: ...
+
+
+def org_mismatch(org: str, detail: str) -> AuthError:
+    """403 org_mismatch: a key bound to `org` reached past it."""
+    return AuthError(403, "org_mismatch", f"this key is bound to org {org!r}; {detail}")
 
 
 # -- headers and credentials ---------------------------------------------------------------------------------------
 
 class Headers(Mapping):
-    """A request's headers, keys case-insensitive (stored lower-cased). The last value of a repeated header wins."""
+    """A request's headers, keys case-insensitive (stored lower-cased). The last value of a repeated header wins
+    (the server refuses a request that repeats X-Prefixwise-Token or X-Prefixwise-Org)."""
 
     __slots__ = ("_d",)
 
@@ -159,7 +178,7 @@ def token_sha256(token: str) -> str:
 
 
 def new_token() -> str:
-    """A new key-file token: pwk_ + 32 random bytes in base64url, unpadded."""
+    """A new token: pwk_ + 32 random bytes in base64url, unpadded, so secret scanners can match the prefix."""
     return TOKEN_PREFIX + base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
 
 
@@ -167,26 +186,14 @@ def new_token() -> str:
 
 API = "/api/v1"
 
-
-@dataclass(frozen=True)
-class Route:
-    """The scope a route needs (None: open) and how a key bound to an org is held to it there:
-    filter: reads cut to the org (an org= naming another is 403 org_mismatch);
-    bind: rows with no org get the key's, a request naming another org is refused whole (403 org_mismatch);
-    header: X-Prefixwise-Org is set from the key, over the client's;
-    none: nothing of any org's is answered;
-    refuse: the answer covers every org, so an org-bound key gets 403 org_mismatch."""
-    scope: str | None
-    org: str = "refuse"
-
-    @property
-    def own(self) -> bool:
-        """Answered by Prefixwise itself (so Authorization: Bearer is a Prefixwise credential here)."""
-        return self.scope != "proxy"
-
-
-# Every route and the one scope it needs, as docs/API.md lists them (tests/test_auth.py holds the two together).
-# (method, path, scope, org rule). {id} is one path segment or more; `*` is any other path.
+# Every route, the one scope it needs (None: open) and how a key bound to an org is held to it there, as docs/API.md
+# lists them (tests/test_auth.py holds the two together). The first row that matches a request is its route. In a
+# path, {id} is one path segment, a trailing /* is that path and anything under it, and * alone is any path; a
+# method of * is any method. A trailing slash on a request's path is ignored.
+# Org rules: filter (reads cut to the org; an org= naming another is 403 org_mismatch), bind (rows with no org get
+# the key's; a request naming another org is refused whole), refuse (the answer covers every org: 403
+# org_mismatch), none (nothing of any org's is answered), inference (only model calls and GET /v1/models are
+# forwarded, with X-Prefixwise-Org set from the key; anything else is 403 route_not_allowed).
 ROUTES: tuple[tuple[str, str, str | None, str], ...] = (
     ("GET", "/health", None, "none"),
     ("HEAD", "/health", None, "none"),
@@ -207,43 +214,53 @@ ROUTES: tuple[tuple[str, str, str | None, str], ...] = (
     ("GET", API + "/findings", "read", "refuse"),
     ("GET", API + "/*", "read", "refuse"),
     ("POST", API + "/explain", "read", "none"),
-    ("POST", API + "/check/scenario", "read", "none"),
     ("POST", API + "/ingest", "ingest", "bind"),
     ("POST", API + "/copies", "ingest", "bind"),
     ("POST", API + "/tasks", "ingest", "refuse"),
     ("POST", "/tasks", "ingest", "refuse"),
-    ("POST", API + "/*", "admin", "refuse"),
-    ("*", "*", "proxy", "header"),  # model traffic and anything else forwarded to the provider
+    ("POST", API + "/*", "admin", "refuse"),  # check/scenario among them: it renames the session of later requests
+    ("*", "*", "proxy", "inference"),  # model traffic and anything else forwarded to the provider
 )
 
-_EXACT = {(m, p): Route(s, o) for m, p, s, o in ROUTES if "{" not in p and "*" not in p}
-_API_GET_DEFAULT = Route("read", "refuse")
-_API_POST_DEFAULT = Route("admin", "refuse")
-_READ_FILTER = Route("read", "filter")
-_PROXY = Route("proxy", "header")
-_TURNS = re.compile(re.escape(API) + r"/sessions/.+/turns")
+
+@dataclass(frozen=True)
+class Route:
+    """One row of ROUTES: the scope it needs (None: open), its org rule, and its path as written there."""
+    scope: str | None
+    org: str
+    template: str
+
+    @property
+    def own(self) -> bool:
+        """Answered by Prefixwise itself (so Authorization: Bearer is a Prefixwise credential here)."""
+        return self.scope != "proxy"
+
+
+def _row_pattern(method: str, path: str) -> str:
+    """A row as a regular expression over "METHOD path"."""
+    m = "[A-Z]+" if method == "*" else re.escape(method)
+    if path == "*":
+        p = "/.*"
+    else:
+        tail = path.endswith("/*")
+        p = re.escape(path[:-2] if tail else path).replace(re.escape("{id}"), "[^/]+")
+        p += "(?:/.*)?" if tail else ""
+    return f"{m} {p}"
+
+
+_ROUTE_ROWS = tuple(Route(scope, org, path) for _, path, scope, org in ROUTES)
+_ROUTE_RE = re.compile("|".join(f"(?P<r{i}>{_row_pattern(m, p)})" for i, (m, p, _, _) in enumerate(ROUTES)),
+                       re.DOTALL)
 
 
 def route_for(method: str, path: str) -> Route:
-    """The Route of a request, by its method and path (the query string removed, aliases mapped)."""
-    found = _EXACT.get((method, path))
-    if found is not None:
-        return found
-    if path.startswith(API + "/") or path == API:
-        trimmed = path.rstrip("/") or "/"
-        found = _EXACT.get((method, trimmed))
-        if found is not None:
-            return found
-        if method == "GET":
-            if trimmed.startswith(API + "/requests/") or _TURNS.fullmatch(trimmed):
-                return _READ_FILTER
-            return _API_GET_DEFAULT
-        if method == "POST":
-            return _API_POST_DEFAULT
-        return _PROXY  # HEAD, DELETE: forwarded, as any other path
-    if method == "GET" and path.startswith("/requests/"):
-        return _READ_FILTER
-    return _PROXY
+    """The first row of ROUTES that matches a request's method and path (the query string removed)."""
+    if len(path) > 1:
+        path = path.rstrip("/") or "/"
+    found = _ROUTE_RE.fullmatch(f"{method} {path}")
+    if found is None:  # (only a path that is not one: no leading slash)
+        return _ROUTE_ROWS[-1]
+    return _ROUTE_ROWS[int(found.lastgroup[1:])]
 
 
 def check_org(principal: Principal, route: Route, query: str = "") -> None:
@@ -252,244 +269,14 @@ def check_org(principal: Principal, route: Route, query: str = "") -> None:
     if principal.org is None:
         return
     if route.org == "refuse":
-        raise AuthError(403, "org_mismatch", f"this key is bound to org {principal.org!r}; this route answers "
-                                             "for every org")
+        raise org_mismatch(principal.org, "this route answers for every org")
     if route.org == "filter" and "org=" in query:
         named = parse_qs(query, keep_blank_values=True).get("org")
         if named and named[-1] != principal.org:
-            raise AuthError(403, "org_mismatch", f"this key is bound to org {principal.org!r}, not {named[-1]!r}")
+            raise org_mismatch(principal.org, f"not {named[-1]!r}")
 
 
-# -- the key file --------------------------------------------------------------------------------------------------
-
-class KeyFileError(ValueError):
-    pass
-
-
-@dataclass(frozen=True)
-class Key:
-    id: str
-    name: str
-    sha256: str
-    scopes: frozenset[str]
-    expires: float | None = None   # unix seconds
-    disabled: bool = False
-    cert_subject: str | None = None
-
-
-_HEX64 = re.compile(r"[0-9a-f]{64}")
-_FIELDS = {"id", "name", "sha256", "scopes", "expires", "disabled", "cert_subject"}
-
-
-def parse_time(value: str) -> float:
-    """ISO 8601 (Z or an offset; no zone is UTC) as unix seconds. Raises ValueError."""
-    text = value.strip()
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
-    moment = datetime.fromisoformat(text)
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return moment.timestamp()
-
-
-def format_time(seconds: float) -> str:
-    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def parse_keys(data: bytes | str) -> list[Key]:
-    """The keys in a key file's text. Raises KeyFileError naming what is wrong, never a digest or a token."""
-    try:
-        doc = json.loads(data)
-    except ValueError as exc:
-        raise KeyFileError(f"not JSON ({exc})") from None
-    raw = doc.get("keys") if isinstance(doc, dict) else None
-    if not isinstance(raw, list):
-        raise KeyFileError('expected {"keys": [...]}')
-    keys, ids, subjects = [], set(), set()
-    for i, entry in enumerate(raw):
-        where = f"keys[{i}]"
-        if not isinstance(entry, dict):
-            raise KeyFileError(f"{where} is not an object")
-        if "org" in entry:
-            raise KeyFileError(f"{where} has an org: the key file has no org field (a key here is not bound to one)")
-        unknown = set(entry) - _FIELDS
-        if unknown:
-            raise KeyFileError(f"{where} has unknown fields {sorted(unknown)}")
-        kid, digest, scopes = entry.get("id"), entry.get("sha256"), entry.get("scopes")
-        if not isinstance(kid, str) or not kid:
-            raise KeyFileError(f"{where}.id must be a non-empty string")
-        if kid in ids:
-            raise KeyFileError(f"{where}.id {kid!r} is repeated")
-        ids.add(kid)
-        if not isinstance(digest, str) or not _HEX64.fullmatch(digest):
-            raise KeyFileError(f"{where}.sha256 must be 64 lower-case hex digits")
-        if not isinstance(scopes, list) or not scopes or not all(isinstance(s, str) for s in scopes):
-            raise KeyFileError(f"{where}.scopes must be a non-empty list")
-        bad = set(scopes) - SCOPES
-        if bad:
-            raise KeyFileError(f"{where}.scopes: unknown {sorted(bad)}; scopes: {sorted(SCOPES)}")
-        expires = entry.get("expires")
-        if expires is not None:
-            try:
-                expires = parse_time(expires) if isinstance(expires, str) else None
-            except ValueError:
-                expires = None
-            if expires is None:
-                raise KeyFileError(f"{where}.expires must be an ISO 8601 time or null")
-        disabled = entry.get("disabled", False)
-        if not isinstance(disabled, bool):
-            raise KeyFileError(f"{where}.disabled must be true or false")
-        subject = entry.get("cert_subject")
-        if subject is not None and (not isinstance(subject, str) or not subject):
-            raise KeyFileError(f"{where}.cert_subject must be a non-empty string or null")
-        if subject is not None and subject in subjects:
-            raise KeyFileError(f"{where}.cert_subject {subject!r} is another key's too")
-        subjects.add(subject)
-        name = entry.get("name", "")
-        if not isinstance(name, str):
-            raise KeyFileError(f"{where}.name must be a string")
-        keys.append(Key(kid, name, digest, frozenset(scopes), expires, disabled, subject))
-    return keys
-
-
-_RFC4514 = {"commonName": "CN", "organizationName": "O", "organizationalUnitName": "OU", "countryName": "C",
-            "localityName": "L", "stateOrProvinceName": "ST", "streetAddress": "STREET", "domainComponent": "DC",
-            "userId": "UID"}
-
-
-def _escape_dn(value: str) -> str:
-    out = re.sub(r'([,+"\\<>;])', r"\\\1", value)
-    if out[:1] in ("#", " "):
-        out = "\\" + out
-    if out.endswith(" ") and not out.endswith("\\ "):
-        out = out[:-1] + "\\ "
-    return out
-
-
-def cert_subjects(peer_cert: dict | None) -> tuple[str, ...]:
-    """The names a client certificate is known by in a key's cert_subject: its CN, and its whole subject as an
-    RFC 4514 string (most specific part first: CN=client,O=Example,C=GB)."""
-    if not peer_cert:
-        return ()
-    rdns = peer_cert.get("subject") or ()
-    names = []
-    for rdn in rdns:
-        names.append("+".join(f"{_RFC4514.get(k, k)}={_escape_dn(v)}" for k, v in rdn))
-    cns = [v for rdn in rdns for k, v in rdn if k == "commonName"]
-    full = ",".join(reversed(names))
-    return tuple(dict.fromkeys([*cns[-1:], full]))  # the last CN is the most specific one
-
-
-class KeyFile:
-    """--keys-file PATH: an Authenticator over the keys in a JSON file, looked up by the SHA-256 of the token sent.
-
-    The file is read at start (a file that cannot be read or parsed stops the server), checked for a change of mtime
-    at most once a second by a background thread, and read again on reload() (SIGHUP). A reload that fails keeps the
-    keys loaded before and says so once. Nothing on the request path touches the disk."""
-
-    def __init__(self, path: str, *, poll: float | None = RELOAD_SECONDS, log=None):
-        self.path = path
-        self._log = log or (lambda line: print(f"prefixwise: {line}", file=sys.stderr, flush=True))
-        self._lock = threading.Lock()  # one reload at a time
-        self._failing: str | None = None  # why reloads have failed since the last good one (said once)
-        self.reloads = {"ok": 0, "failed": 0}
-        self._signature = None
-        keys, self._signature = self._read()  # raises KeyFileError at start
-        self._install(keys)
-        self._stop = threading.Event()
-        self._thread = None
-        if poll:
-            self._thread = threading.Thread(target=self._watch, args=(poll,), name="prefixwise-keys", daemon=True)
-            self._thread.start()
-
-    def _read(self):
-        try:
-            st = os.stat(self.path)
-            with open(self.path, "rb") as f:
-                data = f.read()
-        except OSError as exc:
-            raise KeyFileError(f"cannot read {self.path}: {exc.strerror or exc}") from None
-        return parse_keys(data), (st.st_mtime_ns, st.st_size, st.st_ino)
-
-    def _install(self, keys: list[Key]) -> None:
-        # One assignment: a request sees the old keys or the new ones, never a mix.
-        self._by_digest = ({k.sha256: k for k in keys}, {k.cert_subject: k for k in keys if k.cert_subject})
-        self.count = len(keys)
-
-    def mode_warning(self) -> str | None:
-        """A warning when the file is readable by its group or by others."""
-        try:
-            mode = stat.S_IMODE(os.stat(self.path).st_mode)
-        except OSError:
-            return None
-        if mode & 0o044:
-            return (f"WARNING: the keys file {self.path} is readable by group or others (mode {mode:04o}); "
-                    f"chmod 600 {self.path}")
-        return None
-
-    def reload(self) -> bool:
-        """Read the file again. True when the new keys are in use; on failure the old keys stay."""
-        with self._lock:
-            try:
-                keys, signature = self._read()
-            except KeyFileError as exc:
-                self.reloads["failed"] += 1
-                reason = str(exc)
-                try:  # a failed read is not retried until the file changes again
-                    st = os.stat(self.path)
-                    self._signature = (st.st_mtime_ns, st.st_size, st.st_ino)
-                except OSError:
-                    pass
-                if self._failing is None:  # said once until a reload works again
-                    self._failing = reason
-                    self._log(f"keys file {self.path} not reloaded: {reason}; still using the {self.count} key(s) "
-                              "loaded before")
-                return False
-            self._install(keys)
-            self._signature = signature
-            self.reloads["ok"] += 1
-            if self._failing is not None:
-                self._failing = None
-            self._log(f"keys file {self.path} reloaded: {self.count} key(s)")
-            return True
-
-    def _watch(self, every: float) -> None:
-        while not self._stop.wait(every):
-            try:
-                st = os.stat(self.path)
-                signature = (st.st_mtime_ns, st.st_size, st.st_ino)
-            except OSError:
-                signature = None
-            if signature != self._signature:
-                self.reload()
-
-    def close(self) -> None:
-        self._stop.set()
-
-    def authenticate(self, request: AuthRequest) -> Principal | None:
-        by_digest, by_subject = self._by_digest
-        presented = presented_token(request)
-        key, via = None, None
-        if presented is not None:
-            digest = token_sha256(presented[0])
-            key = by_digest.get(digest)
-            if key is not None and not hmac.compare_digest(digest, key.sha256):
-                key = None
-            via = presented[1]
-        if key is None and by_subject and request.peer_cert:
-            for name in cert_subjects(request.peer_cert):
-                key = by_subject.get(name)
-                if key is not None:
-                    via = "mtls"
-                    break
-        if key is None:
-            return None
-        if key.disabled:
-            raise AuthError(401, "key_disabled", f"key {key.id} is revoked")
-        if key.expires is not None and key.expires <= time.time():
-            raise AuthError(401, "key_expired", f"key {key.id} expired at {format_time(key.expires)}")
-        return Principal(key.id, key.scopes, via=via, subject=key.name or key.cert_subject)
-
+# -- the legacy token ----------------------------------------------------------------------------------------------
 
 class LegacyToken:
     """PREFIXWISE_AUTH_TOKEN: one key, id `legacy`, with every scope. Kept as its SHA-256."""
@@ -516,11 +303,16 @@ class Chain:
     With none configured, every caller is `open` (or `unix` on a Unix socket) with every scope."""
 
     plugins: list = field(default_factory=list)
-    keys: KeyFile | None = None
+    keys: object | None = None  # prefixwise.keyfile.KeyFile
     legacy: LegacyToken | None = None
 
     def __post_init__(self):
-        self.stats = {"audit_errors": 0, "audit_dropped": 0}
+        # audit_errors: audit hooks that raised; audit_dropped: events dropped (the hooks fell behind);
+        # auth_errors: authenticators that raised something other than AuthError (the request got a 401)
+        self.stats = {"audit_errors": 0, "audit_dropped": 0, "auth_errors": 0}
+        self._stats_lock = threading.Lock()
+        self._pending_drops = 0  # dropped since the hooks were last told
+        self._said: set = set()  # authenticator failures already logged, by (authenticator, exception) type
         self._queue: queue.Queue | None = None
         self._auditors: tuple = ()
         self._rebuild()
@@ -530,7 +322,7 @@ class Chain:
                                      *([self.legacy] if self.legacy else [])])
         self._auditors = tuple(a for a in self.authenticators if callable(getattr(a, "audit", None)))
         if self._auditors and self._queue is None:
-            self._queue = queue.Queue(AUDIT_QUEUE)
+            self._queue = queue.Queue(max(1, AUDIT_QUEUE))
             threading.Thread(target=self._audit_loop, name="prefixwise-audit", daemon=True).start()
 
     def set_legacy(self, token: str | None) -> None:
@@ -545,10 +337,25 @@ class Chain:
     def audited(self) -> bool:
         return bool(self._auditors)
 
+    def _count(self, name: str, n: int = 1) -> None:
+        with self._stats_lock:
+            self.stats[name] += n
+
     def authenticate(self, request: AuthRequest) -> Principal:
-        """The caller, or AuthError (401 when no authenticator recognises a credential)."""
+        """The caller, or AuthError (401 when no authenticator recognises a credential, or one fails)."""
         for authenticator in self.authenticators:
-            principal = authenticator.authenticate(request)
+            try:
+                principal = authenticator.authenticate(request)
+            except AuthError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - a broken authenticator refuses the request; serving goes on
+                self._count("auth_errors")
+                kind = (type(authenticator).__name__, type(exc).__name__)
+                if kind not in self._said:  # said once per kind; the exception's text may hold a credential
+                    self._said.add(kind)
+                    print(f"prefixwise: authenticator {kind[0]} raised {kind[1]}: its requests get 401 auth_error "
+                          "(counted in prefixwise_auth_errors_total)", file=sys.stderr, flush=True)
+                raise AuthError(401, "auth_error", "the request could not be authenticated") from None
             if principal is not None:
                 return principal
         if not self.authenticators:
@@ -558,30 +365,48 @@ class Chain:
 
     def authorize(self, request: AuthRequest, route: Route, query: str = "") -> Principal:
         """authenticate, then the route's scope and org rule (query: the request's query string). Raises
-        AuthError."""
+        AuthError, with the principal on it when the caller was known."""
         principal = self.authenticate(request)
-        if not principal.allows(route.scope):
-            raise AuthError(403, "insufficient_scope", f"this key does not have the {route.scope} scope")
-        check_org(principal, route, query)
+        try:
+            if not principal.allows(route.scope):
+                raise AuthError(403, "insufficient_scope", f"this key does not have the {route.scope} scope")
+            check_org(principal, route, query)
+        except AuthError as exc:
+            exc.principal = principal
+            raise
         return principal
 
     def audit(self, event: AuditEvent) -> None:
-        """Hand the event to every authenticator's audit(), on the audit thread. Never blocks."""
+        """Hand the event to every authenticator's audit(), on the audit thread. Never blocks: past AUDIT_QUEUE
+        waiting, an event is dropped, counted, and the hooks are told how many with the next one."""
         if self._queue is None:
             return
         try:
             self._queue.put_nowait(event)
         except queue.Full:
-            self.stats["audit_dropped"] += 1
+            with self._stats_lock:
+                self.stats["audit_dropped"] += 1
+                self._pending_drops += 1
 
     def _audit_loop(self) -> None:
         while True:
-            event = self._queue.get()
-            for auditor in self._auditors:
-                try:
-                    auditor.audit(event)
-                except Exception:  # noqa: BLE001 - an audit hook never breaks serving; it is counted
-                    self.stats["audit_errors"] += 1
+            try:
+                event = self._queue.get(timeout=1.0)
+            except queue.Empty:
+                event = None
+            if event is not None:
+                self._deliver(event)
+            with self._stats_lock:
+                dropped, self._pending_drops = self._pending_drops, 0
+            if dropped:
+                self._deliver(AuditEvent(time.time(), None, None, None, "", "", 0, None, dropped=dropped))
+
+    def _deliver(self, event: AuditEvent) -> None:
+        for auditor in self._auditors:
+            try:
+                auditor.audit(event)
+            except Exception:  # noqa: BLE001 - an audit hook never breaks serving; it is counted
+                self._count("audit_errors")
 
     def reload(self) -> None:
         if self.keys is not None:
@@ -596,9 +421,6 @@ class Chain:
 
 class PluginError(ValueError):
     pass
-
-
-ENTRY_POINT_GROUP = "prefixwise.auth"
 
 
 def load_plugin(name: str):
@@ -629,99 +451,3 @@ def load_plugin(name: str):
     if not callable(getattr(authenticator, "authenticate", None)):
         raise PluginError(f"it returned {type(authenticator).__name__}, which has no authenticate(request)")
     return authenticator
-
-
-# -- the key file, as `prefixwise keys` edits it -------------------------------------------------------------------
-
-def parse_expiry(value: str, now: float | None = None) -> float:
-    """--expires: a duration from now (90d, 12h, 2w) or an ISO 8601 time. Raises ValueError."""
-    v = value.strip().lower()
-    units = {"h": 3600, "d": 86400, "w": 604800}
-    if v[-1:] in units and v[:-1].isdigit():
-        return (now if now is not None else time.time()) + int(v[:-1]) * units[v[-1]]
-    return parse_time(value)
-
-
-def _load_doc(path: str) -> dict:
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except FileNotFoundError:
-        return {"keys": []}
-    parse_keys(data)  # refuse to edit a file the server would refuse
-    return json.loads(data)
-
-
-def _write_doc(path: str, doc: dict) -> None:
-    """Write atomically (a temporary file in the same directory, then a rename), mode 0600."""
-    folder = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(prefix=".keys-", dir=folder)
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(doc, f, indent=2)
-            f.write("\n")
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
-
-def create_key(path: str, name: str, scopes: Iterable[str], expires: float | None = None,
-               cert_subject: str | None = None) -> tuple[str, dict]:
-    """Add a key to the file (created if missing). Returns (the token, shown once; the entry as written)."""
-    scopes = sorted(set(scopes))
-    bad = set(scopes) - SCOPES
-    if not scopes or bad:
-        raise KeyFileError(f"scopes must be some of {sorted(SCOPES)}" + (f", not {sorted(bad)}" if bad else ""))
-    doc = _load_doc(path)
-    ids = {k.get("id") for k in doc["keys"]}
-    kid = "key_" + secrets.token_hex(6)
-    while kid in ids:
-        kid = "key_" + secrets.token_hex(6)
-    token = new_token()
-    entry = {"id": kid, "name": name, "sha256": token_sha256(token), "scopes": scopes,
-             "expires": format_time(expires) if expires is not None else None, "disabled": False,
-             "cert_subject": cert_subject}
-    doc["keys"].append(entry)
-    _write_doc(path, doc)
-    return token, entry
-
-
-def list_keys(path: str) -> list[Key]:
-    try:
-        with open(path, "rb") as f:
-            return parse_keys(f.read())
-    except FileNotFoundError:
-        return []
-
-
-def revoke_key(path: str, key_id: str) -> bool:
-    """Mark a key disabled. False when no key has that id."""
-    doc = _load_doc(path)
-    for entry in doc["keys"]:
-        if entry.get("id") == key_id:
-            entry["disabled"] = True
-            _write_doc(path, doc)
-            return True
-    return False
-
-
-def describe(key: Key, now: float | None = None) -> str:
-    """active, revoked, or expired."""
-    if key.disabled:
-        return "revoked"
-    if key.expires is not None and key.expires <= (now if now is not None else time.time()):
-        return "expired"
-    return "active"
-
-
-__all__ = ["SCOPES", "Principal", "AuthRequest", "AuthError", "Authenticator", "AuditEvent", "Headers", "Route",
-           "ROUTES", "route_for", "check_org", "KeyFile", "KeyFileError", "LegacyToken", "Chain", "load_plugin",
-           "PluginError", "ENTRY_POINT_GROUP", "new_token", "token_sha256", "presented_token", "cert_subjects",
-           "create_key", "list_keys", "revoke_key", "parse_expiry"]

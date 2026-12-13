@@ -305,7 +305,7 @@ class RemoteCollector:
     def close(self, timeout: float = 5.0) -> None:
         self.sender.close(timeout)
 
-    def stitched_opening(self, previous_response_id: str):
+    def stitched_opening(self, previous_response_id: str, org: str | None = None):
         return None  # a stitched turn waits for every pending recording of its lane (proxy)
 
     def chain_parent(self, session_id: str, lane: tuple, identity: tuple, compaction: bool,

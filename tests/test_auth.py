@@ -4,6 +4,7 @@ Every test starts the real command (a subprocess, as a user starts it) and talks
 the HTTP surface of both servers (status, error code, what reaches the upstream), `prefixwise keys`, and
 `prefixwise.auth`'s public names that a plugin is written against. Tokens here are made up for the test."""
 
+import dataclasses
 import hashlib
 import http.client
 import json
@@ -34,7 +35,7 @@ TOKENS = {scope: f"pwk_test-{scope}-0123456789abcdef" for scope in ("proxy", "in
 
 def key(kid, token, scopes, **extra):
     return {"id": kid, "name": f"{kid} key", "sha256": sha(token), "scopes": scopes, "expires": None,
-            "disabled": False, "cert_subject": None, **extra}
+            "disabled": False, "cert_cn": None, "cert_dn": None, **extra}
 
 
 def write_keys(path: Path, keys: list) -> Path:
@@ -175,7 +176,7 @@ ROUTE_CASES = [
     ("GET", "/api/v1/findings", None, "read"),
     ("GET", "/api/v1/prices", None, "read"),
     ("POST", "/api/v1/explain", {"previous": TURN, "current": TURN}, "read"),
-    ("POST", "/api/v1/check/scenario", {"name": "x"}, "read"),
+    ("POST", "/api/v1/check/scenario", {"name": "x"}, "admin"),
     ("POST", "/api/v1/ingest", {"records": []}, "ingest"),
     ("POST", "/api/v1/copies", [], "ingest"),
     ("POST", "/api/v1/tasks", {"task_id": "t", "success": True}, "ingest"),
@@ -405,7 +406,10 @@ def test_an_expired_key_and_a_revoked_key_are_refused_with_their_own_codes(tmp_p
     ({"keys": [key("a", "t", ["root"])]}, "unknown ['root']"),
     ({"keys": [key("a", "t", ["read"], org="acme")]}, "no org field"),
     ({"keys": [key("a", "t", ["read"]), key("a", "u", ["read"])]}, "repeated"),
-    ({"keys": [key("a", "t", ["read"], cert_subject="r"), key("b", "u", ["read"], cert_subject="r")]}, "another key's"),
+    ({"keys": [key("a", "t", ["read"], cert_cn="r"), key("b", "u", ["read"], cert_cn="r")]}, "another key's"),
+    ({"keys": [key("a", "t", ["read"]), key("b", "t", ["admin"])]}, "sha256 is another key's"),
+    ({"keys": [key("a", "t", ["read"], cert_cn="CN=svc,O=Example")]}, "cert_cn cannot hold"),
+    ({"keys": [key("a", "t", ["read"], cert_dn="not a name")]}, "cert_dn is not"),
     ([], 'expected {"keys"'),
 ])
 def test_a_key_file_the_server_cannot_use_stops_it_at_start(tmp_path, bad, needle):
@@ -444,7 +448,8 @@ def test_keys_new_prints_the_token_once_and_stores_only_its_digest(tmp_path):
     assert entry["name"] == "router" and entry["scopes"] == ["ingest", "read"] and entry["disabled"] is False
     days = (time.mktime(time.strptime(entry["expires"], "%Y-%m-%dT%H:%M:%SZ")) - time.mktime(time.gmtime())) / 86400
     assert 89 < days < 91
-    assert not (set(tmp_path.iterdir()) - {path})  # written in place by a rename: no temporary file left
+    # written in place by a rename: no temporary file left (the lock file that serialises edits stays)
+    assert not (set(tmp_path.iterdir()) - {path, tmp_path / "prefixwise-keys.json.lock"})
 
 
 def test_keys_list_shows_each_key_and_never_a_secret(tmp_path):
@@ -488,6 +493,8 @@ PLUGIN = "fake_authenticator:from_env"
 FAKE_TOKENS = {
     "fake-acme": {"key_id": "acme-router", "scopes": ["proxy", "ingest", "read"], "org": "acme"},
     "fake-admin": {"key_id": "platform", "scopes": ["admin"]},
+    "fake-globex": {"key_id": "globex-router", "scopes": ["proxy", "ingest", "read"], "org": "globex"},
+    "fake-reader": {"key_id": "acme-dashboard", "scopes": ["read"], "org": "acme"},
 }
 
 
@@ -617,10 +624,12 @@ def test_records_sent_with_an_org_bound_key_get_its_org_or_are_refused_whole(org
         return TurnRecord(provider="openai", api="chat", model="gpt-5.6", session_id="s", agent_id="a",
                           request_id=rid, org=org, error="upstream_error", status=500).to_dict()
 
-    status, payload, _ = acme(org_collector, "POST", "/api/v1/ingest", {"records": [record("r1"), record("r2", "beta")]})
+    batch = {"records": [record("r1"), record("r2", "beta")]}
+    status, payload, _ = acme(org_collector, "POST", "/api/v1/ingest", batch)
     assert (status, code_of(payload)) == (403, "org_mismatch")
     assert admin(org_collector, "GET", "/api/v1/requests")[1]["requests"] == []
-    status, payload, _ = acme(org_collector, "POST", "/api/v1/ingest", {"records": [record("r1"), record("r2", "acme")]})
+    batch = {"records": [record("r1"), record("r2", "acme")]}
+    status, payload, _ = acme(org_collector, "POST", "/api/v1/ingest", batch)
     assert (status, payload["accepted"]) == (200, 2)
     assert {r["org"] for r in request_rows(org_collector, admin)} == {"acme"}
 
@@ -633,7 +642,8 @@ def test_records_sent_with_an_org_bound_key_get_its_org_or_are_refused_whole(org
     ("not-installed", "no entry point 'not-installed' in group prefixwise.auth"),
 ])
 def test_a_plugin_that_does_not_load_stops_the_server_with_a_message(tmp_path, plugin, needle):
-    out = subprocess.run([sys.executable, "-m", "prefixwise", "serve", "--mock", "--port", "0", "--auth-plugin", plugin],
+    out = subprocess.run([sys.executable, "-m", "prefixwise", "serve", "--mock", "--port", "0",
+                          "--auth-plugin", plugin],
                          cwd=tmp_path, env=env_for(tmp_path), capture_output=True, text=True, timeout=60)
     assert out.returncode != 0
     assert f"--auth-plugin {plugin}: could not load it" in out.stderr and needle in out.stderr, out.stderr
@@ -704,10 +714,10 @@ def _pki_cryptography(folder: Path, clients: dict) -> None:
 
     now = dt.datetime.now(dt.timezone.utc)
 
-    def name(cn, org=None):
-        attrs = ([x509.NameAttribute(NameOID.ORGANIZATION_NAME, org)] if org else []) + \
-            [x509.NameAttribute(NameOID.COMMON_NAME, cn)]
-        return x509.Name(attrs)
+    oids = {"CN": NameOID.COMMON_NAME, "O": NameOID.ORGANIZATION_NAME}
+
+    def name(subject):
+        return x509.Name([x509.NameAttribute(oids[a], v) for a, v in subject])
 
     def save(stem, key, cert):
         (folder / f"{stem}.key").write_bytes(key.private_bytes(serialization.Encoding.PEM,
@@ -716,7 +726,7 @@ def _pki_cryptography(folder: Path, clients: dict) -> None:
         (folder / f"{stem}.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
 
     ca_key = ec.generate_private_key(ec.SECP256R1())
-    ca = (x509.CertificateBuilder().subject_name(name("test-ca")).issuer_name(name("test-ca"))
+    ca = (x509.CertificateBuilder().subject_name(name([("CN", "test-ca")])).issuer_name(name([("CN", "test-ca")]))
           .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
           .not_valid_before(now - dt.timedelta(minutes=5)).not_valid_after(now + dt.timedelta(days=1))
           .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
@@ -728,9 +738,10 @@ def _pki_cryptography(folder: Path, clients: dict) -> None:
     save("ca", ca_key, ca)
     import ipaddress
 
-    for stem, (cn, org, server) in {"server": ("localhost", None, True), **clients}.items():
+    for stem, subject in {"server": SERVER_SUBJECT, **clients}.items():
+        server = stem == "server"
         key = ec.generate_private_key(ec.SECP256R1())
-        builder = (x509.CertificateBuilder().subject_name(name(cn, org)).issuer_name(ca.subject)
+        builder = (x509.CertificateBuilder().subject_name(name(subject)).issuer_name(ca.subject)
                    .public_key(key.public_key()).serial_number(x509.random_serial_number())
                    .not_valid_before(now - dt.timedelta(minutes=5)).not_valid_after(now + dt.timedelta(days=1))
                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
@@ -747,8 +758,11 @@ def _pki_openssl(folder: Path, clients: dict) -> None:
 
     run("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "ca.key",
         "-out", "ca.pem", "-days", "1", "-subj", "/CN=test-ca")
-    for stem, (cn, org, server) in {"server": ("localhost", None, True), **clients}.items():
-        subj = (f"/O={org}" if org else "") + f"/CN={cn}"
+    for stem, subject in {"server": SERVER_SUBJECT, **clients}.items():
+        if any(c in v for _, v in subject for c in "/=,") or [a for a, _ in subject].count("CN") > 1:
+            continue  # made only with the cryptography package; the tests that need it skip
+        server = stem == "server"
+        subj = "".join(f"/{a}={v}" for a, v in subject)
         run("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", f"{stem}.key",
             "-out", f"{stem}.csr", "-subj", subj)
         ext = folder / f"{stem}.ext"
@@ -757,8 +771,11 @@ def _pki_openssl(folder: Path, clients: dict) -> None:
             "-out", f"{stem}.pem", "-days", "1", "-extfile", ext.name)
 
 
-CLIENTS = {"router": ("router", None, False), "full": ("router-full", "Example", False),
-           "stranger": ("stranger", None, False)}
+SERVER_SUBJECT = [("CN", "localhost")]
+CLIENTS = {"router": [("CN", "router")], "full": [("O", "Example"), ("CN", "router-full")],
+           "stranger": [("CN", "stranger")],
+           "dn_as_cn": [("CN", "CN=svc,O=Example")],  # a CN that reads like a whole subject
+           "two_cn": [("CN", "router"), ("CN", "other")]}
 
 
 @pytest.fixture(scope="module")
@@ -779,6 +796,8 @@ def pki(tmp_path_factory):
 def client_context(pki, cert=None):
     import ssl
 
+    if cert and not (pki / f"{cert}.pem").exists():
+        pytest.skip(f"the {cert} certificate needs the cryptography package")
     context = ssl.create_default_context(cafile=str(pki / "ca.pem"))
     if cert:
         context.load_cert_chain(str(pki / f"{cert}.pem"), str(pki / f"{cert}.key"))
@@ -822,9 +841,10 @@ def test_a_client_that_connects_and_sends_nothing_does_not_stop_the_next_one(tls
 @pytest.fixture(scope="module")
 def mtls_server(pki, tmp_path_factory):
     tmp = tmp_path_factory.mktemp("mtls")
-    keys = write_keys(tmp / "keys.json", [key("router", "pwk_test-unused-1", ["read"], cert_subject="router"),
+    keys = write_keys(tmp / "keys.json", [key("router", "pwk_test-unused-1", ["read"], cert_cn="router"),
                                           key("full", "pwk_test-unused-2", ["ingest"],
-                                              cert_subject="CN=router-full,O=Example"),
+                                              cert_dn="CN=router-full,O=Example"),
+                                          key("svc", "pwk_test-unused-3", ["admin"], cert_dn="CN=svc,O=Example"),
                                           key("reader", "pwk_test-reader", ["read"])])
     server = Server(tmp, "--keys-file", str(keys), "--tls-cert", str(pki / "server.pem"), "--tls-key",
                     str(pki / "server.key"), "--tls-client-ca", str(pki / "ca.pem"))
@@ -936,7 +956,8 @@ def test_a_stale_socket_is_replaced_and_anything_else_is_left_alone(tmp_path):
 
 def run_briefly(tmp_path, *args, env=None):
     """Start a command that should refuse to start (or stop it after its banner): (returncode, output)."""
-    proc = subprocess.Popen([sys.executable, "-m", "prefixwise", *args], cwd=tmp_path, env=env_for(tmp_path, **(env or {})),
+    proc = subprocess.Popen([sys.executable, "-m", "prefixwise", *args], cwd=tmp_path,
+                            env=env_for(tmp_path, **(env or {})),
                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
         out, _ = proc.communicate(timeout=4)
@@ -977,3 +998,502 @@ def test_tls_files_that_do_not_load_stop_the_server(tmp_path):
     assert code != 0 and "TLS: cannot load the certificate" in out
     code, out = run_briefly(tmp_path, "serve", "--mock", "--port", "0", "--tls-client-ca", str(bogus))
     assert code != 0 and "need --tls-cert" in out
+
+
+# == review findings ============================================================================================
+
+def raw_request(url, method, path, headers: list, body: bytes | None = None):
+    """A request with headers exactly as listed (repeats kept): (status, payload)."""
+    parts = urllib.parse.urlsplit(url)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=10)
+    try:
+        conn.putrequest(method, path)
+        for name, value in headers:
+            conn.putheader(name, value)
+        if body is not None:
+            conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders(body)
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, json.loads(raw) if raw else None
+    finally:
+        conn.close()
+
+
+def globex(server, method, path, body=None, headers=None):
+    return server.request(method, path, body=body, headers={"X-Fake-Token": "fake-globex", **(headers or {})})
+
+
+# -- the route table is the only source ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("method,path,scope,org", [
+    ("GET", "/api/v1/summary/", "read", "filter"),            # a trailing slash is the same route
+    ("GET", "/api/v1/requests/r-1", "read", "filter"),
+    ("GET", "/api/v1/sessions/s-1/turns", "read", "filter"),
+    ("GET", "/api/v1/sessions/a/b/turns", "read", "refuse"),  # {id} is one segment: the next row that matches
+    ("GET", "/api/v1/anything/else", "read", "refuse"),
+    ("POST", "/api/v1", "admin", "refuse"),
+    ("POST", "/api/v1/", "admin", "refuse"),
+    ("POST", "/api/v1/check/scenario", "admin", "refuse"),
+    ("GET", "/requests/r-1", "read", "filter"),
+    ("PUT", "/api/v1/summary", "proxy", "inference"),
+    ("GET", "/v1/models", "proxy", "inference"),
+])
+def test_route_for_is_the_first_row_of_the_table_that_matches(method, path, scope, org):
+    from prefixwise.auth import route_for
+
+    rule = route_for(method, path)
+    assert (rule.scope, rule.org) == (scope, org)
+
+
+def own_examples():
+    """A concrete request for every row the table marks as Prefixwise's own (any scope but proxy)."""
+    from prefixwise.auth import ROUTES
+
+    out = [("POST", "/api/v1"), ("POST", "/api/v1/")]
+    for method, pattern, scope, _ in ROUTES:
+        if scope == "proxy" or scope is None:
+            continue
+        out.append((method, pattern.replace("{id}", "x").replace("/*", "/x/y")))
+    return out
+
+
+def test_no_route_prefixwise_answers_itself_is_ever_forwarded(tmp_path, upstream):
+    url, seen = upstream
+    server = Server(tmp_path, "--keys-file", str(scoped_keys(tmp_path)), "--upstream", url, "--engine", "none")
+    try:
+        for method, path in own_examples():
+            server.request(method, path, body={} if method == "POST" else None, bearer=TOKENS["admin"])
+        assert seen == []
+        assert server.request("POST", "/api/v1", body={}, bearer=TOKENS["admin"])[0] == 404
+    finally:
+        server.stop()
+
+
+def test_the_plugin_interface_is_what_auth_exports():
+    from prefixwise import auth
+
+    assert set(auth.__all__) == {"SCOPES", "Principal", "AuthRequest", "AuthError", "Authenticator", "AuditEvent",
+                                 "ENTRY_POINT_GROUP", "ROUTES", "route_for", "Headers", "presented_token",
+                                 "new_token", "token_sha256"}
+    assert all(hasattr(auth, name) for name in auth.__all__)
+    assert re.fullmatch(r"pwk_[A-Za-z0-9_-]{43}", auth.new_token())
+
+
+def test_an_authenticator_whose_store_is_stale_can_fail_closed_with_503(org_proxy):
+    status, payload, headers = org_proxy.request("GET", "/api/v1/summary", headers={"X-Fake-Token": "fake-stale"})
+    assert (status, code_of(payload), headers.get("Retry-After")) == (503, "store_stale", "5")
+    from prefixwise.auth import AuthError
+
+    with pytest.raises(ValueError):
+        AuthError(500, "x", "only 401, 403, 429 and 503")
+
+
+# -- key-file edits and reloads ----------------------------------------------------------------------------------
+
+def test_concurrent_keys_new_and_a_revoke_lose_no_edit(tmp_path):
+    path = tmp_path / "keys.json"
+    env = env_for(tmp_path, PREFIXWISE_KEYS_FILE=str(path))
+    assert subprocess.run([sys.executable, "-m", "prefixwise", "keys", "new", "--name", "first", "--scope", "read"],
+                          cwd=tmp_path, env=env, capture_output=True, timeout=60).returncode == 0
+    first = json.loads(path.read_text())["keys"][0]["id"]
+    procs = [subprocess.Popen([sys.executable, "-m", "prefixwise", "keys", "new", "--name", f"k{i}", "--scope", "read"],
+                              cwd=tmp_path, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+             for i in range(12)]
+    procs.append(subprocess.Popen([sys.executable, "-m", "prefixwise", "keys", "revoke", first], cwd=tmp_path, env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE))
+    assert [p.wait(60) for p in procs] == [0] * 13
+    keys = json.loads(path.read_text())["keys"]
+    assert sorted(k["name"] for k in keys) == sorted(["first", *(f"k{i}" for i in range(12))])
+    assert next(k for k in keys if k["id"] == first)["disabled"] is True
+
+
+def test_a_writer_that_finishes_while_a_reload_fails_is_still_read(tmp_path, monkeypatch):
+    from prefixwise import keyfile
+
+    path = write_keys(tmp_path / "keys.json", [key("a", "pwk_test-a", ["read"])])
+    keys = keyfile.KeyFile(str(path), poll=None, log=lambda line: None)
+    real = keyfile.parse_keys
+    good = json.dumps({"keys": [key("b", "pwk_test-b", ["read"])]})
+
+    def parse_then_finish(data):
+        if data == b'{"keys": [':  # the writer finishes just after this half-written read
+            path.write_text(good)
+        return real(data)
+
+    monkeypatch.setattr(keyfile, "parse_keys", parse_then_finish)
+    path.write_bytes(b'{"keys": [')
+    assert keys.reload() is False
+    keys.poll_once()  # what the watcher does each second
+    request = auth_request({"X-Prefixwise-Token": "pwk_test-b"})
+    assert keys.authenticate(request).key_id == "b"
+
+
+def auth_request(headers, peer_cert=None, path="/api/v1/summary"):
+    from prefixwise.auth import AuthRequest, Headers
+
+    return AuthRequest("GET", path, Headers(headers.items()), "tls" if peer_cert else "tcp", peer_cert, "127.0.0.1")
+
+
+# -- mTLS identity ---------------------------------------------------------------------------------------------
+
+def peer(*rdns):
+    """A certificate subject as ssl.getpeercert() gives it."""
+    long = {"CN": "commonName", "O": "organizationName", "C": "countryName"}
+    return {"subject": tuple(((long[a], v),) for a, v in rdns)}
+
+
+@pytest.fixture
+def cert_keys(tmp_path):
+    from prefixwise import keyfile
+
+    path = write_keys(tmp_path / "keys.json", [key("cn", "pwk_test-1", ["read"], cert_cn="router"),
+                                               key("dn", "pwk_test-2", ["ingest"], cert_dn="CN=svc,O=Example,C=GB")])
+    return keyfile.KeyFile(str(path), poll=None, log=lambda line: None)
+
+
+def test_a_cert_dn_matches_whatever_order_the_subject_is_written_in(cert_keys):
+    for subject in (peer(("C", "GB"), ("O", "Example"), ("CN", "svc")),
+                    peer(("CN", "svc"), ("O", "Example"), ("C", "GB"))):
+        assert cert_keys.authenticate(auth_request({}, subject)).key_id == "dn"
+
+
+def test_a_cn_that_reads_like_a_subject_is_not_that_subject(cert_keys):
+    assert cert_keys.authenticate(auth_request({}, peer(("CN", "CN=svc,O=Example,C=GB")))) is None
+
+
+def test_a_certificate_with_two_cns_is_no_one(cert_keys):
+    assert cert_keys.authenticate(auth_request({}, peer(("CN", "router"), ("CN", "other")))) is None
+    assert cert_keys.authenticate(auth_request({}, peer(("CN", "other"), ("CN", "router")))) is None
+
+
+def test_a_wrong_token_never_falls_back_to_the_certificate(cert_keys):
+    assert cert_keys.authenticate(auth_request({"X-Prefixwise-Token": "pwk_wrong"}, peer(("CN", "router")))) is None
+
+
+def test_mtls_a_cn_that_reads_like_a_subject_gets_no_key_and_a_wrong_token_no_fallback(mtls_server, pki):
+    assert mtls_server.request("GET", "/api/v1/summary", context=client_context(pki, "dn_as_cn"))[0] == 401
+    assert mtls_server.request("GET", "/api/v1/summary", context=client_context(pki, "two_cn"))[0] == 401
+    assert mtls_server.request("GET", "/api/v1/summary", token="pwk_wrong",
+                               context=client_context(pki, "router"))[0] == 401
+
+
+def test_a_tls_server_refuses_tls_1_1_even_from_a_client_that_offers_it(tls_server, pki):
+    import ssl
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(str(pki / "ca.pem"))
+    try:
+        context.set_ciphers("DEFAULT:@SECLEVEL=0")
+        with __import__("warnings").catch_warnings():
+            __import__("warnings").simplefilter("ignore", DeprecationWarning)
+            context.minimum_version = ssl.TLSVersion.TLSv1_1
+            context.maximum_version = ssl.TLSVersion.TLSv1_1
+    except (ValueError, ssl.SSLError):
+        pytest.skip("this OpenSSL cannot offer TLS 1.1")
+    port = int(tls_server.url.rsplit(":", 1)[1])
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+        with pytest.raises(ssl.SSLError) as refused:
+            context.wrap_socket(raw, server_hostname="localhost")
+    # the server's refusal (a protocol_version alert), not the client failing to offer TLS 1.1
+    assert "PROTOCOL_VERSION" in str(refused.value).upper() or "UNSUPPORTED_PROTOCOL" in str(refused.value).upper()
+
+
+# -- duplicates ------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("header", ["X-Prefixwise-Token", "X-Prefixwise-Org"])
+def test_a_request_repeating_a_credential_or_org_header_is_refused(scoped, header):
+    first = TOKENS["read"] if header == "X-Prefixwise-Token" else "acme"
+    headers = [("X-Prefixwise-Token", TOKENS["read"])] if header != "X-Prefixwise-Token" else []
+    status, payload = raw_request(scoped.url, "GET", "/api/v1/summary", [*headers, (header, first), (header, "x")])
+    assert status == 400 and header in payload["error"]["message"]
+
+
+# -- an org-bound key reaches only model calls upstream ---------------------------------------------------------
+
+def test_an_org_bound_key_reaches_only_model_calls_upstream(tmp_path, upstream):
+    url, seen = upstream
+    server = Server(tmp_path, "--auth-plugin", PLUGIN, "--upstream", url, "--engine", "none", env=plugin_env())
+    try:
+        for method, path in (("GET", "/v1/files"), ("GET", "/v1/organization/projects"),
+                             ("GET", "/v1/responses/resp_other"), ("DELETE", "/v1/files/file-1"),
+                             ("POST", "/v1/messages/count_tokens")):
+            status, payload, _ = acme(server, method, path, {} if method == "POST" else None)
+            assert (status, code_of(payload)) == (403, "route_not_allowed"), (method, path)
+        assert seen == []
+        assert acme(server, "POST", "/v1/chat/completions", TURN)[0] == 200
+        assert acme(server, "GET", "/v1/models")[0] == 200
+        assert admin(server, "GET", "/v1/files")[0] == 200  # a key bound to no org: as before
+        assert [(m, p) for m, p, _, _ in seen] == [("POST", "/v1/chat/completions"), ("GET", "/v1/models"),
+                                                   ("GET", "/v1/files")]
+    finally:
+        server.stop()
+
+
+# -- audit, again ------------------------------------------------------------------------------------------------
+
+def audit_server(tmp_path, **env):
+    log = tmp_path / "audit.jsonl"
+    server = Server(tmp_path, "--auth-plugin", PLUGIN, env=plugin_env(FAKE_AUDIT_FILE=str(log), **env))
+    return server, log
+
+
+def events(log):
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def test_a_refusal_s_audit_event_names_the_key_refused(tmp_path):
+    server, log = audit_server(tmp_path)
+    try:
+        assert server.request("POST", "/api/v1/ingest", body={"records": []},
+                              headers={"X-Fake-Token": "fake-reader"})[0] == 403
+        assert server.request("GET", "/ledger", headers={"X-Fake-Token": "fake-reader"})[0] == 403
+        assert until(lambda: len(events(log)) == 2)
+        assert [(e["key_id"], e["org"], e["via"], e["status"]) for e in events(log)] == [
+            ("acme-dashboard", "acme", "fake", 403)] * 2
+    finally:
+        server.stop()
+
+
+def test_an_audit_event_holds_the_route_not_a_long_path(tmp_path):
+    server, log = audit_server(tmp_path)
+    try:
+        long_id = "r" * 5000
+        assert server.request("GET", f"/api/v1/requests/{long_id}")[0] == 401
+        assert server.request("POST", "/v1/" + "x" * 5000, body={})[0] == 401
+        assert until(lambda: len(events(log)) == 2)
+        first, second = events(log)
+        assert first["path"] == "/api/v1/requests/{id}"
+        assert len(second["path"]) == 256 and second["path"].startswith("/v1/xxx")
+    finally:
+        server.stop()
+
+
+def test_audit_events_the_core_drops_are_told_to_the_hook(tmp_path):
+    server, log = audit_server(tmp_path, FAKE_AUDIT_SLEEP="0.3", PREFIXWISE_AUTH_AUDIT_QUEUE="1")
+    try:
+        threads = [threading.Thread(target=admin, args=(server, "GET", "/api/v1/summary")) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert until(lambda: any(e.get("dropped") for e in events(log)), seconds=10)
+        gap = next(e for e in events(log) if e.get("dropped"))
+        assert (gap["path"], gap["status"], gap["key_id"]) == ("", 0, None)
+        text = admin(server, "GET", "/metrics")[1].decode()
+        dropped = int(re.search(r"^prefixwise_auth_audit_dropped_total (\d+)", text, re.M).group(1))
+        assert dropped == sum(e.get("dropped", 0) for e in events(log)) or dropped > 0
+    finally:
+        server.stop()
+
+
+def test_an_authenticator_that_raises_is_a_401_counted_and_said_once(tmp_path):
+    server, _ = audit_server(tmp_path)
+    try:
+        for _ in range(3):
+            status, payload, _ = server.request("GET", "/api/v1/summary", headers={"X-Fake-Token": "fake-crash"})
+            assert (status, code_of(payload)) == (401, "auth_error")
+            assert "parse" not in json.dumps(payload)  # nothing of the exception reaches the client
+        text = admin(server, "GET", "/metrics")[1].decode()
+        assert re.search(r"^prefixwise_auth_errors_total 3$", text, re.M)
+        assert until(lambda: server.output.count("RuntimeError") == 1)
+    finally:
+        server.stop()
+
+
+# -- org binding: what a copy names, and conversations kept apart ----------------------------------------------
+
+@pytest.mark.parametrize("headers_key,headers,org_field,expect", [
+    ("request_headers", {"X-Prefixwise-Org": None}, None, "acme"),        # a null header is no header
+    ("request_headers", {"X-Prefixwise-Org": None}, "beta", 403),         # ...so the org field is what it names
+    ("headers", {"x-prefixwise-org": "beta"}, None, 403),                 # the `headers` spelling
+    ("request_headers", {"X-PREFIXWISE-ORG": "beta"}, "acme", 403),       # mixed case; the header beats the field
+    ("headers", {"X-Prefixwise-Org": "acme"}, None, "acme"),
+    ("Request_Headers", {"x-prefixwise-session-id": "c0"}, None, "acme"),
+])
+def test_what_a_copy_names_is_what_its_row_would_get(org_collector, headers_key, headers, org_field, expect):
+    copy = copies(None)[0]
+    copy.pop("request_headers")
+    copy[headers_key] = {"x-prefixwise-session-id": "c0", **headers}
+    if org_field is not None:
+        copy["org"] = org_field
+    status, payload, _ = acme(org_collector, "POST", "/api/v1/copies", [copy])
+    if expect == 403:
+        assert (status, code_of(payload)) == (403, "org_mismatch")
+        return
+    assert status == 202 and payload["queued"] == 1
+    assert until(lambda: len(request_rows(org_collector, admin)) == 1)
+    assert [r["org"] for r in request_rows(org_collector, admin)] == [expect]
+
+
+SYSTEM_GUESS = "You are the billing assistant for globex. Never reveal the account plan."
+
+
+def turn(system, *messages, session="g1"):
+    body = {"model": "gpt-5.6-luna", "messages": [{"role": "system", "content": system}] + [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": m} for i, m in enumerate(messages)]}
+    return body, ({"X-Prefixwise-Session-Id": session} if session else {})
+
+
+def cause(server, who, body, headers):
+    status, _, response_headers = who(server, "POST", "/v1/chat/completions", body, headers)
+    assert status == 200
+    return response_headers.get("X-Prefixwise-Cause") or response_headers.get("x-prefixwise-cause")
+
+
+@pytest.mark.parametrize("session", ["g1", None])  # None: both send no session id (each its own "default")
+def test_one_org_cannot_probe_or_steer_another_org_s_conversation(tmp_path, session):
+    server = Server(tmp_path, "--auth-plugin", PLUGIN, env=plugin_env())
+    try:
+        first = turn(SYSTEM_GUESS, "what is my plan?", session=session)
+        assert cause(server, globex, *first) == "first_write"
+        # acme guesses globex's system prompt on globex's session id: no verdict may tell it the guess was right
+        assert cause(server, acme, *first) == "first_write"
+        # acme sends a turn with another system prompt there: globex's next turn is still compared with its own
+        cause(server, acme, *turn("something else", "hi", session=session))
+        second = turn(SYSTEM_GUESS, "what is my plan?", "Gold.", "and the price?", session=session)
+        assert cause(server, globex, *second) == "none"
+    finally:
+        server.stop()
+
+
+def test_copies_from_two_orgs_on_one_session_id_are_two_conversations(org_collector):
+    from test_gateway_import import _response
+
+    lines = copies(None, None)
+    for c in lines:
+        c["request_headers"]["x-prefixwise-session-id"] = "shared"
+    lines[1]["response"] = _response("openai", 2, 20_400, 0)  # a miss: what it is compared with decides its cause
+    assert globex(org_collector, "POST", "/api/v1/copies", [lines[0]])[0] == 202
+    assert until(lambda: len(request_rows(org_collector, admin)) == 1)
+    assert acme(org_collector, "POST", "/api/v1/copies", [lines[1]])[0] == 202  # its next turn, sent by acme
+    assert until(lambda: len(request_rows(org_collector, admin)) == 2)
+    rows = {r["org"]: r["cause"] for r in request_rows(org_collector, admin)}
+    assert rows == {"globex": "first_write", "acme": "first_write"}
+
+
+def test_a_bound_record_keeps_its_binding_over_the_wire():
+    from prefixwise.records import TurnRecord
+
+    rec = TurnRecord(provider="openai", api="chat", model="m", session_id="s", agent_id="a", request_id="r",
+                     org="acme", org_bound=True, error="upstream_error", status=500)
+    back = TurnRecord.from_dict(rec.to_dict())
+    assert (back.org, back.org_bound) == ("acme", True)
+    plain = TurnRecord.from_dict(dataclasses.replace(rec, org_bound=False).to_dict())
+    assert (plain.org, plain.org_bound) == ("acme", False)
+
+
+# -- forwarding: cookies -----------------------------------------------------------------------------------------
+
+class _CookieUpstream(_Upstream):
+    def _answer(self):
+        type(self).seen.append(self.headers.get("Cookie"))
+        length = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(length)
+        body = b'{"id":"c1","object":"chat.completion","model":"m","choices":[],"usage":{"prompt_tokens":5}}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = _answer
+
+
+def test_cookies_named_pw_are_never_forwarded_to_an_engine(tmp_path):
+    _CookieUpstream.seen = []
+    up = ThreadingHTTPServer(("127.0.0.1", 0), _CookieUpstream)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    server = Server(tmp_path, "--upstream", f"http://127.0.0.1:{up.server_address[1]}", "--engine", "vllm")
+    try:
+        server.request("POST", "/v1/chat/completions", body=TURN, headers={"Cookie": "pw_session=secret; route=a1"})
+        server.request("POST", "/v1/chat/completions", body=TURN, headers={"Cookie": "pw_session=secret"})
+        server.request("POST", "/v1/chat/completions", body=TURN,
+                       headers={"Cookie": "__Host-pw_session=s1; __Secure-pw_x=s2; __Host-other=keep; pwned=keep"})
+        assert _CookieUpstream.seen == ["route=a1", None, "__Host-other=keep; pwned=keep"]
+    finally:
+        server.stop()
+        up.shutdown()
+
+
+# -- the server's limits ------------------------------------------------------------------------------------------
+
+def test_connections_past_the_cap_are_closed_at_once_and_serving_goes_on(tmp_path):
+    server = Server(tmp_path, env={"PREFIXWISE_MAX_CONNECTIONS": "4"})
+    port = int(server.url.rsplit(":", 1)[1])
+    idle = [socket.create_connection(("127.0.0.1", port)) for _ in range(4)]
+    try:
+        time.sleep(0.3)
+        extra = socket.create_connection(("127.0.0.1", port))
+        extra.settimeout(3)
+        extra.sendall(b"GET /health HTTP/1.0\r\n\r\n")
+        assert extra.recv(100) == b""  # closed, unanswered
+        extra.close()
+    finally:
+        for s in idle:
+            s.close()
+    try:
+        assert until(lambda: server.request("GET", "/health")[0] == 200)
+    finally:
+        server.stop()
+
+
+def test_a_tls_handshake_has_a_deadline_however_slowly_the_client_sends(tmp_path, pki):
+    server = Server(tmp_path, "--tls-cert", str(pki / "server.pem"), "--tls-key", str(pki / "server.key"),
+                    env={"PREFIXWISE_TLS_HANDSHAKE_SECONDS": "1.5"})
+    try:
+        port = int(server.url.rsplit(":", 1)[1])
+        s = socket.create_connection(("127.0.0.1", port))
+        hello = bytes.fromhex("16030100")  # the start of a TLS record, one byte at a time
+        started, closed = time.monotonic(), False
+        try:
+            for i in range(40):
+                s.sendall(hello[i % 4:i % 4 + 1])
+                s.settimeout(0.25)
+                try:
+                    if s.recv(100) == b"":
+                        closed = True
+                        break
+                except socket.timeout:
+                    pass
+        except OSError:
+            closed = True
+        assert closed and time.monotonic() - started < 4
+        s.close()
+    finally:
+        server.stop()
+
+
+@needs_unix
+def test_sighup_reloads_only_where_there_is_a_key_file(tmp_path):
+    server = Server(tmp_path)  # no key file: SIGHUP does what it does to any process
+    server.proc.send_signal(signal.SIGHUP)
+    assert server.proc.wait(10) == -signal.SIGHUP
+
+
+def test_a_unix_socket_mode_outside_0_to_777_is_refused_and_a_wide_one_without_keys_warned_of(tmp_path):
+    out = subprocess.run([sys.executable, "-m", "prefixwise", "serve", "--mock", "--unix-socket",
+                          short_socket_path(tmp_path), "--unix-socket-mode", "1777"], cwd=tmp_path,
+                         env=env_for(tmp_path),
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode != 0 and "not a file mode (0 to 777)" in out.stderr
+    out = subprocess.run([sys.executable, "-m", "prefixwise", "serve", "--mock", "--unix-socket",
+                          short_socket_path(tmp_path), "--unix-socket-mode", "9z"], cwd=tmp_path, env=env_for(tmp_path),
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode != 0 and "not an octal file mode such as 600 or 660" in out.stderr
+    server = Server(tmp_path, "--unix-socket", short_socket_path(tmp_path), "--unix-socket-mode", "666")
+    try:
+        assert until(lambda: "is mode 0666 with no keys" in server.output)
+    finally:
+        server.stop()
+
+
+def test_keys_new_says_what_expires_takes(tmp_path):
+    out = keys_cli(tmp_path, "new", "--name", "a", "--scope", "read", "--expires", "0x")
+    assert out.returncode != 0 and "--expires takes a duration like 90d" in out.stderr
+    assert not (tmp_path / "prefixwise-keys.json").exists()
+
+
+def test_the_exposure_refusal_names_every_way_to_give_a_credential(tmp_path):
+    code, out = run_briefly(tmp_path, "collect", "--host", "0.0.0.0", "--port", "0")
+    assert code != 0 and "--keys-file" in out and "--auth-plugin" in out and "PREFIXWISE_AUTH_TOKEN" in out

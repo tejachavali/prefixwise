@@ -130,15 +130,22 @@ With none of these, every request is let through: that is the default on localho
 (`--unix-socket`) with none of these, the socket file's permissions are the access control.
 
 **Credentials.** `X-Prefixwise-Token: <key>` works on every route. `Authorization: Bearer <key>` works on the routes
-Prefixwise answers itself (everything below but `proxy`): the API, `/metrics` (as Prometheus sends it), `/ledger`,
+Prefixwise answers itself (every row below but `proxy`): the API, `/metrics` (as Prometheus sends it), `/ledger`,
 `/requests/{id}`, `/engine` and `/tasks`. On a `proxy` route `Authorization` belongs to the provider: Prefixwise
-never reads it there and forwards it untouched. Under mTLS (`--tls-client-ca`), a key with a `cert_subject` is
-also the client whose certificate has that CN (or that whole RFC 4514 subject, such as `CN=router,O=Example`),
-with no token.
+never reads it there and forwards it untouched. A request that sends `X-Prefixwise-Token` or `X-Prefixwise-Org` twice
+is a 400. Cookie names starting `pw_`, `__Host-pw_` or `__Secure-pw_` (any case) are reserved for Prefixwise's own
+credentials: such cookies are never forwarded upstream.
+
+Under mTLS (`--tls-client-ca`), a key can also be a client certificate, with no token: a key's `cert_cn` matches a
+certificate whose one common name is that (a certificate with two common names matches none), and its `cert_dn`
+matches a certificate whose whole subject is that RFC 4514 name (`CN=router,O=Example`, compared attribute by
+attribute, in any order). A `cert_cn` cannot hold `=` or `,`. A token that is no key's is a 401, whatever certificate
+came with it.
 
 **Scopes.** `proxy` (model traffic forwarded to a provider), `ingest` (anything that writes the ledger), `read`
 (reads, and POSTs that compute but write nothing), `admin` (everything; it implies the other three). Each route
-needs exactly one:
+needs exactly one. The first row that matches a request is its route; `{id}` is one path segment, a trailing `/*` is
+that path and anything under it, and a trailing slash on a request is ignored:
 
 | route | scope | org |
 |---|---|---|
@@ -161,27 +168,37 @@ needs exactly one:
 | `GET /api/v1/findings` | read | refuse |
 | `GET /api/v1/*` | read | refuse |
 | `POST /api/v1/explain` | read | none |
-| `POST /api/v1/check/scenario` | read | none |
 | `POST /api/v1/ingest` | ingest | bind |
 | `POST /api/v1/copies` | ingest | bind |
 | `POST /api/v1/tasks` | ingest | refuse |
 | `POST /tasks` | ingest | refuse |
 | `POST /api/v1/*` | admin | refuse |
-| `* *` | proxy | header |
+| `* *` | proxy | inference |
 
-`* *` is every other method and path: model traffic (`/v1/chat/completions`, `/v1/messages`, `/v1/responses`,
-Azure's, Google's and Gemini's paths) and anything else forwarded to the provider (`/v1/models`, files, batches).
+`POST /api/v1/*` takes in `POST /api/v1/check/scenario` (it renames the session of later requests, so it is
+`admin`) and `POST /api/v1` itself, which is answered 404 and never forwarded. `* *` is every other method and path:
+model traffic (`/v1/chat/completions`, `/v1/messages`, `/v1/responses`, Azure's, Google's and Gemini's paths) and
+anything else forwarded to the provider (`/v1/models`, files, batches). **A `proxy` key that is bound to no org reaches
+every provider path and method this way, with `PREFIXWISE_API_KEY` when it is set**: listing and deleting files,
+reading stored responses, the provider's admin endpoints. Give `proxy` only to callers you would give that key.
 
 **Org binding.** A key that an auth plugin binds to an org (the key file has no org field: its keys are bound to
 none) is held to that org, by the route's `org` rule above:
 
 - `filter`: only that org's rows are read; an `org=` naming another org is 403 `org_mismatch`.
-- `bind`: records and copies that name no org get the key's; a request with one that names another org is refused
-  whole (403 `org_mismatch`), so nothing of it is written.
-- `header`: the request is recorded with `X-Prefixwise-Org` set to the key's org, whatever the client sent.
+- `bind`: records and copies that name no org get the key's; a request with one that names another org (a copy's
+  `X-Prefixwise-Org` header, else its `org` field) is refused whole (403 `org_mismatch`), so nothing of it is
+  written.
+- `inference`: only model calls (the paths above that Prefixwise judges) and `GET /v1/models` are forwarded, and are
+  recorded with `X-Prefixwise-Org` set to the key's org, whatever the client sent. Any other provider path is 403
+  `route_not_allowed`.
 - `refuse`: the answer would cover every org (Prometheus counters, the fix and findings reports, task outcomes,
   which are not kept per org), so the key gets 403 `org_mismatch`.
 - `none`: nothing of any org's is in the answer.
+
+Conversations are the org's own too: a request sent with a bound key is compared only with that org's earlier
+requests, so the same session id (or no session id) in two orgs is two conversations, and one org's requests can
+neither show nor change how another org's are judged. Rows keep the session id as sent, beside their org.
 
 **Errors.** `{"error": {"type": "prefixwise_proxy_error", "status": 401, "code": "unauthenticated", "message": ...}}`.
 The codes are stable:
@@ -191,17 +208,30 @@ The codes are stable:
 | 401 | `unauthenticated` | no credential, or one no authenticator recognises |
 | 401 | `key_expired` | a key-file key past its `expires` |
 | 401 | `key_disabled` | a key-file key that was revoked |
+| 401 | `auth_error` | an authenticator failed (counted in `prefixwise_auth_errors_total`; no detail is sent) |
 | 403 | `insufficient_scope` | the key lacks the route's scope |
 | 403 | `org_mismatch` | an org-bound key reached past its org |
+| 403 | `route_not_allowed` | an org-bound key asked for a provider path that is not a model call |
 | 429 | `rate_limited` | a plugin limits the key; `Retry-After` says when to try again |
+| 503 | a plugin's own | a plugin cannot check credentials right now (its key store is stale, say) and fails closed; `Retry-After` when it gives one |
 
-A plugin may refuse with its own codes.
+A plugin may refuse with its own codes, with status 401, 403, 429 or 503. What a plugin imports from
+`prefixwise.auth` (`__all__`): `SCOPES`, `Principal`, `AuthRequest`, `AuthError`, `Authenticator`, `AuditEvent`,
+`ENTRY_POINT_GROUP`, `ROUTES`, `route_for`, `Headers`, `presented_token`, `new_token` and `token_sha256`.
 
 **Audit.** After each response is written, every authenticator with an `audit(event)` method gets an event: time,
-key id, org, how the caller proved who they are (`via`), method, path (without the query string), status and the
-client's address. Never a query string, a body or a credential. The calls happen on a background thread, never
-on the request; what they raise is counted in `/metrics` as `prefixwise_auth_audit_errors_total` (and events
-dropped because the hook fell 10,000 behind, as `prefixwise_auth_audit_dropped_total`).
+key id, org, how the caller proved who they are (`via`), method, route, status and the client's address. The key,
+org and `via` are there for a refusal too (a key without the scope, a revoked key). The route is the table's row
+(`/api/v1/requests/{id}`), or, for a path only a `*` row matched, the path cut to 256 characters. Never a query
+string, a body or a credential. The calls happen on a background thread, never on the request; what they raise is
+counted in `/metrics` as `prefixwise_auth_audit_errors_total`. When the hooks fall `PREFIXWISE_AUTH_AUDIT_QUEUE`
+events behind (default 10,000), events are dropped, counted as `prefixwise_auth_audit_dropped_total`, and the hooks
+get one event saying how many (`dropped`, with an empty method and path and status 0), so the gap shows in their log.
+
+**Connections.** A server serves at most `PREFIXWISE_MAX_CONNECTIONS` connections at once (default 1,024); past that a
+new connection is closed at once. `PREFIXWISE_MAX_CONNECTIONS_PER_IP` caps them per client address too (off by
+default: every local client is 127.0.0.1). A TLS handshake must finish within `PREFIXWISE_TLS_HANDSHAKE_SECONDS`
+(default 10) in all.
 
 **Cost.** Checking a key is a SHA-256 and a dictionary lookup, with no disk or network on the request path.
 
