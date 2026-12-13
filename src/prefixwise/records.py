@@ -404,6 +404,10 @@ class TurnRecord:
         rest = {k: v for k, v in d.items() if k not in ("blocks", "facts")}
         if not isinstance(rest.get("usage", {}), dict) or not isinstance(rest.get("params", {}), dict):
             raise RecordError("usage and params must be objects")
+        from .pricing import usage_problem
+        problem = usage_problem(rest.get("usage"))
+        if problem:
+            raise RecordError(problem)
         rec = cls(blocks=[] if carried else blocks, facts=facts, **rest, **owner)
         if carried and not (rec.failed or rec.shed is not None):  # (the edge adds one only to these: the same rule)
             raise RecordError("a carrier block is only the one block of a failure or shed record, carrying its tags alone")

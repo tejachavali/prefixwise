@@ -35,7 +35,7 @@ from .lifetime import LEDGER_SQL, READ_SQL, LifetimeTracker, ReadStepTracker
 from .gemini import caches_implicitly as gemini_caches_implicitly
 from .pricing import (PriceTable, WarnOnce, azure_misnamed_warning, azure_passed_over_warning,
                       azure_priced_as, azure_substitution_warning, azure_zone, breakdown,
-                      cache_reported, completion_tokens_of, normalize_usage, priced_as,
+                      cache_reported, completion_tokens_of, normalize_usage, priced_as, usage_problem,
                       write_reported)
 from .prom import Metrics
 from .records import RecordError, TurnRecord
@@ -401,7 +401,7 @@ class Collector:
             while len(self._seen) > SEEN_REQUESTS:
                 self._seen.popitem(last=False)
 
-    def ingest_many(self, items: list, replay: bool = False) -> dict:
+    def ingest_many(self, items: list, replay: bool = False, at: list | None = None) -> dict:
         """A batch from an edge over the wire (POST /api/v1/ingest, or the record log). Each item
         is a record's dict form; malformed ones are reported back by index and skipped, a request
         id already ingested is a duplicate (a retried batch) and skipped, and a record the
@@ -415,7 +415,10 @@ class Collector:
         Answers once the batch's rows are committed, so a sender may count them as delivered (the log
         acknowledges them); raises if the ledger refused any for the file (full, locked), and a
         redelivery of such a record writes the row judged the first time (the conversation's state has
-        moved on since). A row refused for its own value is counted (`stats["unwritten"]`), not retried."""
+        moved on since). A row refused for its own value is counted (`stats["unwritten"]`), not retried.
+
+        at: each record's row time, by index (None: now), as a replay gives it (the copy intake's workers:
+        prefixwise.intake_pool)."""
         if not isinstance(items, list):
             raise RecordError("records must be a list")
         if len(items) > MAX_BATCH:
@@ -428,6 +431,9 @@ class Collector:
                 rec = TurnRecord.from_dict(item)
             except RecordError as exc:
                 rejected.append({"index": i, "error": str(exc)})
+                continue
+            except Exception as exc:  # noqa: BLE001 - a record built to break the reader: refused alone, not the batch
+                rejected.append({"index": i, "error": f"malformed record ({type(exc).__name__})"})
                 continue
             if replay:
                 # State only. The duplicate set is seeded from the ledger, not from here: a record that
@@ -460,13 +466,14 @@ class Collector:
                 self._seen[rec.request_id] = None
                 while len(self._seen) > SEEN_REQUESTS:
                     self._seen.popitem(last=False)
+            t = at[i] if at is not None and i < len(at) else None
             try:
                 if rec.failed:
-                    self.ingest_failure(rec)
+                    self.ingest_failure(rec, at=t)
                 elif rec.shed is not None:
-                    self.ingest_shed(rec)
+                    self.ingest_shed(rec, at=t)
                 else:
-                    self.ingest(rec)
+                    self.ingest(rec, at=t)
             except Exception as exc:  # noqa: BLE001 - one record must not sink the batch
                 with self._lock:
                     self.stats["errors"] += 1
@@ -474,7 +481,7 @@ class Collector:
                       file=sys.stderr, flush=True)
                 rec.error = "not_recorded"
                 try:
-                    self.ingest_failure(rec)
+                    self.ingest_failure(rec, at=t)
                 except Exception:
                     with self._lock:  # nothing written: a retry of this record must not read as a duplicate
                         self._seen.pop(rec.request_id, None)
@@ -517,6 +524,9 @@ class Collector:
         and says that turns between them were shed. The row's model is the record's: an edge that sheds reads it from
         the answer (a dated id where the request named an alias)."""
         provider, usage = rec.provider, rec.usage
+        problem = usage_problem(usage)
+        if problem:
+            raise RecordError(problem)
         prompt_tokens, cached = normalize_usage(provider, usage)
         parts = breakdown(provider, usage)
         priced = None if rec.azure_zone else str(priced_as(rec.model, rec.response_model, rec.vertex_location)
@@ -652,6 +662,9 @@ class Collector:
         record can be delivered again and compared with the same predecessor; a row the writer
         refuses later is counted (`_row_refused`)."""
         provider, session_id, usage = rec.provider, rec.session_id, rec.usage
+        problem = usage_problem(usage)
+        if problem:  # (from any edge in this process too: a count that is not one would forge the row)
+            raise RecordError(problem)
         prompt_tokens, cached = normalize_usage(provider, usage)
         native_reason, response_id, fps = rec.native_reason, rec.response_id, list(rec.blocks)
         now = rec.done_at or time.time()  # when the response completed (a record may arrive later)

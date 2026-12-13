@@ -363,22 +363,36 @@ Both of LiteLLM's APIs are recorded: chat completions, and its Anthropic Message
 - **Not recorded:** a stream that ended without Google's usage (LiteLLM then leaves its counts at 0, 1.108, or counts the prompt itself, 1.111: neither is Google's); an answer LiteLLM continued over several requests (its "long decode" of a `CONTINUATION` finish), streamed or not, whose usage LiteLLM reports summed; a Gemini call whose request body LiteLLM passed on to no callback; and a stream that reports a tools' prompt (`toolUsePromptTokenCount`) and may have been grounded with Google Search or Maps, that is, whose usage counts grounding requests, whose request offered any tool but function declarations, code execution or URL context, or whose request used an explicit cache (`cachedContent`), since the cache's tools are not in the request (with `cache_control`, LiteLLM moves the request's tools into the cache it creates). LiteLLM leaves a grounded answer's tools' prompt out of `prompt_tokens`, but decides it chunk by chunk from each chunk's candidates, and the stream it assembles does not say which chunk its count came from: in tests with both LiteLLM versions against a local server, the same usage came out as the prompt, the prompt plus the tools' prompt, or the prompt less it, by where the grounding sat in the stream. A wrong prompt would misjudge the cache as well as the price, so such a stream is left out. A grounded stream with no tools' prompt, and any call that was not streamed (Search and Maps grounding alike), are recorded. Each of these prints one warning, the first time.
 - **Explicit caching:** with `cache_control` on a Gemini call, LiteLLM creates a `cachedContents` cache of the marked messages (a request of its own, which is no row), then sends `cachedContent` with the messages left. That second request is what is recorded and judged; the cache's creation is not priced (LiteLLM adds its tokens to `prompt_tokens`; Google's usage, recorded, does not count them), as the proxy, which passes a `cachedContents` create through unrecorded, does not.
 
-### Gateways in Rust: the edge crate, when prompts must stay in the gateway
+### Gateways in Rust: a copy on the side, or the edge crate in process
 
-A gateway written in Rust (axum, tower, tokio, reqwest) can run the edge in its own process with the crate in
-`rust/prefixwise-edge`: it fingerprints the request the gateway sent upstream and sends the collector a turn record
-(hashes, counts and usage), as the proxy does, so no prompt or response text leaves the gateway. Choose it when
-prompts must not leave the gateway (customer contracts, a collector in another trust zone), or when sending every
-prompt and response to one collector would cost too much. Otherwise a copy of each call (below) is simpler and judges
-more (the crate does not port Anthropic message threads beyond one request, Gemini or Bedrock: its README lists
-them).
+**Recommended: a copy of each call, judged on the side.** The gateway calls its provider exactly as it does
+without Prefixwise. After the answer has been written to the client, it hands the call (the request body it sent
+and the answer, as the `Bytes` it already holds, with times and labels) to `rust/prefixwise-copy`: a bounded queue
+and a sender on a thread of its own, which posts copies to `prefixwise collect` running beside the gateway (its own
+container or cores; below, "A collector beside each gateway"). The gateway does a handoff and nothing else: that
+crate has no JSON parser, so it cannot read a prompt, and all fingerprinting and judging happen in the collector's
+process. A full queue drops the copy and counts it; the collector, when it cannot keep up, drops and counts copies
+too. Neither ever slows a request. The crate's README has the setup; the intake is described below.
 
 ```toml
 # not on crates.io yet: from this repository
+prefixwise-copy = { git = "https://github.com/tejachavali/prefixwise" }
+```
+
+**In process: the edge crate.** `rust/prefixwise-edge` fingerprints in the gateway's own process (on threads of
+its own, never on the request path) and sends the collector only a turn record (hashes, counts and usage), so no
+prompt or response text leaves the gateway process at all. Choose it when that is a requirement. It costs the
+gateway CPU and memory traffic: measured in Nasiko's LLM Router on pinned cores (2026-12-12), with the crate's
+threads on a core of their own, sequential latency was within run-to-run noise, but throughput at saturation fell
+6% and 15.5% in two runs (stock varied by 5%), and a run at half load had 2 ms more at the 99th percentile. With
+its threads on the gateway's own cores, throughput fell 60%: never share them. It does not port Anthropic message
+threads beyond one request, Gemini or Bedrock (its README lists them).
+
+```toml
 prefixwise-edge = { git = "https://github.com/tejachavali/prefixwise", features = ["tower"] }
 ```
 
-Put `EdgeLayer` around the gateway's provider call, not its inbound route: a router translates bodies, and the
+Put its `EdgeLayer` around the gateway's provider call, not its inbound route: a router translates bodies, and the
 provider's cache sees the body it sends upstream. It builds the same records as the proxy, byte for byte, on every
 conformance fixture (`tests/edge_fixtures/`), and `rust/prefixwise-edge/e2e.py` checks that the Python edge and the
 crate get the same verdicts from one collector. The crate's README has the setup, the plain API without tower,
@@ -408,7 +422,8 @@ curl -X POST http://127.0.0.1:8081/api/v1/copies -H 'Content-Type: application/j
 
 - **The body:** a JSON array of copies, one copy, or NDJSON (one copy per line). Send several at once if you batch. A body that cannot be read (not JSON, or over 32 MiB) is refused whole, with a 400 or a 413.
 - **Each copy:** `request` (the body exactly as sent upstream), `response` (as it came back, with `usage`; for a streamed call, the message the stream added up to, with its id and usage), `start_time` and `end_time` (unix seconds, milliseconds or ISO 8601), `request_headers` (the session id, `X-Prefixwise-Session-Id` or `x-session-id`, and the owner, `X-Prefixwise-Team`, `-Org`, `-Project`), `status` (a copy with an error status, 400 or more, is recorded as a failed request, with or without a response body) and `provider` (`anthropic` or `openai`; otherwise inferred from the body). A copy without a request body, a response object or a start time is rejected and counted.
-- **It never makes the gateway wait.** The collector answers 202 at once. It holds at most 1,000 copies (`PREFIXWISE_INTAKE_COPIES`) and 256 MB of them (`PREFIXWISE_INTAKE_BYTES`, each copy counted as its own compact JSON; parsed in memory, a copy takes several times that); past that, copies are dropped and counted, never waited for. `GET /health` shows `intake`: received, dropped, rejected, held, judged, failed, late.
+- **It never makes the gateway wait.** The collector answers 202 at once. It holds at most 20,000 copies (`PREFIXWISE_INTAKE_COPIES`) and 256 MB of them (`PREFIXWISE_INTAKE_BYTES`, each copy counted as its own compact JSON; parsed in memory, a copy takes several times that); past that, copies are dropped and counted, never waited for. `GET /health` shows `intake`: received, dropped, rejected, held, judged, failed, late.
+- **How many it keeps up with:** one process keeps up with about 1,100 copies a second on one core (sustained for 40 s; the benchmark's Anthropic conversations, 2 to 6 kB each, 2026-12-12). `prefixwise collect --intake-workers N` (`PREFIXWISE_INTAKE_WORKERS`) judges them in N processes, each session's copies in one of them, by the session id the gateway names on each copy (`X-Prefixwise-Session-Id` in `request_headers`, or the copy's `session_id`): send one with every copy, or the copies all go to one worker (a conversation split across workers would be judged wrong, and nothing cheap tells a conversation apart without it); give it N cores (on one core, workers are slower than one process). 2 workers on 2 cores kept up with 1,300 a second, 3 on 3 cores with 1,800: the collector's own process (HTTP, the verdicts, the ledger) is then the limit. Past what it keeps up with, the intake drops copies and counts them, never slowing the gateway. Each copy is held for the window, so at most `PREFIXWISE_INTAKE_COPIES` / `PREFIXWISE_INTAKE_WINDOW` copies a second are judged (10,000 at the defaults). A worker that dies is started again, and the copies it held are counted (`intake.lost`, `intake.restarts` in `/health`). One that keeps failing (it cannot start, or dies within 10 s of starting) is started again after a wait that doubles each time, up to 30 s; from its second failure in a row until it has stayed up 10 s its copies are dropped and counted, `/health` shows it (`intake.workers`: each worker's state, restarts, failures in a row and the kind of its last error, an exception's class or an exit code, never its message: `/health` needs no token), and `intake.degraded` is true after 3 failures in a row, or after 3 restarts within 5 minutes however long each run lasted (`restarts_recent`). Its whole error is printed once on stderr. The counts add up across restarts: received = judged + failed + dropped + rejected + lost + held, and judged + failed are the rows the ledger got. A copy whose numbers are not numbers (NaN, Infinity, a status or time too large), or whose usage is not a count (negative, not finite, or over 10^12 tokens: it would forge a row's tokens and cost), is refused and counted, as any copy that is not one. What one worker knows about the calls of conversations another worker judges (a prefix another session wrote, a request sent while another with its prefix was in flight) is not shared, as between the edges of a fleet. A span per copy (`--otel`) needs one process.
 - **Order:** copies of calls made at the same time can arrive in a different order. Each copy is held 2 seconds after it arrives (`PREFIXWISE_INTAKE_WINDOW`), then the held copies are judged in the order of their own start and end times. A copy that arrives later than that, after a call that started after it was already judged, is still judged at its own times and counted `late`. This happens to a long call that overlapped short ones by more than the window. For such a call, the check for a request sent while another of its conversation was in flight cannot see the overlap.
 - **Sent twice, judged twice:** unlike a log file, nothing tells a retried copy from a second identical call, so do not retry a copy.
 - **Privacy:** a copy's prompt and response are in the collector's memory only until its response is judged (the window, plus whatever is ahead of it), never written, logged or forwarded ([SECURITY.md](../SECURITY.md)).
@@ -416,158 +431,11 @@ curl -X POST http://127.0.0.1:8081/api/v1/copies -H 'Content-Type: application/j
 - **Its edge:** a copy can name the gateway that sent it, `"edge": "my-router/1.4.0"` (or an `X-Prefixwise-Edge` header): a name and an optional version after one `/`, letters, digits, `_`, `.`, `-`, and not one of Prefixwise's own (`prefixwise-*`, `import-*`, `litellm`). Otherwise its row is recorded as `prefixwise-intake/<version>`. Rows go to the collector's ledger beside its edges' records.
 - **Its trace:** with `prefixwise collect --otel` (or `PREFIXWISE_OTEL=1`, and `pip install 'prefixwise[otel]'`), each copy judged becomes a span, exported over OTLP. When the copy carries the gateway's W3C `traceparent` (and `tracestate`, if any: in `request_headers`, or as top-level fields), the span joins that trace as a child of the gateway's span, at the call's own start and end. It carries `prefixwise.cache.cause` and, on a priced miss that was waste, `prefixwise.cache.avoidable_cost_usd` (the span attributes: [docs/opentelemetry.md](opentelemetry.md)). `prefixwise.fixes` names the opt-in fixes the proxy applied to a request, so a copy's span never has it.
 
-The background send from a Rust gateway (axum and tokio, with `reqwest`, `serde_json`, `bytes` and `futures-util`). The request path only hands off: when the client's response body is dropped, after it has been written (or the client left), the call's bodies (shared `Bytes`, not copied) go into a bounded queue with `try_send`. One background task writes the intake's JSON around the bodies as they are, without parsing them, and posts up to 100 copies at a time. A full queue drops a copy and counts it; a post that fails is counted and never retried (a retried copy would be judged twice). This file was compiled with axum 0.8, reqwest 0.12 and tokio 1, and ran against `prefixwise collect`: three calls through an axum route, three copies judged, and a collector that was down counted as `failed`.
-
-```rust
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-use bytes::Bytes;
-use tokio::sync::mpsc;
-
-/// One finished call, as the gateway already holds it: nothing here is parsed or copied (a `Bytes` clone is a
-/// reference count).
-pub struct Call {
-    pub provider: &'static str, // "anthropic" or "openai"
-    pub start_time: f64,
-    pub end_time: f64,
-    pub status: u16,
-    pub request: Bytes,  // the body exactly as sent upstream
-    pub response: Bytes, // the answer as it came back, with its usage
-    pub session_id: String,
-}
-
-#[derive(Default)]
-pub struct CopyStats {
-    pub sent: AtomicU64,
-    /// Not taken: the queue was full (the collector is slow or down).
-    pub dropped: AtomicU64,
-    /// Posted and not accepted (a transport error, a non-2xx answer), counted per copy.
-    pub failed: AtomicU64,
-}
-
-/// Copies of finished calls, sent to Prefixwise's intake by one background task. `hand_off` is all the request path
-/// does: no JSON, no lock, no wait.
-#[derive(Clone)]
-pub struct Copies {
-    tx: mpsc::Sender<Call>,
-    pub stats: Arc<CopyStats>,
-}
-
-impl Copies {
-    pub fn spawn(http: reqwest::Client, collector: &str, token: Option<String>) -> Copies {
-        let (tx, mut rx) = mpsc::channel::<Call>(1_000);
-        let stats = Arc::new(CopyStats::default());
-        let (url, s) = (format!("{collector}/api/v1/copies"), stats.clone());
-        tokio::spawn(async move {
-            let mut batch = Vec::new();
-            while rx.recv_many(&mut batch, 100).await > 0 {
-                let n = batch.len() as u64;
-                let body = copies_json(&batch);
-                batch.clear();
-                let mut req = http
-                    .post(&url)
-                    .timeout(Duration::from_secs(2))
-                    .header("content-type", "application/json")
-                    .body(body);
-                if let Some(t) = &token {
-                    req = req.header("X-Prefixwise-Token", t);
-                }
-                match req.send().await {
-                    Ok(r) if r.status().is_success() => s.sent.fetch_add(n, Relaxed),
-                    _ => s.failed.fetch_add(n, Relaxed), // never retried: a retry would be judged twice
-                };
-            }
-        });
-        Copies { tx, stats }
-    }
-
-    /// Hands one finished call to the background task. Never waits; a full queue drops it and counts it.
-    pub fn hand_off(&self, call: Call) {
-        if self.tx.try_send(call).is_err() {
-            self.stats.dropped.fetch_add(1, Relaxed);
-        }
-    }
-}
-
-/// The intake's JSON array, written around the bodies as they are (they are JSON already: never parsed here).
-fn copies_json(calls: &[Call]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(
-        calls
-            .iter()
-            .map(|c| c.request.len() + c.response.len() + 256)
-            .sum(),
-    );
-    out.push(b'[');
-    for (i, c) in calls.iter().enumerate() {
-        if i > 0 {
-            out.push(b',');
-        }
-        let head = serde_json::json!({
-            "provider": c.provider, "start_time": c.start_time, "end_time": c.end_time, "status": c.status,
-            "request_headers": {"x-prefixwise-session-id": c.session_id},
-        })
-        .to_string();
-        out.extend_from_slice(&head.as_bytes()[..head.len() - 1]); // (without its closing brace)
-        out.extend_from_slice(b",\"request\":");
-        out.extend_from_slice(&c.request);
-        out.extend_from_slice(b",\"response\":");
-        out.extend_from_slice(if c.response.is_empty() {
-            b"null"
-        } else {
-            &c.response
-        });
-        out.push(b'}');
-    }
-    out.push(b']');
-    out
-}
-
-pub fn unix_seconds(t: SystemTime) -> f64 {
-    t.duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
-
-/// Hands the call off when the response body is dropped: after hyper has written it to the client (or the client
-/// left), so the copy is never ahead of the customer's answer.
-pub struct AfterResponse(pub Option<(Copies, Call)>);
-
-impl Drop for AfterResponse {
-    fn drop(&mut self) {
-        if let Some((copies, mut call)) = self.0.take() {
-            call.end_time = unix_seconds(SystemTime::now());
-            copies.hand_off(call);
-        }
-    }
-}
-
-/// The client's response body: `answer`, then the hand-off once it has been written.
-pub fn body_then_copy(answer: Bytes, copies: &Copies, call: Call) -> axum::body::Body {
-    let guard = AfterResponse(Some((copies.clone(), call)));
-    let once = futures_util::stream::once(async move { Ok::<_, std::convert::Infallible>(answer) });
-    axum::body::Body::from_stream(futures_util::StreamExt::map(once, move |chunk| {
-        let _ = &guard; // (moved in: dropped with the body)
-        chunk
-    }))
-}
-
-// In the handler: `started = SystemTime::now()` before sending upstream; `sent` is the body as sent (the `Bytes`
-// given to reqwest's `.body(sent.clone())`), `answer` the response's bytes (`resp.bytes().await?`).
-let call = Call {
-    provider: "anthropic",
-    start_time: unix_seconds(started),
-    end_time: 0.0, // (set when the response has been written)
-    status: status.as_u16(),
-    request: sent.clone(),
-    response: answer.clone(),
-    session_id,
-};
-let body = body_then_copy(answer, &state.copies, call); // the client's response body
-```
-
-For a streamed answer, keep each chunk's `Bytes` as it is relayed and hand off the message the stream added up to (`response`, with its id and usage) in the same way, from a guard moved into the relayed stream.
+**Sending copies.** From Rust, `rust/prefixwise-copy` (above) does all of this. In any language, the same shape:
+after the answer has been written to the client, put the call (the bytes already held, not a re-encoded copy) on a
+bounded queue without waiting; one background worker writes the JSON around the bodies as they are and posts
+batches; a full queue drops the copy and counts it; a failed post is counted and
+never retried. Nothing on the request path parses, serializes or waits.
 
 **A collector beside each gateway (a sidecar).** To keep Prefixwise's work off the gateway's CPU entirely, and prompts inside the pod, run `prefixwise collect` as a second container in the gateway's pod and send the copies to it over localhost. The pod's containers have their own CPU and memory limits, so the collector judging copies never takes the gateway's; a collector that falls behind drops copies (counted in `/health` `intake.dropped`), and the gateway does not notice. Prompts go no further than the pod: what leaves it is the ledger's rows (hashes, counts, causes, costs), for example to a shared ClickHouse with `--sink`. Each replica's collector judges that replica's calls, as each Python edge does.
 
@@ -577,7 +445,7 @@ containers:
   - name: gateway
     image: my-router:1.4.0
     env:
-      - {name: PREFIXWISE_COPIES_URL, value: "http://127.0.0.1:8081"}   # given to Copies::spawn
+      - {name: PREFIXWISE_COPIES_URL, value: "http://127.0.0.1:8081"}   # the gateway's: prefixwise_copy::Config::new
     resources: {requests: {cpu: "2"}, limits: {cpu: "2"}}
   - name: prefixwise
     image: prefixwise:latest
@@ -857,7 +725,7 @@ Measured by [`benchmarks/bench.py`](../benchmarks/README.md) (results in [`bench
   - **Responses API turns and each session's latest turn:** up to `PREFIXWISE_MAX_SESSIONS` turns are kept by response id (so a later `previous_response_id` can be judged), and each session's latest turn (for a switch of model), within `PREFIXWISE_SNAPSHOT_BYTES` between them (default 256 MB, estimated at about 1 kB a block, plus the segment digests of a system prompt or tool of 2 KB or more, about 2.4 kB for a 30 kB one, measured; the least recently stored go first). A client that resends its whole input each turn stores a copy each time: one 300-turn conversation took about 42 MB here (measured in-process with tracemalloc). Turns that continue from an earlier response share its blocks, which are counted once. A turn that continues a response forgotten for the budget is `unknown`, as one continuing a response never seen; so is a session's first turn on another model when its latest turn was forgotten.
   - **Anthropic message threads:** up to `PREFIXWISE_THREADS` threads (256) and `PREFIXWISE_THREAD_BYTES` of their conversations (256 MB), each dropped `PREFIXWISE_THREAD_SECONDS` after its last use (an hour). These are per edge instance: the recorder `prefixwise.wrap` uses and each LiteLLM callback has its own.
   - **LiteLLM request bodies** (the LiteLLM callback only): the body of each streamed or Messages API call in flight, up to 256 and `PREFIXWISE_LITELLM_BODY_BYTES` of them (256 MB), per callback.
-  - **Copies at the intake** (`prefixwise collect` only): each copy a gateway sent, from when it arrives until it is judged, up to `PREFIXWISE_INTAKE_COPIES` (1,000) and `PREFIXWISE_INTAKE_BYTES` of their JSON (256 MB; parsed in memory, a copy takes several times its JSON).
+  - **Copies at the intake** (`prefixwise collect` only): each copy a gateway sent, from when it arrives until it is judged, up to `PREFIXWISE_INTAKE_COPIES` (20,000) and `PREFIXWISE_INTAKE_BYTES` of their JSON (256 MB; parsed in memory, a copy takes several times its JSON).
   - **Block hashes:** a bounded cache, about 13 MB when full.
   - **Request ids** (`prefixwise collect` only, for records from edges): the last 200,000, about 34 MB.
 

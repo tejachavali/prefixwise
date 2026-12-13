@@ -175,7 +175,7 @@ def cmd_collect(args) -> int:
     try:
         serve(host=args.host, port=args.port, ledger_path=ledger, prices=args.prices,
               allow_unauthenticated=args.allow_unauthenticated, otel=args.otel, collect_only=True,
-              log_url=args.log, log_partitions=args.partitions, sinks=args.sink)
+              log_url=args.log, log_partitions=args.partitions, intake_workers=args.intake_workers, sinks=args.sink)
     except (ValueError, ImportError, OSError, OverflowError) as exc:  # bad --partitions, --sink or port; no redis-py
         sys.exit(f"prefixwise: {_listen_error(exc, args.host, args.port)}")
     except Exception as exc:  # noqa: BLE001 - an unreachable or refusing Redis
@@ -1170,6 +1170,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="export a span per copy the intake judges over OpenTelemetry, in the gateway's trace when "
                         "the copy carries its traceparent (OTLP, configured by OTEL_* variables; needs: pip install "
                         "'prefixwise[otel]'). Default: $PREFIXWISE_OTEL, else off")
+    p.add_argument("--intake-workers", metavar="N", default=os.environ.get("PREFIXWISE_INTAKE_WORKERS", "1"),
+                   help="processes that judge the copy intake's copies, each conversation's by one of them "
+                        "(default: $PREFIXWISE_INTAKE_WORKERS or 1, in this process). One process keeps up with "
+                        "about 1,100 a second on one core; give N workers N cores. Not with --otel")
     ledger_opt(p)
     p.set_defaults(func=cmd_collect)
 
