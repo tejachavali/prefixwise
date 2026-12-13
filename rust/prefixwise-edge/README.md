@@ -7,6 +7,14 @@ It builds the **turn record** the Python edge builds for the same request, respo
 sends it to a `prefixwise collect` server in the background. Prompt text never leaves the gateway's process, and
 nothing in the request path waits. Not published to crates.io (see [Publishing](#publishing)).
 
+
+> **In process, with a measured cost.** This crate fingerprints in the gateway's own process, on threads of its
+> own. Measured in Nasiko's LLM Router on pinned cores (2026-12-12): with its threads on a core of their own,
+> sequential latency was within run-to-run noise, but throughput at saturation fell 6% and 15.5% in two runs (stock
+> varied by 5%); with its threads on the router's own core, 60%. A gateway that must not do Prefixwise's work at
+> all sends a copy of each call to a collector beside it instead: `rust/prefixwise-copy` (a handoff and a
+> background post; the GUIDE's "Gateways in Rust").
+
 ## This crate or the copy intake
 
 Two ways for a Rust gateway to use Prefixwise give the same verdicts:

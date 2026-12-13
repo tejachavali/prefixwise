@@ -327,12 +327,13 @@ def test_a_full_queue_on_a_stalled_disk_does_not_hold_the_collector_lock(tmp_pat
 
 
 def test_a_row_refused_for_its_value_is_counted_once_and_not_asked_for_again(tmp_path, capsys):
-    """A row SQLite cannot store (a token count past its integer range) is refused on every attempt:
-    retrying it cannot help. It is counted and reported, and the batch answers, so an edge or the
-    record log does not send it again forever."""
+    """A row SQLite cannot store (a number past its integer range: here a status; a token count that
+    large is refused before, as no count) is refused on every attempt: retrying it cannot help. It is
+    counted and reported, and the batch answers, so an edge or the record log does not send it again
+    forever."""
     c = Collector(Ledger(str(tmp_path / "l.db")), PriceTable.load())
     rec = records(["s"])[0].to_dict()
-    rec["usage"] = {**rec["usage"], "input_tokens": 10**20}
+    rec["status"] = 10**20
     assert c.ingest_many([rec])["accepted"] == 1
     assert c.stats["unwritten"] == 1
     assert f"request {rec['request_id']} not recorded" in capsys.readouterr().err
