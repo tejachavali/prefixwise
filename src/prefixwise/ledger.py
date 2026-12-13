@@ -879,16 +879,17 @@ class Ledger:
             names = [d[0] for d in cur.description]
         return dict(zip(names, row)) if row else None
 
-    def latest_session(self) -> str | None:
-        """The session of the most recent row, for `report --session latest`."""
+    def latest_session(self, org: str | None = None) -> str | None:
+        """The session of the most recent row (of that org's rows, with org), for `report --session latest`."""
         self._before_read()
+        where, args = ("AND org = ? ", (org,)) if org is not None else ("", ())
         with self._lock:
             row = self._conn.execute(  # by time where known (imported logs arrive out of order), else by row
-                "SELECT session_id FROM entries WHERE session_id IS NOT NULL "
-                "ORDER BY recorded_at IS NULL, recorded_at DESC, id DESC LIMIT 1").fetchone()
+                f"SELECT session_id FROM entries WHERE session_id IS NOT NULL {where}"
+                "ORDER BY recorded_at IS NULL, recorded_at DESC, id DESC LIMIT 1", args).fetchone()
         return row[0] if row else None
 
-    def turns(self, session_id: str, since: float | None = None) -> list[dict]:
+    def turns(self, session_id: str, since: float | None = None, org: str | None = None) -> list[dict]:
         """One session's requests in time order (imported logs are recorded out of order; rows
         without a time, from before 0.3.1, come last), numbered from 1 over the whole session even
         when `since` cuts the list. Hashes, counts and verdicts only. `first_changed` names the
@@ -901,11 +902,12 @@ class Ledger:
         message. `a -> b[n]` means the block at n changed kind. On an append-only hit it is the
         first block of the new turn. None when nothing diverged, there was no verdict, or the
         turn is a first write or a model switch (what it was compared with, if anything, is
-        another conversation's or another model's request)."""
+        another conversation's or another model's request). org: that org's rows only (numbered among themselves)."""
         self._before_read()
+        where, args = ("AND org = ? ", (session_id, org)) if org is not None else ("", (session_id,))
         with self._lock:
-            cur = self._conn.execute("SELECT * FROM entries WHERE session_id = ? "
-                                     "ORDER BY recorded_at IS NULL, recorded_at, id", (session_id,))
+            cur = self._conn.execute(f"SELECT * FROM entries WHERE session_id = ? {where}"
+                                     "ORDER BY recorded_at IS NULL, recorded_at, id", args)
             names = [d[0] for d in cur.description]
             rows = [dict(zip(names, r)) for r in cur.fetchall()]
         for n, r in enumerate(rows, 1):

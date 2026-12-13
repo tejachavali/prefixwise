@@ -31,7 +31,7 @@ once with {"queued", "dropped", "rejected"}. The sender never waits on the judgi
   most 5 seconds (PrefixwiseProxy.close); the rest are let go unjudged;
 - a copy with an error status (400 or more) is a failed request's row, whatever its response body.
 
-The same X-Prefixwise-Token as the rest of the API. Copies sent twice are judged twice: unlike a log file, nothing
+Needs the `ingest` scope (prefixwise.auth); a key bound to an org binds its copies to it (bind_org). Copies sent twice are judged twice: unlike a log file, nothing
 here can tell a retry from a second identical call.
 """
 
@@ -45,7 +45,7 @@ import threading
 import time
 
 from . import __version__
-from .gateway_import import Replay, entry_of, pipeline
+from .gateway_import import HEADER_KEYS, Replay, _get, entry_of, pipeline
 from .records import valid_edge
 
 PATH = "/api/v1/copies"
@@ -112,6 +112,32 @@ def parse_copies(data: bytes) -> list:
     except ValueError:
         return [json.loads(line) for line in text.splitlines() if line.strip()]  # NDJSON (raises if not)
     return parsed if isinstance(parsed, list) else [parsed]
+
+
+def bind_org(copies: list, org: str) -> None:
+    """Hold copies sent with a key bound to `org` (prefixwise.auth) to it: a copy that names no org gets it; when
+    any names another (X-Prefixwise-Org in its headers, else its `org` field, as gateway_import reads them), the
+    whole request is refused (auth.AuthError 403 org_mismatch), so nothing of it is half-written."""
+    from .auth import AuthError, ORG_HEADER
+
+    named = []
+    for raw in copies:
+        if not isinstance(raw, dict):
+            named.append(None)  # not a copy: rejected and counted by offer()
+            continue
+        headers = _get(raw, HEADER_KEYS)
+        value = {str(k).lower(): v for k, v in headers.items()}.get(ORG_HEADER) if isinstance(headers, dict) else None
+        if value is None:
+            value = _get(raw, ("org",))
+        if value is not None and value != org:
+            raise AuthError(403, "org_mismatch", f"this key is bound to org {org!r}; a copy names {value!r} "
+                                                 "(none of these copies was taken)")
+        named.append(value)
+    for raw, value in zip(copies, named):
+        if isinstance(raw, dict) and value is None:
+            for k in [k for k in raw if str(k).lower() == "org"]:
+                del raw[k]
+            raw["org"] = org
 
 
 class Intake:

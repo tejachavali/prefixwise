@@ -570,12 +570,12 @@ Each detail is claimed only when all of its conditions hold; otherwise there is 
 
 | Command | |
 |---|---|
-| `prefixwise serve [--upstream URL] [--mock] [--optimize] [--fix canonical_tools\|auto_breakpoints\|cache_key] [--engine vllm\|sglang\|none] [--kv-events ENDPOINT\|auto] [--full-attention] [--collector URL] [--sink URL] [--pass-header NAME] [--prices FILE] [--allow-unauthenticated] [--otel] [--host H] [--port P] [--ledger FILE]` | Run the proxy. `--allow-unauthenticated` lets it listen beyond localhost with `PREFIXWISE_API_KEY` set and no `PREFIXWISE_AUTH_TOKEN`, which it otherwise refuses: anyone who reaches the port can spend the key. `--engine`/`--kv-events`/`--full-attention`: see Self-hosted engines (detected from `--upstream` when not given; `none` for a router or a hosted API). `--collector`, `--sink`: [docs/ARCHITECTURE.md](ARCHITECTURE.md). Ledger defaults to `./prefixwise.db`. `--optimize` applies every proven fix; `--fix` applies one by name, opt-in and reversible (see below). |
+| `prefixwise serve [--upstream URL] [--mock] [--optimize] [--fix canonical_tools\|auto_breakpoints\|cache_key] [--engine vllm\|sglang\|none] [--kv-events ENDPOINT\|auto] [--full-attention] [--collector URL] [--sink URL] [--pass-header NAME] [--prices FILE] [--allow-unauthenticated] [--otel] [--host H] [--port P] [--ledger FILE] [--keys-file PATH] [--auth-plugin NAME] [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--unix-socket PATH [--unix-socket-mode MODE]]` | Run the proxy. `--allow-unauthenticated` lets it listen beyond localhost with `PREFIXWISE_API_KEY` set and no keys, plugin or `PREFIXWISE_AUTH_TOKEN`, which it otherwise refuses: anyone who reaches the port can spend the key. Keys, TLS and the socket: [Keys, TLS and a Unix socket](#keys-tls-and-a-unix-socket). `--engine`/`--kv-events`/`--full-attention`: see Self-hosted engines (detected from `--upstream` when not given; `none` for a router or a hosted API). `--collector`, `--sink`: [docs/ARCHITECTURE.md](ARCHITECTURE.md). Ledger defaults to `./prefixwise.db`. `--optimize` applies every proven fix; `--fix` applies one by name, opt-in and reversible (see below). |
 | `prefixwise run [--mock] [--optimize] [--fix NAME] [--engine vllm\|sglang\|none] [--full-attention] [--ledger FILE] [--port P] [--otel] -- <agent>` | Run an agent through Prefixwise and report on that run when it exits. A vLLM or SGLang behind the agent's base URL is detected (its KV events too); `--engine` says it explicitly. |
 | `prefixwise check [--fail-on CAUSES] [--strict] [--allow FILE] [--allow-empty] [--baseline FILE] [--json] [--json-file FILE] [--first-turn-delay S] -- <command>` / `check --bodies FILE...` | CI gate: run the agent's scenarios through a local mock and exit 2 on a cache regression that is a code bug (tool order, a timestamp in the system prompt, a dropped breakpoint, a mutated tool result). `prefixwise export --baseline` writes the production baseline for its monthly projection. |
 | `prefixwise demo [--step] [--live] [--provider anthropic\|openai] [--keep DIR]` | A scripted agent breaks the cache three ways against a built-in mock (no key, no network), each miss is named and priced, and the agent runs again fixed. `--step` waits for Enter between acts; `--live` uses your API key and real calls. |
 | `prefixwise import claude-code\|codex\|gateway [--path P] [--since 7d] [--ledger FILE]` | Read logs already on disk (Claude Code, Codex, or a gateway's JSON Lines request log) into their own ledger, `prefixwise-<source>.db`, and report. No proxy, no key. |
-| `prefixwise collect [--host H] [--port P] [--ledger FILE] [--log URL] [--partitions SPEC] [--sink URL] [--prices FILE] [--allow-unauthenticated]` | One ledger for several edges: proxies started with `--collector URL`, and `wrap` or LiteLLM with `PREFIXWISE_COLLECTOR`. `--log` also reads a Redis record log, and `--partitions` names the ones this collector owns ([specs/hyperscale.md](specs/hyperscale.md)). `--allow-unauthenticated` lets it listen beyond localhost with no `PREFIXWISE_AUTH_TOKEN`: anyone who reaches the port can write records. |
+| `prefixwise collect [--host H] [--port P] [--ledger FILE] [--log URL] [--partitions SPEC] [--sink URL] [--prices FILE] [--allow-unauthenticated] [--keys-file PATH] [--auth-plugin NAME] [--tls-cert FILE ...] [--unix-socket PATH]` | One ledger for several edges: proxies started with `--collector URL`, and `wrap` or LiteLLM with `PREFIXWISE_COLLECTOR`. `--log` also reads a Redis record log, and `--partitions` names the ones this collector owns ([specs/hyperscale.md](specs/hyperscale.md)). `--allow-unauthenticated` lets it listen beyond localhost with no keys, plugin or `PREFIXWISE_AUTH_TOKEN`: anyone who reaches the port can write records. The auth, TLS and socket options are `serve`'s. |
 | `prefixwise prices [--json]` | The dated price table behind dollar costs, and where each rate came from. |
 | `prefixwise prune --older-than 30d` | Delete ledger entries older than that (retention). Add `--include-undated` to also drop rows written before 0.3.1. |
 | `prefixwise export [--format jsonl\|csv] [--since 7d] [--where session=s1] [--baseline]` | Every ledger row (facts, never prompt text) for a spreadsheet, notebook or warehouse. |
@@ -601,7 +601,7 @@ Each detail is claimed only when all of its conditions hold; otherwise there is 
 
 **Response headers:** `X-Prefixwise-Request-Id` always; `X-Prefixwise-Cause`, `X-Prefixwise-Legit`, `X-Prefixwise-Avoidable-Tokens` on non-streaming responses; `X-Prefixwise-Fixes` when a fix rewrote the request. Streamed requests are classified when the stream ends: read them from `GET /requests/<id>`.
 
-**Environment** (the proxy; the middleware's own variables are in [docs/VLLM.md](VLLM.md)): `PREFIXWISE_UPSTREAM_URL`, `PREFIXWISE_API_KEY` (overrides client auth; `x-api-key` for Anthropic, `api-key` to an Azure host; never sent to Google Cloud), `PREFIXWISE_LEDGER_PATH`, `PREFIXWISE_HMAC_KEY` (any long random string: every hash and digest of prompt content is keyed with it, so a short message cannot be guessed from one; read by every edge: `serve`, `run`, the vLLM middleware, `prefixwise.wrap` and the LiteLLM callback), `PREFIXWISE_MAX_SESSIONS` (default 10,000), `PREFIXWISE_FIXES` (e.g. `canonical_tools`, or `optimize` for every proven fix), `PREFIXWISE_AUTH_TOKEN` (require `X-Prefixwise-Token`), `PREFIXWISE_MAX_BODY_BYTES`, `PREFIXWISE_PRICES` (your own rates file), `PREFIXWISE_AZURE_DEPLOYMENTS` (each Azure deployment's zone, which sets its price: `my-gpt=eu,*=global`; see Azure above), `PREFIXWISE_PASS_HEADERS` (more request headers to pass upstream, comma-separated: a router's own session header; the routing keys of sgl-router, SGLang Model Gateway, Dynamo, vLLM and SGLang pass already), `PREFIXWISE_CLIENT_TIMEOUT` (default 120 s), `PREFIXWISE_DRAIN_SECONDS` (default 8), `PORT`.
+**Environment** (the proxy; the middleware's own variables are in [docs/VLLM.md](VLLM.md)): `PREFIXWISE_UPSTREAM_URL`, `PREFIXWISE_API_KEY` (overrides client auth; `x-api-key` for Anthropic, `api-key` to an Azure host; never sent to Google Cloud), `PREFIXWISE_LEDGER_PATH`, `PREFIXWISE_HMAC_KEY` (any long random string: every hash and digest of prompt content is keyed with it, so a short message cannot be guessed from one; read by every edge: `serve`, `run`, the vLLM middleware, `prefixwise.wrap` and the LiteLLM callback), `PREFIXWISE_MAX_SESSIONS` (default 10,000), `PREFIXWISE_FIXES` (e.g. `canonical_tools`, or `optimize` for every proven fix), `PREFIXWISE_AUTH_TOKEN` (require `X-Prefixwise-Token`), `PREFIXWISE_KEYS_FILE` (scoped keys: `--keys-file`), `PREFIXWISE_MAX_BODY_BYTES`, `PREFIXWISE_PRICES` (your own rates file), `PREFIXWISE_AZURE_DEPLOYMENTS` (each Azure deployment's zone, which sets its price: `my-gpt=eu,*=global`; see Azure above), `PREFIXWISE_PASS_HEADERS` (more request headers to pass upstream, comma-separated: a router's own session header; the routing keys of sgl-router, SGLang Model Gateway, Dynamo, vLLM and SGLang pass already), `PREFIXWISE_CLIENT_TIMEOUT` (default 120 s), `PREFIXWISE_DRAIN_SECONDS` (default 8), `PORT`.
 
 Less often needed: `PREFIXWISE_HOST` (the address `serve` and `collect` listen on; default `127.0.0.1`), `PREFIXWISE_MOCK_UPSTREAM=1` (answer with synthetic responses even when an upstream is set, as `--mock` does), `PREFIXWISE_FORWARD_SESSION_ID=1` (leave a body `session_id` in the forwarded request for a gateway that reads it; by default it is removed for every upstream but OpenRouter, since most APIs reject unknown fields), `PREFIXWISE_LANE_THREADS` (how many interleaved conversations are remembered per session and model; default 64, each costing about 0.75 kB per message of its latest turn) and `PREFIXWISE_LANE_BLOCKS` (the most blocks those remembered turns hold between them; default 16,000, about 12 MB; the 8 most recent conversations are kept whatever their size), `PREFIXWISE_THREADS`, `PREFIXWISE_THREAD_BYTES` and `PREFIXWISE_THREAD_SECONDS` (how many Anthropic message threads an edge holds in memory, so a continue request can be judged as its conversation, the most bytes of their conversations' JSON between them, and how long after its last use a thread is dropped; default 256 threads, 256 MB and one hour, the least recently used dropped first), `PREFIXWISE_LITELLM_BODY_BYTES` (the most bytes, counted as compact JSON, of the request bodies the LiteLLM callback keeps from a streamed or Messages API call's start to its end, at most 256 of them; default 256 MB, the oldest let go first; a stream whose body was let go is classified from LiteLLM's messages, and a Messages API call's may go unrecorded), and `PREFIXWISE_ASGI_WORKERS` (threads the vLLM middleware classifies and writes on; default 32). With a Redis record log between edges and collectors: `PREFIXWISE_LOG` (its `redis://` URL for `collect`; an edge is pointed at the log with `PREFIXWISE_COLLECTOR`, and the vLLM middleware reads `PREFIXWISE_LOG` too), `PREFIXWISE_LOG_PARTITIONS` (default 16; edges and collectors must agree), `PREFIXWISE_LOG_MAXLEN` (records kept per partition; default 1,000,000), `PREFIXWISE_LOG_REPLAY_SECONDS` (how far back a starting collector reads the log to rebuild its conversations; default 24 hours) and `PREFIXWISE_LOG_SKIP_VERSION_CHECK=1` (skip the check for Redis 7.0 or later, for a compatible server that reports an older version). `prefixwise run` and `prefixwise check` set `PREFIXWISE_URL` (the proxy's address) for the command they start, and `check` sets `PREFIXWISE_CHECK=1`; the bundled pytest plugin does nothing unless both are set.
 
@@ -622,11 +622,64 @@ Every number Prefixwise shows is also data. Each request leaves a row of facts (
 ## Security
 
 - **What it stores:** the ledger keeps fingerprints of prompt blocks (hashes), token counts, causes, and your session, task and agent labels. It never stores prompt text or API keys. The ledger file is created readable by its owner only. Set `PREFIXWISE_HMAC_KEY` so the hashes are keyed and a short, guessable block cannot be recovered from one.
-- **Where it listens:** `127.0.0.1` by default. To listen beyond localhost (a team server, or Docker with a published port), set `PREFIXWISE_AUTH_TOKEN`; clients then send it as `X-Prefixwise-Token`, and every endpoint but `/health` requires it. With `PREFIXWISE_API_KEY` set and an upstream to forward to, the proxy refuses to listen beyond localhost without a token, because anyone who reached the port could spend your key. (With no upstream it is a mock: the key goes nowhere, and the banner warns that it is set but unused.) Publish Docker ports on `127.0.0.1` (`-p 127.0.0.1:8080:8080`).
+- **Where it listens:** `127.0.0.1` by default. To listen beyond localhost (a team server, or Docker with a published port), give it keys (`--keys-file`, below) or set `PREFIXWISE_AUTH_TOKEN`; clients then send one as `X-Prefixwise-Token`, and every endpoint but `/health` requires it. With `PREFIXWISE_API_KEY` set and an upstream to forward to, the proxy refuses to listen beyond localhost with no keys, plugin or token, because anyone who reached the port could spend your key; `prefixwise collect` refuses likewise, because anyone could write records. (With no upstream it is a mock: the key goes nowhere, and the banner warns that it is set but unused.) Beyond localhost without TLS, it warns once that tokens travel in clear text. Publish Docker ports on `127.0.0.1` (`-p 127.0.0.1:8080:8080`).
 - **Keys:** the client's own auth headers pass through to the upstream untouched and are never logged. `X-Prefixwise-*` headers are never forwarded.
 - **Limits:** request bodies over 32 MiB (`PREFIXWISE_MAX_BODY_BYTES`) get a 413, and malformed requests get a 400 naming the field.
 
 Found a vulnerability? See [SECURITY.md](../SECURITY.md).
+
+### Keys, TLS and a Unix socket
+
+**Scoped keys.** One shared token can do everything. A key file gives each caller its own key with only the scopes
+it needs: `proxy` (model traffic), `ingest` (records and copies), `read` (the API and `/metrics`) or `admin`
+(everything). The route-by-route table is in [docs/API.md](API.md#auth).
+
+```bash
+prefixwise keys new --name router --scope proxy --file /etc/prefixwise/keys.json      # prints the key, once
+prefixwise keys new --name grafana --scope read --expires 90d --file /etc/prefixwise/keys.json
+prefixwise keys list --file /etc/prefixwise/keys.json                                # no secrets in the output
+prefixwise serve --upstream https://api.openai.com --host 0.0.0.0 --keys-file /etc/prefixwise/keys.json
+```
+
+A key looks like `pwk_` and 43 more characters, so secret scanners can match it. The file holds only its SHA-256 and
+is written with mode 600; the server warns at start if others can read it. Clients send a key as
+`X-Prefixwise-Token`. On Prefixwise's own routes (the API, `/metrics`, `/ledger`) `Authorization: Bearer <key>` works
+too, which is what Prometheus sends; on model traffic `Authorization` stays the provider's and passes through
+untouched. `PREFIXWISE_AUTH_TOKEN` keeps working beside a key file, as a key with every scope.
+
+**Rotating a key.** Both keys work in between, so no client has to switch at the same moment:
+
+1. `prefixwise keys new --name router-2 --scope proxy --file keys.json`. A running server reads the file again
+   within a second of a change, or at once on `kill -HUP <pid>`.
+2. Move the clients to the new key.
+3. `prefixwise keys list --file keys.json` for the old key's id, then `prefixwise keys revoke <id> --file keys.json`.
+   Requests with the old key get 401 `key_disabled` from then on.
+
+If an edit leaves the file broken, the server keeps the keys it had and says so once on stderr.
+
+**TLS.** `--tls-cert server.pem --tls-key server.key` serves HTTPS (TLS 1.2 or later). Add `--tls-client-ca ca.pem`
+to require client certificates (mTLS); a key with a `cert_subject` (`prefixwise keys new --cert-subject router ...`)
+is then the client whose certificate has that CN, or that whole subject (`CN=router,O=Example`), with no token. The
+TLS handshake runs in each connection's own thread with a 10-second limit, so a client that connects and sends
+nothing holds up no one else. Terminating TLS at a load balancer or a mesh sidecar instead works as before.
+
+**A Unix socket for a sidecar.** In the same pod or host, a socket file keeps the port off the network:
+
+```bash
+prefixwise serve --upstream https://api.anthropic.com --unix-socket /run/prefixwise/pw.sock
+curl --unix-socket /run/prefixwise/pw.sock http://localhost/health
+```
+
+The socket is created owner-only (mode 600; `--unix-socket-mode 660` lets the group in, for an app running as
+another user in the same group). With no keys configured, the file's permissions are the access control and no
+token is needed; with keys, they apply on the socket too. A socket file left by a server that is gone is replaced;
+anything else at that path is refused, never removed.
+
+**Your own authenticator.** `--auth-plugin NAME` plugs in your own authenticator, for example one that checks your
+identity provider's tokens: an entry point in the group `prefixwise.auth`, or `module:callable`. It is tried before
+the key file, may bind a caller to an org (their reads are then that org's rows only, and their requests are
+recorded under it), and may have an `audit(event)` hook that is called after each response, off the request path.
+The interface is `prefixwise.auth`; [docs/API.md](API.md#auth) describes what it is given.
 
 ## Self-hosted engines: vLLM, SGLang, LMCache
 

@@ -401,7 +401,8 @@ class Collector:
             while len(self._seen) > SEEN_REQUESTS:
                 self._seen.popitem(last=False)
 
-    def ingest_many(self, items: list, replay: bool = False, at: list | None = None) -> dict:
+    def ingest_many(self, items: list, replay: bool = False, at: list | None = None,
+                    org: str | None = None) -> dict:
         """A batch from an edge over the wire (POST /api/v1/ingest, or the record log). Each item
         is a record's dict form; malformed ones are reported back by index and skipped, a request
         id already ingested is a duplicate (a retried batch) and skipped, and a record the
@@ -418,7 +419,10 @@ class Collector:
         moved on since). A row refused for its own value is counted (`stats["unwritten"]`), not retried.
 
         at: each record's row time, by index (None: now), as a replay gives it (the copy intake's workers:
-        prefixwise.intake_pool)."""
+        prefixwise.intake_pool).
+
+        org: the sender's key is bound to this org (prefixwise.auth): a record naming no org gets it, and a batch
+        with a record naming another is refused whole (auth.AuthError 403 org_mismatch), before any is ingested."""
         if not isinstance(items, list):
             raise RecordError("records must be a list")
         if len(items) > MAX_BATCH:
@@ -426,14 +430,26 @@ class Collector:
         accepted, duplicates, rejected = 0, 0, []
         replayed: set = set()
         written: list = []  # request ids whose rows this batch handed to the ledger
-        for i, item in enumerate(items):
+        parsed: list = []
+        for item in items:
             try:
-                rec = TurnRecord.from_dict(item)
+                parsed.append(TurnRecord.from_dict(item))
             except RecordError as exc:
-                rejected.append({"index": i, "error": str(exc)})
-                continue
+                parsed.append(exc)
             except Exception as exc:  # noqa: BLE001 - a record built to break the reader: refused alone, not the batch
-                rejected.append({"index": i, "error": f"malformed record ({type(exc).__name__})"})
+                parsed.append(RecordError(f"malformed record ({type(exc).__name__})"))
+        if org is not None:
+            from .auth import AuthError
+            other = next((r.org for r in parsed if isinstance(r, TurnRecord) and r.org not in (None, org)), None)
+            if other is not None:
+                raise AuthError(403, "org_mismatch", f"this key is bound to org {org!r}; a record names {other!r} "
+                                                     "(nothing in this batch was recorded)")
+            for rec in parsed:
+                if isinstance(rec, TurnRecord):
+                    rec.org = org
+        for i, rec in enumerate(parsed):
+            if isinstance(rec, RecordError):
+                rejected.append({"index": i, "error": str(rec)})
                 continue
             if replay:
                 # State only. The duplicate set is seeded from the ledger, not from here: a record that
