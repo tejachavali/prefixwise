@@ -7,6 +7,7 @@
     prefixwise explain    offline: why does the cache miss between requests?
     prefixwise fixes      which fixes would save the most, from your own ledger
     prefixwise prices     the dated price table used for dollar costs
+    prefixwise keys       scoped keys for serve and collect: new, list, revoke
 """
 
 from __future__ import annotations
@@ -15,12 +16,15 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from . import __version__
+from .auth import SCOPES
 from .check import BASELINE_FILE, DEFAULT_FAIL_ON, DEFAULT_FIRST_TURN_DELAY, STRICT_EXTRA
 
 DEFAULT_LEDGER = "prefixwise.db"
+DEFAULT_KEYS_FILE = "prefixwise-keys.json"
 
 
 def _ledger_path(args) -> str:
@@ -162,7 +166,8 @@ def cmd_serve(args) -> int:
               upstream_url=args.upstream, mock=True if args.mock else None,
               fixes=_fixes(args), allow_unauthenticated=args.allow_unauthenticated,
               prices=args.prices, engine=engine, kv_events=kv_events,
-              full_attention=args.full_attention, otel=args.otel, collector_url=args.collector, sinks=args.sink)
+              full_attention=args.full_attention, otel=args.otel, collector_url=args.collector, sinks=args.sink,
+              **_auth_args(args))
     except (ValueError, OSError, OverflowError) as exc:  # unknown --fix, --engine, --otel, --sink; a bad port
         sys.exit(f"prefixwise: {_listen_error(exc, args.host, args.port)}")
     return 0
@@ -175,7 +180,8 @@ def cmd_collect(args) -> int:
     try:
         serve(host=args.host, port=args.port, ledger_path=ledger, prices=args.prices,
               allow_unauthenticated=args.allow_unauthenticated, otel=args.otel, collect_only=True,
-              log_url=args.log, log_partitions=args.partitions, intake_workers=args.intake_workers, sinks=args.sink)
+              log_url=args.log, log_partitions=args.partitions, intake_workers=args.intake_workers, sinks=args.sink,
+              **_auth_args(args))
     except (ValueError, ImportError, OSError, OverflowError) as exc:  # bad --partitions, --sink or port; no redis-py
         sys.exit(f"prefixwise: {_listen_error(exc, args.host, args.port)}")
     except Exception as exc:  # noqa: BLE001 - an unreachable or refusing Redis
@@ -183,6 +189,78 @@ def cmd_collect(args) -> int:
             sys.exit(f"prefixwise: the record log is not reachable ({type(exc).__name__}: {exc})")
         raise
     return 0
+
+
+def _auth_args(args) -> dict:
+    """serve()'s auth and listening settings from --keys-file, --auth-plugin, --tls-* and --unix-socket*."""
+    return {"keys_file": args.keys_file, "auth_plugins": args.auth_plugin, "tls_cert": args.tls_cert,
+            "tls_key": args.tls_key, "tls_client_ca": args.tls_client_ca, "unix_socket": args.unix_socket,
+            "unix_socket_mode": args.unix_socket_mode}
+
+
+def _keys_path(args) -> str:
+    return args.file or os.environ.get("PREFIXWISE_KEYS_FILE") or DEFAULT_KEYS_FILE
+
+
+def _expiry(text: str) -> float:
+    """--expires: a duration from now (90d, 12h, 2w; a bare number is days) or an ISO 8601 time, in the future."""
+    from .gateway_import import parse_time
+
+    try:
+        when = time.time() + _duration_seconds(text)
+    except ValueError:
+        when = parse_time(text)
+    if when is None:
+        sys.exit(f"prefixwise: --expires takes a duration like 90d, 12h or 2w, or an ISO 8601 time such as "
+                 f"2027-06-30T00:00:00Z, not {text!r}")
+    if when <= time.time():
+        sys.exit(f"prefixwise: --expires {text} is not in the future")
+    return when
+
+
+def octal_mode(text: str) -> int:
+    """--unix-socket-mode: a file mode in octal, 0 to 777."""
+    try:
+        mode = int(text, 8)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not an octal file mode such as 600 or 660") from None
+    if not 0 <= mode <= 0o777:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a file mode (0 to 777)")
+    return mode
+
+
+def cmd_keys(args) -> int:
+    from . import keyfile
+
+    path = _keys_path(args)
+    try:
+        if args.keys_command == "new":
+            expires = _expiry(args.expires) if args.expires else None
+            token, entry = keyfile.create_key(path, args.name, args.scope, expires=expires, cert_cn=args.cert_cn,
+                                              cert_dn=args.cert_dn)
+            print(token)  # stdout: the token alone, shown this once
+            print(f"prefixwise: key {entry['id']} ({entry['name']}; {', '.join(entry['scopes'])}"
+                  f"{'; expires ' + entry['expires'] if entry['expires'] else ''}) added to {path}. The token is "
+                  "shown only now: Prefixwise keeps its SHA-256.", file=sys.stderr)
+            return 0
+        if args.keys_command == "list":
+            keys = keyfile.list_keys(path)
+            if not keys:
+                print(f"No keys in {path}.")
+                return 0
+            rows = [[k.id, k.name, ",".join(sorted(k.scopes)),
+                     keyfile.format_time(k.expires) if k.expires else "never", keyfile.describe(k),
+                     (f"cert_cn: {k.cert_cn}" if k.cert_cn else f"cert_dn: {k.cert_dn_text}" if k.cert_dn_text
+                      else "-")] for k in keys]
+            print(_table(rows, ["id", "name", "scopes", "expires", "status", "certificate"]))
+            return 0
+        if not keyfile.revoke_key(path, args.id):
+            sys.exit(f"prefixwise: no key {args.id} in {path}")
+        print(f"prefixwise: key {args.id} revoked in {path}; a running server stops taking it within a second "
+              "(or at once on SIGHUP)", file=sys.stderr)
+        return 0
+    except (keyfile.KeyFileError, OSError) as exc:
+        sys.exit(f"prefixwise: {path}: {exc}")
 
 
 def cmd_fixes(args) -> int:
@@ -1146,6 +1224,26 @@ def build_parser() -> argparse.ArgumentParser:
     def ledger_opt(p):
         p.add_argument("--ledger", help=f"SQLite ledger file (default: $PREFIXWISE_LEDGER_PATH or ./{DEFAULT_LEDGER})")
 
+    def auth_opts(p):
+        p.add_argument("--keys-file", metavar="PATH",
+                       help="scoped keys (prefixwise keys new): callers send one as X-Prefixwise-Token, or as "
+                            "Authorization: Bearer on Prefixwise's own routes. Reloaded when the file changes and on "
+                            "SIGHUP (default: $PREFIXWISE_KEYS_FILE)")
+        p.add_argument("--auth-plugin", action="append", metavar="NAME",
+                       help="plug in your own authenticator, for example one that checks your identity provider's "
+                            "tokens: an entry point in group prefixwise.auth, or module:callable (repeatable; tried "
+                            "before the keys file and PREFIXWISE_AUTH_TOKEN)")
+        p.add_argument("--tls-cert", metavar="FILE", help="serve HTTPS with this certificate (PEM; TLS 1.2 or later)")
+        p.add_argument("--tls-key", metavar="FILE", help="the certificate's private key (PEM), if not in --tls-cert")
+        p.add_argument("--tls-client-ca", metavar="FILE",
+                       help="require client certificates signed by this CA (mTLS); a key with a cert_cn or cert_dn then "
+                            "needs no token")
+        p.add_argument("--unix-socket", metavar="PATH",
+                       help="listen on this Unix socket instead of a port, for a sidecar: the file's permissions are "
+                            "the access control (keys, if configured, apply too)")
+        p.add_argument("--unix-socket-mode", type=octal_mode, default=0o600, metavar="MODE",
+                       help="the socket file's mode, in octal (default: 600, owner only; 660 lets the group in)")
+
     p = sub.add_parser("collect", help="run a collector: one ledger for several edges (prefixwise serve "
                                         "--collector URL, or PREFIXWISE_COLLECTOR for wrap and LiteLLM)")
     p.add_argument("--host", default=os.environ.get("PREFIXWISE_HOST", "127.0.0.1"),
@@ -1155,8 +1253,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="port to listen on (default: $PORT or 8081)")
     p.add_argument("--prices", metavar="FILE", help="extra or overriding rates (default: $PREFIXWISE_PRICES)")
     p.add_argument("--allow-unauthenticated", action="store_true",
-                   help="listen beyond localhost without PREFIXWISE_AUTH_TOKEN (anyone who reaches the port "
-                        "can write records)")
+                   help="listen beyond localhost with no key file, plugin or PREFIXWISE_AUTH_TOKEN (anyone who "
+                        "reaches the port can write records)")
     p.add_argument("--log", metavar="URL",
                    help="also read the record log (redis://host:6379/0; default $PREFIXWISE_LOG): edges started "
                         "with PREFIXWISE_COLLECTOR=<that URL> write to it; needs pip install 'prefixwise[log]'")
@@ -1175,14 +1273,15 @@ def build_parser() -> argparse.ArgumentParser:
                         "(default: $PREFIXWISE_INTAKE_WORKERS or 1, in this process). One process keeps up with "
                         "about 1,100 a second on one core; give N workers N cores. Not with --otel")
     ledger_opt(p)
+    auth_opts(p)
     p.set_defaults(func=cmd_collect)
 
     p = sub.add_parser("serve", help="run the proxy")
     p.add_argument("--host", default=os.environ.get("PREFIXWISE_HOST", "127.0.0.1"),
                    help="address to listen on (default: $PREFIXWISE_HOST or 127.0.0.1). Beyond localhost, set "
-                        "PREFIXWISE_AUTH_TOKEN: without one, anyone who can reach the port can use the proxy and "
-                        "read the ledger (it starts with a warning; with PREFIXWISE_API_KEY set it refuses, see "
-                        "--allow-unauthenticated)")
+                        "--keys-file or PREFIXWISE_AUTH_TOKEN: without one, anyone who can reach the port can use the "
+                        "proxy and read the ledger (it starts with a warning; with PREFIXWISE_API_KEY set it refuses, "
+                        "see --allow-unauthenticated), and --tls-cert, or tokens travel in clear text")
     p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")),
                    help="port to listen on (default: $PORT or 8080)")
     p.add_argument("--upstream", help="upstream base URL, e.g. https://api.openai.com "
@@ -1193,8 +1292,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="extra or overriding rates (JSON, same format as `prefixwise prices --json`); "
                         "default: $PREFIXWISE_PRICES")
     p.add_argument("--allow-unauthenticated", action="store_true",
-                   help="listen beyond localhost with PREFIXWISE_API_KEY set but no PREFIXWISE_AUTH_TOKEN "
-                        "(anyone who reaches the port can spend the key)")
+                   help="listen beyond localhost with PREFIXWISE_API_KEY set but no key file, plugin or "
+                        "PREFIXWISE_AUTH_TOKEN (anyone who reaches the port can spend the key)")
     p.add_argument("--fix", action="append", metavar="NAME",
                    help="apply a fix to every request before forwarding (repeatable). "
                         "Available: canonical_tools, auto_breakpoints (Anthropic), both proven; cache_key (OpenAI: a "
@@ -1232,7 +1331,36 @@ def build_parser() -> argparse.ArgumentParser:
                    help="export a span per request over OpenTelemetry (OTLP, configured by OTEL_* variables; "
                         "needs: pip install 'prefixwise[otel]'). Default: $PREFIXWISE_OTEL (1, or cause for "
                         "Prefixwise's attributes only), else off")
+    auth_opts(p)
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("keys", help="scoped keys for serve and collect --keys-file: new, list, revoke")
+    keys = p.add_subparsers(dest="keys_command", metavar="<new|list|revoke>", required=True,
+                            help="new: add a key and print it once; list: the keys, no secrets; revoke: turn one off")
+
+    def keys_file_opt(q):
+        q.add_argument("--file", metavar="PATH",
+                       help=f"the keys file (default: $PREFIXWISE_KEYS_FILE or ./{DEFAULT_KEYS_FILE})")
+
+    q = keys.add_parser("new", help="add a key and print its token, once (Prefixwise keeps only its SHA-256)")
+    q.add_argument("--name", required=True, help="what the key is for, e.g. router or grafana")
+    q.add_argument("--scope", action="append", required=True, choices=sorted(SCOPES),
+                   help="what it may do (repeatable): proxy (model traffic), ingest (write records and copies), "
+                        "read (the API and /metrics), admin (everything)")
+    q.add_argument("--expires", metavar="WHEN", help="a duration from now (90d, 12h, 2w) or an ISO 8601 time; "
+                                                     "default: never")
+    q.add_argument("--cert-cn", metavar="NAME",
+                   help="under mTLS, a client certificate whose one common name is this is this key, with no token")
+    q.add_argument("--cert-dn", metavar="SUBJECT",
+                   help="under mTLS, a client certificate with this whole subject (RFC 4514, e.g. CN=router,O=Example; "
+                        "in any order) is this key, with no token")
+    keys_file_opt(q)
+    q = keys.add_parser("list", help="the keys in the file: id, name, scopes, expiry, status (never a token)")
+    keys_file_opt(q)
+    q = keys.add_parser("revoke", help="turn a key off; a running server stops taking it within a second")
+    q.add_argument("id", help="the key's id, from prefixwise keys list")
+    keys_file_opt(q)
+    p.set_defaults(func=cmd_keys)
 
     p = sub.add_parser("report", help="summarise the ledger")
     p.add_argument("--by", default=None, choices=["cause", "session_id", "agent_id", "model",
@@ -1400,7 +1528,7 @@ def build_parser() -> argparse.ArgumentParser:
 # The order `prefixwise --help` lists the commands in: what a new user reaches for first, the
 # collector (for a fleet) last. A command missing from here keeps its place after these.
 COMMAND_ORDER = ("demo", "run", "import", "serve", "report", "fixes", "check", "explain", "prices", "request",
-                 "export", "task", "prune", "collect")
+                 "export", "task", "prune", "collect", "keys")
 
 
 def _order_commands(sub) -> None:

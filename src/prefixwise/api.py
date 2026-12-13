@@ -1,8 +1,9 @@
 """The Prefixwise HTTP API, version 1 (docs/API.md).
 
 Every number comes from prefixwise.metrics, the same definitions the CLI uses.
-Served by `prefixwise serve` under /api/v1, behind the same X-Prefixwise-Token as
-the proxy. Responses are JSON; errors are {"error": {"message": ...}} with a 4xx.
+Served by `prefixwise serve` under /api/v1, behind the same keys as the proxy: each
+route needs one scope (prefixwise.auth.ROUTES). Responses are JSON; errors are
+{"error": {"message": ...}} with a 4xx.
 
     GET  /api/v1/metrics                       the catalog: metrics, dimensions, filters
     GET  /api/v1/summary                       every metric, whole ledger or a window
@@ -81,10 +82,13 @@ ENDPOINTS = ("/summary", "/findings", "/fixes", "/breakdown?by=cause", "/timeser
              "/requests/<id>", "/sessions/latest/turns", "/sessions/<id>/turns", "/metrics", "/prices")
 
 
-def get(proxy, path: str, query: str) -> tuple[int, dict]:
-    """Answer a GET under /api/v1. Returns (status, JSON payload)."""
+def get(proxy, path: str, query: str, org: str | None = None) -> tuple[int, dict]:
+    """Answer a GET under /api/v1. Returns (status, JSON payload). org: the caller's key is bound to this org
+    (prefixwise.auth): rows are those of that org only."""
     led = proxy.ledger
     p = _params(query)
+    if org is not None:
+        p["org"] = org  # (an org= naming another was refused before: auth.check_org)
     sub = path[len(PREFIX):].rstrip("/") or "/"
     try:
         if sub == "/":
@@ -109,14 +113,14 @@ def get(proxy, path: str, query: str) -> tuple[int, dict]:
             return 200, _requests(led, p)
         if sub.startswith("/requests/"):
             row = led.get_request(sub[len("/requests/"):])
-            if row is None:
+            if row is None or (org is not None and row.get("org") != org):
                 return 404, _err("unknown request id (or not recorded yet)")
             return 200, {"request": row}
         if sub.startswith("/sessions/") and sub.endswith("/turns"):
             sid = sub[len("/sessions/"):-len("/turns")]
             if sid == "latest":
-                sid = led.latest_session()
-            turns = led.turns(sid, since=_time(p.get("since"), "since")) if sid else []
+                sid = led.latest_session(org=org)
+            turns = led.turns(sid, since=_time(p.get("since"), "since"), org=org) if sid else []
             if not turns:
                 return 404, _err("no such session (or nothing recorded yet)")
             return 200, {"session_id": sid, "turns": turns}
@@ -157,8 +161,9 @@ def _requests(led, p: dict) -> dict:
     return {"requests": rows, "next_before": rows[-1]["id"] if more and rows else None}
 
 
-def post(proxy, path: str, body) -> tuple[int, dict]:
-    """Answer a POST under /api/v1."""
+def post(proxy, path: str, body, org: str | None = None) -> tuple[int, dict]:
+    """Answer a POST under /api/v1. org: the caller's key is bound to this org (prefixwise.auth): records that name
+    no org get it, and a batch with a record naming another is refused whole (auth.AuthError)."""
     sub = path[len(PREFIX):].rstrip("/")
     if not isinstance(body, dict):
         return 400, _err("body must be a JSON object")
@@ -176,7 +181,7 @@ def post(proxy, path: str, body) -> tuple[int, dict]:
             return 404, _err("this is an edge, not a collector: its records go to "
                              f"{getattr(collector, 'url', 'the collector')}; POST there")
         try:
-            return 200, collector.ingest_many(body.get("records"))
+            return 200, collector.ingest_many(body.get("records"), org=org)
         except RecordError as exc:
             return 400, _err(str(exc))
     if sub == "/check/scenario":  # prefixwise check: name the scenario requests without a session id join

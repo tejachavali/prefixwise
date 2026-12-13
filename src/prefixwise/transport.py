@@ -305,7 +305,7 @@ class RemoteCollector:
     def close(self, timeout: float = 5.0) -> None:
         self.sender.close(timeout)
 
-    def stitched_opening(self, previous_response_id: str):
+    def stitched_opening(self, previous_response_id: str, org: str | None = None):
         return None  # a stitched turn waits for every pending recording of its lane (proxy)
 
     def chain_parent(self, session_id: str, lane: tuple, identity: tuple, compaction: bool,
@@ -326,18 +326,20 @@ class RemoteCollector:
             return latest_id if compaction or not system or system == latest_system else None
 
     def ingest(self, rec: TurnRecord) -> tuple[dict, LedgerEntry]:
-        from .collector import _identity
+        from .collector import _identity, scoped
 
         opening, system = _identity(rec.blocks)[:2]
+        # Keyed as the proxy asks (chain_parent): within the org a bound key sent it for (collector.scoped).
+        session = scoped(rec.org if rec.org_bound else None, rec.session_id)
         with self._lock:
-            threads = self._chain.touch((rec.session_id, rec.model))
+            threads = self._chain.touch((session, rec.model))
             threads[opening] = (rec.response_id, system)  # None when the response carried no id
             threads.move_to_end(opening)
             while len(threads) > self._lane_threads:
                 threads.popitem(last=False)
             if rec.response_id:
-                self._last_response_id[rec.session_id] = rec.response_id
-                self._last_response_id.move_to_end(rec.session_id)
+                self._last_response_id[session] = rec.response_id
+                self._last_response_id.move_to_end(session)
                 while len(self._last_response_id) > self._chain.limit:
                     self._last_response_id.popitem(last=False)
         queued = self.sender.send(rec.to_dict())

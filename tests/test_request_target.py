@@ -173,6 +173,7 @@ NOT_ORIGIN_FORM = [
     "/\\{c}/x",                     # /\host/x: some URL parsers read it as //host/x
     "%2F%2F{c}/x",                  # //host/x, percent-encoded
     "?x=1",                         # a query and no path
+    "/%2F%2F{c}/x",                 # origin-form, but an encoded slash in a forwarded path is refused (auth)
 ]
 
 
@@ -224,8 +225,8 @@ def test_the_target_is_refused_before_auth(tmp_path, upstream, catcher):
     # Python 3.11+: the rest is a path on the upstream, never an authority.
     ("GET", "//{c}/x", "/{c}/x"),
     ("GET", "///v1/models", "/v1/models"),
-    # Percent-encoding is forwarded as sent, never decoded into a "/" that could start an authority.
-    ("GET", "/%2F%2F{c}/x", "/%2F%2F{c}/x"),
+    # Percent-encoding in a query is forwarded as sent, never decoded into a "/" that could start an authority.
+    ("GET", "/v1/models?after=%2F%2F{c}/x", "/v1/models?after=%2F%2F{c}/x"),
 ])
 def test_an_origin_form_target_goes_to_the_upstream_with_the_key(served, upstream, catcher,
                                                                  method, target, upstream_path):

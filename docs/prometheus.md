@@ -12,9 +12,10 @@ scrape_configs:
   - job_name: prefixwise
     static_configs:
       - targets: ["127.0.0.1:8080"]      # where prefixwise serve listens
-    # With PREFIXWISE_AUTH_TOKEN set, /metrics needs it too:
+    # With keys or PREFIXWISE_AUTH_TOKEN set, /metrics needs one too (a key with the read scope:
+    # prefixwise keys new --name prometheus --scope read):
     # authorization:
-    #   credentials: <your token>        # sent as Authorization: Bearer
+    #   credentials: <your key>          # sent as Authorization: Bearer
 rule_files:
   - prefixwise-rules.yml                 # deploy/prometheus/prefixwise-rules.yml
 ```

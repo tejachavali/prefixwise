@@ -62,7 +62,7 @@ class _Keeper:
     def chain_parent(self, *a, **kw):
         return None
 
-    def stitched_opening(self, previous_response_id):
+    def stitched_opening(self, previous_response_id, org=None):
         return None
 
     def _entry(self, rec):

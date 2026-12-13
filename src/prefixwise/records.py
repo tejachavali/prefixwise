@@ -80,6 +80,10 @@ WAIT_TOOL_TAG = "wait-tool:"
 # back out. Owner names are the labels the gateway or the caller chose (owner_label), an edge is its name and version
 # (valid_edge): never text from a prompt.
 ROW_TAGS = {"team": "team:", "org": "org:", "project": "project:", "edge": "edge:"}
+# A request sent with a key bound to its org (prefixwise.auth) travels the same way, as ORG_BOUND_TAG alone on the first
+# block next to its org: the collector then keeps that org's conversations apart from every other org's (the same
+# session id in two orgs is two sessions). A collector that does not know the tag accepts the record and ignores it.
+ORG_BOUND_TAG = "org-bound:"
 CARRIER_ROLE = "carrier"
 _ZERO = "0" * 64
 # The facts that travel only in `volatile`, by their tag: a record that sends one as a facts key is refused.
@@ -165,6 +169,16 @@ class RecordError(ValueError):
     """A record the collector cannot accept (unknown version, missing or malformed fields)."""
 
 
+class OrgMismatch(Exception):
+    """Records or copies sent with a key bound to one org name another (prefixwise.auth): the whole request is
+    refused, so nothing of it is half-written. The server answers 403 org_mismatch."""
+
+    def __init__(self, bound: str, named, what: str):
+        self.bound, self.named = bound, named
+        self.detail = f"a {what} names {named!r} (nothing in this request was taken)"
+        super().__init__(f"bound to org {bound!r}; {self.detail}")
+
+
 @dataclass
 class TurnRecord:
     # -- identity --------------------------------------------------------------------------
@@ -208,6 +222,7 @@ class TurnRecord:
     team: str | None = None
     org: str | None = None
     project: str | None = None
+    org_bound: bool = False  # the org is the one the sender's key is bound to: see ORG_BOUND_TAG
     # The edge that saw the request, with its version (valid_edge): litellm/1.113.2, prefixwise-proxy/0.15.0.
     edge: str | None = None
     sent_at: float = 0.0  # unix time the request was sent (the gap is measured to it)
@@ -306,6 +321,8 @@ class TurnRecord:
             d["blocks"][0]["volatile"] = [*d["blocks"][0]["volatile"], WAIT_TOOL_TAG + wait_tool]
         tags = [tag + d[name] for name, tag in ROW_TAGS.items()  # (after 0.15.0) in `volatile`: see ROW_TAGS
                 if d.get(name) is not None and _VALID_TAG[name](d[name])]
+        if d.pop("org_bound", False) and any(t.startswith(ROW_TAGS["org"]) for t in tags):  # see ORG_BOUND_TAG
+            tags.append(ORG_BOUND_TAG)
         for name in ROW_TAGS:
             d.pop(name, None)
         if tags and not d["blocks"] and (self.failed or self.shed is not None):  # one block to carry them (CARRIER_ROLE)
@@ -326,7 +343,7 @@ class TurnRecord:
         version = d.get("version")
         if version != RECORD_VERSION:
             raise RecordError(f"record version {version!r}; this collector reads version {RECORD_VERSION}")
-        known = {f.name for f in fields(cls)} - {"gateway_note"} - set(ROW_TAGS)  # (never as fields on the wire)
+        known = {f.name for f in fields(cls)} - {"gateway_note", "org_bound"} - set(ROW_TAGS)  # (never on the wire)
         unknown = sorted(set(d) - known)
         if unknown:
             raise RecordError(f"unknown record fields: {unknown}")
@@ -386,6 +403,8 @@ class TurnRecord:
                                        "the wait tool's marker (first block)")
         owner = {name: _take_marker(blocks, tag, 0, _VALID_TAG[name], f"the {name} label (first block)")
                  for name, tag in ROW_TAGS.items()}
+        bound = _take_marker(blocks, ORG_BOUND_TAG, 0, lambda rest: rest == "", "the org-bound marker (first block)")
+        owner["org_bound"] = bound is not None and owner["org"] is not None
         carried = any(b.role == CARRIER_ROLE for b in blocks)  # a failure's tags (CARRIER_ROLE): not a prompt block
         if carried and (len(blocks) != 1 or blocks[0].volatile or blocks[0].byte_length):
             raise RecordError("a carrier block is only the one block of a failure or shed record, carrying its tags alone")

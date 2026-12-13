@@ -49,12 +49,14 @@ from __future__ import annotations
 
 import collections
 import hashlib
-import hmac
 import http.client
 import json
+import math
 import os
 import re
 import socket
+import socketserver
+import stat
 import sys
 import threading
 from collections import OrderedDict
@@ -74,17 +76,17 @@ from .fingerprint import Fingerprinter, block_identity, cache_markers, without_c
 from .fixes import apply_fixes, auto_breakpoints, cache_key_for, parse_fixes
 from .gemini import extract_blocks as gemini_blocks, field as gemini_field, read_response as gemini_response
 from .gemini import request_params as gemini_params
-from . import api
+from . import api, auth
 from .pricing import PriceTable, breakdown, cache_reported, completion_tokens_of, normalize_usage  # noqa: F401 (re-exported)
 from .pricing import (AZURE_SETTING, WarnOnce, azure_declared, azure_misnamed_warning,
                       azure_passed_over_warning, azure_priced_as, azure_substitution_warning,
                       parse_azure_deployments, vertex_location)
 from .engines import azure_host, gemini_host, host_in
 from .ledger import Ledger, LedgerEntry
-from .collector import (Collector, LANE_THREADS, MAX_SESSIONS, _CONVERSATION, _Lane,  # noqa: F401 (re-exported)
+from .collector import (Collector, LANE_THREADS, scoped, MAX_SESSIONS, _CONVERSATION, _Lane,  # noqa: F401 (re-exported)
                         _SessionMap, _best_parent, _identity)
 from . import __version__
-from .records import PARAM_KEYS, ROW_TAGS, TurnRecord, owner_label, param_fingerprint
+from .records import PARAM_KEYS, ROW_TAGS, OrgMismatch, TurnRecord, owner_label, param_fingerprint
 from .threads import ThreadStore, fallback_entry, fallback_of, reply_of, thread_of
 
 
@@ -385,6 +387,9 @@ PASSTHROUGH_HEADERS = ("authorization", "x-api-key", "anthropic-version", "anthr
 # x-forwarded-for, then the cookie. Passed to a self-hosted engine (or its router) only: to a hosted
 # API they could carry a login cookie or an internal address meant for Prefixwise's own ingress.
 ENGINE_ONLY_HEADERS = ("x-forwarded-for", "cookie")
+# Cookie names reserved for Prefixwise's own credentials, never forwarded: pw_*, and the same behind the browser's
+# __Host- and __Secure- prefixes (__Host-pw_session).
+RESERVED_COOKIE = re.compile(r"(?:__host-|__secure-)?pw_", re.IGNORECASE)
 # Never passed, even when named in PREFIXWISE_PASS_HEADERS: Prefixwise's own headers, and headers
 # urllib sets for the body Prefixwise sends.
 NEVER_PASSED = ("host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade",
@@ -554,8 +559,12 @@ _USAGE_COUNTS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "ca
                  "cache_creation")
 
 
-def _error(status: int, message: str) -> dict:
-    return {"error": {"type": "prefixwise_proxy_error", "message": message, "status": status}}
+def _error(status: int, message: str, code: str | None = None) -> dict:
+    """An error body; `code` is a stable name for the error (the auth errors carry one: docs/API.md)."""
+    error = {"type": "prefixwise_proxy_error", "message": message, "status": status}
+    if code is not None:
+        error["code"] = code
+    return {"error": error}
 
 
 class StreamAccumulator:
@@ -913,6 +922,7 @@ class PrefixwiseProxy:
         self.collect_only = False  # `prefixwise collect`: a collector with no upstream (serves /api/v1/ingest)
         self.log_consumer = None  # `prefixwise collect --log`: reads the record log into this collector
         self.intake = None  # `prefixwise collect`: the copy intake (prefixwise.intake), POST /api/v1/copies
+        self.uploads = _Uploads(MAX_UPLOADS_PER_KEY)  # request bodies being received, per key
         self.spans = _spans(otel if otel is not None else os.environ.get("PREFIXWISE_OTEL"))
         # Self-hosted engine behind the proxy (vllm, sglang), and its KV-event
         # stream for the engine join (prefixwise.engines).
@@ -947,8 +957,9 @@ class PrefixwiseProxy:
         # Opt-in request rewrites (see fixes.py). Off unless named here or
         # in PREFIXWISE_FIXES; turning them off restores pass-through.
         self.fixes = parse_fixes(fixes if fixes is not None else os.environ.get("PREFIXWISE_FIXES"))
-        # Set by serve() from --auth-token / PREFIXWISE_AUTH_TOKEN; None = open.
-        self.auth_token: str | None = None
+        # Who may call this proxy's server (prefixwise.auth): serve() builds it from --auth-plugin, --keys-file and
+        # PREFIXWISE_AUTH_TOKEN. With no authenticator, every caller is `open` (or `unix` on a Unix socket).
+        self.auth = auth.Chain()
         if hmac_key is None:
             # Every edge builds this class (serve, run, the vLLM middleware, wrap, the LiteLLM callback),
             # so the key is read here: read only in `serve`, it did nothing on the others. Pass b"" for
@@ -1058,6 +1069,13 @@ class PrefixwiseProxy:
             self.engine_events.stop()
         self.threads.close()
 
+    def _set_auth_token(self, token: str | None) -> None:
+        self.auth.set_legacy(token)
+
+    # Set only: the legacy token (PREFIXWISE_AUTH_TOKEN) as one key, id `legacy`, with every scope; None removes it.
+    # Only its SHA-256 is kept, so there is nothing to read back (self.auth.legacy says whether one is set).
+    auth_token = property(None, _set_auth_token)
+
     # The collector's state and services, as the proxy's own names (the API, the CLI, tests).
     ledger = property(lambda self: self.collector.ledger)
     prices = property(lambda self: self.collector.prices)
@@ -1070,8 +1088,8 @@ class PrefixwiseProxy:
     snapshot_by_response = property(lambda self: self.collector.snapshot_by_response)
     session_facts = property(lambda self: self.collector.session_facts)
 
-    def _stitched_opening(self, previous_response_id: str):
-        return self.collector.stitched_opening(previous_response_id)
+    def _stitched_opening(self, previous_response_id: str, org: str | None = None):
+        return self.collector.stitched_opening(previous_response_id, org)
 
     def _await_recording(self, lane, thread_key, stitched: bool) -> None:
         """Wait (at most 10 s) while this conversation's previous streamed turn has ended for the
@@ -1091,9 +1109,9 @@ class PrefixwiseProxy:
         this response (response_id, from the stream's message_start)."""
         ev = threading.Event()
         if ctx.get("thread") is not None and response_id:
-            ctx["announced"] = str(response_id)
+            ctx["announced"] = thread_id(ctx["bound"], response_id)
             with self._lock:
-                self._announced[str(response_id)] = ev
+                self._announced[ctx["announced"]] = ev
         if ctx.get("thread_key") is None:  # read by no one: no conversation waits on it
             return ev
         with self._lock:
@@ -1340,6 +1358,12 @@ class PrefixwiseProxy:
             or _short_id(body.get("user")))
         session_is_user = not given and bool(user_id)
         session_id = _storable(str(given or user_id or self.default_session))
+        if _CONTROL.search(session_id):
+            raise ClientError("the session id holds a control character")
+        # A key bound to an org (prefixwise.auth): this conversation's state is that org's own, so the same session id,
+        # "default" included, in another org is another conversation (collector.scoped). Rows keep the session id.
+        bound = headers.get(ORG_BOUND_KEY) or None
+        state_session = scoped(bound, session_id)
         task_id = headers.get("x-prefixwise-task-id") or body.get("task_id")
         forward_body = {k: v for k, v in body.items() if k not in PREFIXWISE_FIELDS}
         # E1-open retry turns: a harness-only session id, used for the mock provider's cache lane.
@@ -1419,10 +1443,10 @@ class PrefixwiseProxy:
                                        else apply_fixes(forward_body, self.fixes))
         compaction = bool(body.get("prefixwise_compaction_event", False)) \
             or headers.get("x-prefixwise-compaction-event") in ("1", "true")
-        lane = (session_id, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
+        lane = (state_session, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
         # What is judged: the request as sent, except a thread's continue request, which is judged as
         # the whole conversation it stands for (blocks, facts, parameters, its conversation and lane).
-        judge_body, thread_ctx = (None, None) if thread is None else self._thread_view(thread, forward_body, lane)
+        judge_body, thread_ctx = (None, None) if thread is None else self._thread_view(thread, forward_body, bound)
         judged = judge_body if judge_body is not None else forward_body
         # Only the system blocks and the opening message are fingerprinted here (cheap; a block's
         # hash does not depend on its position), to find this request's conversation.
@@ -1437,13 +1461,13 @@ class PrefixwiseProxy:
         # The conversation this request continues (a stitched Responses turn sends only its new
         # input: its conversation is its parent response's), and wait for that conversation's
         # previous turn if its stream ended but is still being recorded.
-        thread_key = (lane, self._stitched_opening(body["previous_response_id"]) if stitched else identity[0])
+        thread_key = (lane, self._stitched_opening(body["previous_response_id"], bound) if stitched else identity[0])
         self._await_recording(lane, thread_key, stitched)
         if stitched:
-            thread_key = (lane, self._stitched_opening(body["previous_response_id"]))
+            thread_key = (lane, self._stitched_opening(body["previous_response_id"], bound))
         # Chain the provider's diagnostics to the previous turn of this request's own
         # conversation, so its verdict compares the pair the classifier compares.
-        previous_id = self.collector.chain_parent(session_id, lane, identity, compaction,
+        previous_id = self.collector.chain_parent(state_session, lane, identity, compaction,
                                                   body["previous_response_id"] if stitched else None)
         # Chain only to an id from the same API: a session can mix Chat Completions
         # (chatcmpl-...) and Responses (resp_...) on one model, and OpenAI rejects a
@@ -1469,7 +1493,9 @@ class PrefixwiseProxy:
                 and session_id != self.default_session and not session_is_user):
             # Not on an end-user id alone: one person's parallel sessions and subagents would share one
             # key, pinned to one cache slot (LiteLLM declines to key on a plain user id for that reason).
-            if inject("prompt_cache_key", cache_key_for(session_id, self.fingerprinter.hmac_key)):
+            # (per org for a bound key; a session id holds no control character, so none spells another's)
+            keyed = session_id if bound is None else f"{bound}\x1f{session_id}"
+            if inject("prompt_cache_key", cache_key_for(keyed, self.fingerprinter.hmac_key)):
                 fixes_applied = [*fixes_applied, "cache_key"]
         # Caches are per model and per workspace (credentials), so both are in the prefix key. (Gemini: the
         # client's own key, in its header or its URL, or its Google token; the proxy's key never goes there.)
@@ -1477,7 +1503,9 @@ class PrefixwiseProxy:
                       or headers.get("authorization")) if provider == "gemini" else
                      (headers.get("x-api-key") or headers.get("api-key") or headers.get("authorization")
                       or self.api_key))
-        credential = hashlib.sha256((given_key or "").encode()).hexdigest()[:12]
+        # (and per org, for a bound key: another org's prefixes are not this one's to see)
+        credential = hashlib.sha256((given_key or "").encode() + (b"\x1f" + bound.encode() if bound else b"")
+                                    ).hexdigest()[:12]
         hmac_key = self.fingerprinter.hmac_key
         facts = body_facts(provider, judged, model=str(body.get("model", "")), credential=credential,
                            hmac_key=hmac_key, rendered=thread_lane)
@@ -1521,10 +1549,10 @@ class PrefixwiseProxy:
                     facts.fanout_age = sent - max(before)
                 flying[request_id] = sent
                 done = self.prefix_done.get(facts.prefix_key)
-                if done is not None and done[1] != session_id and done[0] <= sent:
+                if done is not None and done[1] != state_session and done[0] <= sent:
                     facts.shared_age, facts.shared_write_pos = sent - done[0], done[2]
                 seen = self.prefix_seen.get(facts.prefix_key_masked) if facts.prefix_key_masked else None
-                if seen is not None and seen[1] != session_id and seen[2] != facts.prefix_key_canonical \
+                if seen is not None and seen[1] != state_session and seen[2] != facts.prefix_key_canonical \
                         and seen[0] <= sent:
                     facts.volatile_shared_age, facts.volatile_shared_wrote = sent - seen[0], seen[5]
                     facts.volatile_shared_kind = ("date" if seen[3] == facts.prefix_key_masked_time else
@@ -1551,6 +1579,7 @@ class PrefixwiseProxy:
             "t0": t0,  # for latency and Prefixwise's own overhead
             "fixes_applied": fixes_applied,
             "fork_of": headers.get("x-prefixwise-fork-of"),
+            "state_session": state_session, "org_bound": bound is not None, "bound": bound,
             "thread_key": thread_key,  # (lane, opening): this conversation, for the recording wait
             "session_is_user": session_is_user,  # a user id, not a conversation id (OpenTelemetry)
             # no conversation id at all, on an edge whose default session holds many conversations
@@ -1571,17 +1600,18 @@ class PrefixwiseProxy:
             seen = self._thread_conversations.get(key)
         return seen is not None and now - seen <= self.threads.ttl
 
-    def _thread_view(self, thread: dict, forward_body: dict, lane: tuple) -> tuple[dict, dict]:
+    def _thread_view(self, thread: dict, forward_body: dict, bound: str | None = None) -> tuple[dict, dict]:
         """A thread request as it is judged, and where it stands in its thread. A create request is
         the full request it is. A continue request is the conversation stored for its previous response
         plus its own messages, under the thread's system prompt, tools and fixed fields; when that
         response is not known here (another process saw it, a restart, an evicted thread), it is the
-        request as sent, and its thread's start is marked unseen."""
+        request as sent, and its thread's start is marked unseen. bound: a bound key's org, whose threads alone it
+        can continue (thread_id)."""
         sent = {k: v for k, v in forward_body.items() if k != "thread"}
         if thread.get("type") == "create":
             return sent, {"kind": "create", "previous": None, "seen": True, "rebuilt": set()}
         prev = thread.get("previous_message_id")
-        prev = str(prev) if prev else ""
+        prev = thread_id(bound, prev) if prev else ""
         found = self.threads.expand(prev, forward_body) if prev else None
         if found is None and prev:
             # The previous response's stream may have ended for the client and not be recorded yet:
@@ -1627,9 +1657,12 @@ class PrefixwiseProxy:
                        "task_id": _short_id(low.get("x-prefixwise-task-id")) or _short_id(body.get("task_id"))}
             except Exception:  # noqa: BLE001 - whatever broke the reading must not break the fallback
                 pass
+            session_id = ids.get("session_id") or self.default_session
+            bound = low.get(ORG_BOUND_KEY) or None
             return {
                 "bare": True, "provider": provider, "api": api, "body": body, "headers": low, "facts": None,
-                "sent_at": self.clock.time(), "session_id": ids.get("session_id") or self.default_session,
+                "sent_at": self.clock.time(), "session_id": session_id,
+                "state_session": scoped(bound, session_id), "org_bound": bound is not None, "bound": bound,
                 "upstream_session_id": None, "forward_body": forward,
                 "engine_token": None, "injected": {}, "unmarked_body": None, "credential": "",
                 "agent_id": ids.get("agent_id") or "proxy", "task_id": ids.get("task_id"),
@@ -1694,7 +1727,7 @@ class PrefixwiseProxy:
             self._warn_azure_pricing(rec)  # (a local collector warns as it prices)
         result, entry = self.collector.ingest(rec, **self._row_time(ctx))
         with self._lock:
-            self._release_prefix(ctx, done_session=ctx["session_id"])
+            self._release_prefix(ctx, done_session=ctx["state_session"])
         self._keep_thread_turn(ctx, status, payload)  # (the store has its own lock)
         result["response"] = payload
         if self.spans is not None:  # never raises
@@ -1713,15 +1746,16 @@ class PrefixwiseProxy:
             return
         if ctx.get("fallback") is not None:
             return
+        own = thread_id(ctx["bound"], payload["id"])  # (thread["previous"] is held so already: _thread_view)
         if thread["kind"] == "create":
-            self.threads.remember(payload["id"], None, ctx["judge_body"], reply_of(payload))
+            self.threads.remember(own, None, ctx["judge_body"], reply_of(payload))
         elif thread.get("seen") and thread["previous"] not in self.threads:
             # Its thread was dropped while it was in flight (more threads at once than the store keeps):
             # the conversation it was judged as is in hand, so the thread starts again from it.
-            self.threads.remember(payload["id"], None, ctx["judge_body"], reply_of(payload),
+            self.threads.remember(own, None, ctx["judge_body"], reply_of(payload),
                                   rebuilt=thread.get("rebuilt") or ())
         else:
-            self.threads.remember(payload["id"], thread["previous"], ctx["forward_body"], reply_of(payload))
+            self.threads.remember(own, thread["previous"], ctx["forward_body"], reply_of(payload))
 
     def _record(self, ctx: dict, status: int, fps: list, *, usage: dict | None = None,
                 payload: dict | None = None, engine_verdict=None, error: str | None = None) -> TurnRecord:
@@ -1763,7 +1797,7 @@ class PrefixwiseProxy:
             provider=provider, api=ctx.get("api") or "chat", model=model, session_id=ctx["session_id"],
             agent_id=ctx["agent_id"], request_id=ctx["request_id"], task_id=ctx["task_id"],
             session_is_user=bool(ctx.get("session_is_user")), session_shared=bool(ctx.get("session_shared")),
-            fork_of=ctx.get("fork_of"),
+            fork_of=ctx.get("fork_of"), org_bound=bool(ctx.get("org_bound")),
             compaction_event=bool(ctx["compaction_event"]), stream=bool(ctx.get("stream")),
             previous_response_id=(str(body["previous_response_id"]) if ctx.get("api") == "responses"
                                   and body.get("previous_response_id") else None),
@@ -2047,11 +2081,11 @@ class PrefixwiseProxy:
         sent = time.perf_counter()
         route = {"route": ctx["route"]} if ctx.get("route") else {}  # (only when there is one)
         status, payload = self._forward(provider, ctx["forward_body"], ctx["request_id"],
-                                        ctx["upstream_session_id"] or ctx["session_id"],
+                                        ctx["upstream_session_id"] or ctx["state_session"],
                                         ctx["headers"], api=api, **route)
         if status >= 400 and self._undo_rejected(ctx, status, payload):
             status, payload = self._forward(provider, ctx["forward_body"], ctx["request_id"],
-                                            ctx["upstream_session_id"] or ctx["session_id"],
+                                            ctx["upstream_session_id"] or ctx["state_session"],
                                             ctx["headers"], api=api, **route)
             if status < 400:
                 self._markers_were_refused(ctx)
@@ -2068,7 +2102,7 @@ class PrefixwiseProxy:
         result["upstream_headers"] = upstream_headers
         return result, entry
 
-    def _mock_payload(self, provider: str, model: str, request_id: str, session_id: str,
+    def _mock_payload(self, provider: str, model: str, request_id: str, session_id,
                       api: str = "chat", markers: bool = True, body: dict | None = None) -> dict:
         # Synthetic usage, shaped like a real cache with a breakpoint on the last block: 2,000
         # prompt tokens (so the OpenAI 1,024 minimum does not fire), all read when the session's
@@ -2079,7 +2113,8 @@ class PrefixwiseProxy:
         if thread is not None:  # a thread request: the conversation it stands for is what a cache holds
             full = None
             if thread.get("type") == "continue":
-                full = self.threads.expand(str(thread.get("previous_message_id") or ""), body)
+                bound = session_id[0] if isinstance(session_id, tuple) else None  # (a bound org's: collector.scoped)
+                full = self.threads.expand(thread_id(bound, thread.get("previous_message_id") or ""), body)
             body = full[0] if full is not None else {k: v for k, v in body.items() if k != "thread"}
             markers = has_cache_breakpoint(body)
         with self._lock:  # the session's latest turn on this model (each model has its own cache)
@@ -2163,6 +2198,13 @@ class PrefixwiseProxy:
                       or (azure and k == "api-key"))}
         if google:  # Google authenticates the client's Google token: an Anthropic key never goes there
             passed.pop("x-api-key", None)
+        if "cookie" in passed:  # cookies named pw_ (or __Host-pw_, __Secure-pw_) are Prefixwise's own: never forwarded
+            kept = "; ".join(c.strip() for c in passed["cookie"].split(";")
+                             if c.strip() and not RESERVED_COOKIE.match(c.strip()))
+            if kept:
+                passed["cookie"] = kept
+            else:
+                passed.pop("cookie")
         return passed
 
     def _azure_auth(self, headers: dict) -> None:
@@ -2452,7 +2494,7 @@ class PrefixwiseProxy:
             return 200, iter(self._mock_stream(ctx)), acc, None
         for attempt in (1, 2):
             req = self._upstream_request(provider, ctx["forward_body"], ctx["request_id"],
-                                         ctx["upstream_session_id"] or ctx["session_id"],
+                                         ctx["upstream_session_id"] or ctx["state_session"],
                                          ctx["headers"], api, ctx.get("route"))
             try:
                 resp = nofollow.urlopen(req, timeout=UPSTREAM_TIMEOUT)
@@ -2486,7 +2528,7 @@ class PrefixwiseProxy:
 
     def _mock_stream(self, ctx: dict) -> list[bytes]:
         payload = self._mock_payload(ctx["provider"], ctx["model"], ctx["request_id"],
-                                     ctx["session_id"], ctx.get("api", "chat"),
+                                     ctx["state_session"], ctx.get("api", "chat"),
                                      has_cache_breakpoint(ctx.get("forward_body") or ctx["body"]),
                                      ctx.get("forward_body") or ctx["body"])
         def ev(obj, name=None):  # one list item per line, as readline() yields them
@@ -2567,6 +2609,85 @@ class PrefixwiseProxy:
 
 
 MAX_BODY_BYTES = int(os.environ.get("PREFIXWISE_MAX_BODY_BYTES", str(32 * 1024 * 1024)))
+# A request body must arrive within BODY_SECONDS, plus a second for each MIN_BODY_BYTES_PER_SECOND bytes received
+# (32 MiB at the default rate: about 9 minutes), however the client spaces its bytes: a caller with a valid key cannot
+# hold a connection by sending its body slowly. A connection that falls behind is closed.
+BODY_SECONDS = float(os.environ.get("PREFIXWISE_BODY_SECONDS", "30"))
+MIN_BODY_BYTES_PER_SECOND = float(os.environ.get("PREFIXWISE_MIN_BODY_BYTES_PER_SECOND", "65536"))
+
+
+class _TimedBody:
+    """A request's body stream with a deadline that grows with what has arrived (BODY_SECONDS, plus a second per
+    MIN_BODY_BYTES_PER_SECOND bytes). Each read waits at most until the deadline; past it, TimeoutError (an OSError:
+    the connection is closed, as for a client that stalls). Reads take what one receive gives, so a client cannot
+    stretch one read by trickling bytes into it."""
+
+    def __init__(self, rfile, conn, seconds: float = BODY_SECONDS, rate: float = MIN_BODY_BYTES_PER_SECOND):
+        self._rfile, self._conn = rfile, conn
+        self._start, self._seconds, self._rate = time.monotonic(), seconds, rate
+        self._got = 0
+
+    def _arm(self) -> None:
+        allowed = self._seconds + (self._got / self._rate if self._rate > 0 else math.inf)
+        left = self._start + allowed - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the request body arrived too slowly")
+        if left != math.inf:
+            self._conn.settimeout(min(left, CLIENT_TIMEOUT))
+
+    def read(self, n: int) -> bytes:
+        parts, want = [], n
+        while want > 0:
+            self._arm()
+            chunk = self._rfile.read1(min(want, 65536))
+            if not chunk:
+                break
+            self._got += len(chunk)
+            parts.append(chunk)
+            want -= len(chunk)
+        return b"".join(parts)
+
+    def readline(self, limit: int) -> bytes:
+        out = bytearray()
+        while len(out) < limit:
+            self._arm()
+            buffered = self._rfile.peek(1)  # (at most one receive when nothing is buffered)
+            if not buffered:
+                break
+            end = buffered.find(b"\n", 0, limit - len(out))
+            take = end + 1 if end >= 0 else min(len(buffered), limit - len(out))
+            out += self._rfile.read(take)  # (already buffered: never waits)
+            self._got += take
+            if end >= 0:
+                break
+        return bytes(out)
+
+
+class _Uploads:
+    """Request bodies being received, per key (MAX_UPLOADS_PER_KEY)."""
+
+    def __init__(self, cap: int):
+        self.cap = cap
+        self._lock = threading.Lock()
+        self._by_key: dict[str, int] = {}
+        self.refused = 0
+
+    def enter(self, key: str) -> bool:
+        with self._lock:
+            n = self._by_key.get(key, 0)
+            if self.cap > 0 and n >= self.cap:
+                self.refused += 1
+                return False
+            self._by_key[key] = n + 1
+            return True
+
+    def leave(self, key: str) -> None:
+        with self._lock:
+            n = self._by_key.get(key, 0) - 1
+            if n > 0:
+                self._by_key[key] = n
+            else:
+                self._by_key.pop(key, None)
 
 
 MAX_ID_CHARS = 256  # session / agent / task ids: labels, not payloads
@@ -2645,6 +2766,9 @@ CLASSIFIED_PATHS = ("/v1/chat/completions", "/v1/responses", "/v1/messages")
 _ALIASES = {p[len("/v1"):]: p for p in CLASSIFIED_PATHS}
 LOCAL_PATHS = ("/health", "/ledger", "/tasks")
 QUERY_KEY = "x-prefixwise-internal-query"  # carries the client's query string to the forwarder
+# Carries the org a caller's key is bound to (prefixwise.auth) into the pipeline: its conversation state is then that
+# org's own. Set by the server alone (a client's is dropped), never forwarded.
+ORG_BOUND_KEY = "x-prefixwise-internal-org-bound"
 
 
 # Google Cloud's two ways to Claude, as a client pointed at the proxy sends them. Vertex AI (Google
@@ -2793,10 +2917,39 @@ def origin_form(target: str) -> str | None:
     return "/" + path.lstrip("/") + sep + query
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def thread_id(org: str | None, response_id) -> str:
+    """A message-thread response id as the thread store keys it: `org` + U+001F + the id for a key bound to `org`, so
+    an org continues only its own threads (another org's id is unknown to it, like one never issued); the id itself
+    otherwise, except that an id with U+001F in it is kept apart (prefixed with one), as no org's ever is."""
+    rid = str(response_id)
+    if org is not None:
+        return f"{org}\x1f{rid}"
+    return "\x1f" + rid if "\x1f" in rid else rid
+
+
+def _unsafe_forward_path(raw_path: str) -> bool:
+    """A path to forward that an upstream could read as another: a backslash in a segment, raw or encoded (some
+    servers read it as a slash), an encoded slash, an encoded `%` (`%252e%252e` is `..` to anything that decodes it
+    once more), or a `.` or `..` segment, plain or encoded (Google Cloud's and Azure's paths name a project, a
+    location, a deployment in their segments)."""
+    path = raw_path.partition("?")[0]
+    if "\\" in path:
+        return True
+    for segment in path.split("/"):
+        lowered = segment.lower()
+        if "%2f" in lowered or "%5c" in lowered or "%25" in lowered or urllib.parse.unquote(segment) in (".", ".."):
+            return True
+    return False
+
+
 def route(raw_path: str) -> tuple[str, str]:
-    """(path, query): the query string split off, and /messages-style
-    paths mapped to their /v1 form."""
+    """(path, query): the query string split off, the path made normal (auth.normal_path: the auth check and the
+    dispatch see one path), and /messages-style paths mapped to their /v1 form."""
     path, _, query = raw_path.partition("?")
+    path = auth.normal_path(path)
     return _ALIASES.get(path, path), query
 
 
@@ -2804,12 +2957,34 @@ def _is_loopback(host: str) -> bool:
     return host in ("127.0.0.1", "::1", "localhost") or host.startswith("127.")
 
 
-class PrefixwiseHTTPServer(ThreadingHTTPServer):
-    """Threaded server sized for agent fleets. The stdlib default listen
-    backlog is 5, so a burst of parallel requests got connection resets."""
+# A client that connects over TLS and stalls holds only its own thread, this long in all (not per read).
+TLS_HANDSHAKE_SECONDS = float(os.environ.get("PREFIXWISE_TLS_HANDSHAKE_SECONDS", "10"))
+# Connections served at once, in all and per client address. Past either, a connection that has not sent a whole
+# request yet is closed to make room: the oldest from the address holding the most of them (a flood of idle
+# connections sheds its own, not a slow client's that came earlier); only when none is idle is
+# the new one closed instead. Per address: PREFIXWISE_MAX_CONNECTIONS_PER_IP, by default 64 on a server that
+# listens beyond localhost and off on localhost (every local client is 127.0.0.1); 0 turns it off.
+MAX_CONNECTIONS = int(os.environ.get("PREFIXWISE_MAX_CONNECTIONS", "1024"))
+# Request bodies one key may be sending at once (a quarter of PREFIXWISE_MAX_CONNECTIONS by default; 0: no cap). Past
+# it, the next request with a body from that key is 429 `too_many_uploads`, so one key's slow bodies cannot take every
+# connection. Responses being streamed back do not count.
+MAX_UPLOADS_PER_KEY = int(os.environ.get("PREFIXWISE_MAX_UPLOADS_PER_KEY", str(max(1, MAX_CONNECTIONS // 4))))
+_PER_IP_SETTING = os.environ.get("PREFIXWISE_MAX_CONNECTIONS_PER_IP")
+MAX_CONNECTIONS_PER_IP_EXPOSED = 64
+# How long a connection may take to send its request line and headers (each read), before the request has begun:
+# shorter than PREFIXWISE_CLIENT_TIMEOUT, which then applies to the body and the rest.
+HEADER_TIMEOUT = float(os.environ.get("PREFIXWISE_HEADER_TIMEOUT_SECONDS", "5"))
+
+
+class _Serving:
+    """What both of Prefixwise's servers (TCP, Unix socket) share: sized for agent fleets (the stdlib's default
+    listen backlog is 5, so a burst of parallel requests got connection resets), quiet about clients hanging up,
+    and drained on shutdown."""
 
     request_queue_size = 256
     daemon_threads = True
+    transport = "tcp"  # tcp | tls | unix: what an authenticator is told (auth.AuthRequest.transport)
+    mtls = False  # TLS with client certificates required (--tls-client-ca)
 
     def handle_error(self, request, client_address):
         """A client hanging up (an agent cancelling a turn with Ctrl-C) is normal: say
@@ -2821,19 +2996,115 @@ class PrefixwiseHTTPServer(ThreadingHTTPServer):
         print(f"prefixwise: error serving {client_address[0]}: {type(exc).__name__}: {scrub_url_keys(exc)}",
               file=sys.stderr)
 
+    per_ip_cap = 0  # serve() sets it (MAX_CONNECTIONS_PER_IP_EXPOSED beyond localhost); 0: no per-address cap
+
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self.active = 0  # requests in flight, for a graceful drain on shutdown
         self._active_lock = threading.Lock()
+        # connections being served, oldest first: socket -> [client address, sent a whole request yet]
+        self._conns: OrderedDict = OrderedDict()
+        self.shed_connections = self.refused_connections = 0
+
+    @property
+    def connections(self) -> int:
+        return len(self._conns)
+
+    def _idle(self, peer=None):
+        """The oldest connection that has not sent a whole request from `peer`, or, with no peer, from the address
+        holding the most such connections (a flood gives up its own before a slow client that came earlier does);
+        None when there is none."""
+        if peer is None:
+            counts: dict = {}
+            for addr, requested in self._conns.values():
+                if not requested:
+                    counts[addr] = counts.get(addr, 0) + 1
+            if not counts:
+                return None
+            peer = max(counts, key=counts.__getitem__)
+        return next((c for c, (addr, requested) in self._conns.items() if not requested and addr == peer), None)
+
+    def process_request(self, request, client_address):
+        """A thread for the connection. Past per_ip_cap from its address, that address's oldest idle connection (one
+        that has sent no whole request) is closed to make room; past MAX_CONNECTIONS, the oldest idle one of the
+        address holding the most idle ones; when none is, the new one is closed."""
+        peer = client_address[0] if isinstance(client_address, tuple) else None
+        shed = []
+        with self._active_lock:
+            if self.per_ip_cap > 0 and sum(1 for a, _ in self._conns.values() if a == peer) >= self.per_ip_cap:
+                shed.append(self._idle(peer))
+            if None not in shed and len(self._conns) - len(shed) >= MAX_CONNECTIONS:  # (refused: close no one)
+                shed.append(self._idle())
+            refused = None in shed
+            for conn in shed:
+                if conn is not None:
+                    self._conns.pop(conn, None)
+            if refused:
+                self.refused_connections += 1
+            else:
+                self.shed_connections += len(shed)
+                self._conns[request] = [peer, False]
+        for conn in shed:
+            if conn is not None:
+                _close_under(conn)
+        if refused:
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._forget(request)
+            raise
+
+    def requested(self, conn) -> None:
+        """The connection sent a whole request: it is no longer an idle one to shed."""
+        with self._active_lock:
+            entry = self._conns.get(conn)
+            if entry is not None:
+                entry[1] = True
+
+    def _forget(self, conn) -> None:
+        with self._active_lock:
+            self._conns.pop(conn, None)
 
     def process_request_thread(self, request, client_address):
         with self._active_lock:
             self.active += 1
         try:
+            if self.transport == "tls" and not self._handshake(request):
+                return
             super().process_request_thread(request, client_address)
         finally:
             with self._active_lock:
                 self.active -= 1
+            self._forget(request)
+
+    def _handshake(self, request) -> bool:
+        """The TLS handshake, in this connection's own thread (never in the accept loop), done within
+        TLS_HANDSHAKE_SECONDS in all, however the client spaces its bytes. False, the connection closed, when it
+        fails or runs out of time."""
+        import select
+        import ssl
+
+        deadline = time.monotonic() + TLS_HANDSHAKE_SECONDS
+        try:
+            request.setblocking(False)
+            while True:
+                try:
+                    request.do_handshake()
+                    break
+                except ssl.SSLWantReadError:
+                    wait = ([request], [])
+                except ssl.SSLWantWriteError:
+                    wait = ([], [request])
+                left = deadline - time.monotonic()
+                if left <= 0 or not any(select.select(*wait, [], left)):
+                    raise TimeoutError("TLS handshake took too long")
+            request.setblocking(True)
+            return True
+        except (OSError, ValueError):
+            self.shutdown_request(request)
+            return False
 
     def drain(self, seconds: float) -> int:
         """Wait up to `seconds` for in-flight requests; returns how many were left."""
@@ -2843,17 +3114,118 @@ class PrefixwiseHTTPServer(ThreadingHTTPServer):
         return self.active
 
 
+def _close_under(conn) -> None:
+    """End a connection another thread is serving: its socket is shut down (the plain socket's, under TLS, so the
+    other thread's TLS state is not touched), and that thread's next read ends."""
+    try:
+        socket.socket.shutdown(conn, socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+class PrefixwiseHTTPServer(_Serving, ThreadingHTTPServer):
+    """Threaded HTTP over TCP, or over TLS once use_tls() has wrapped the listening socket."""
+
+    def use_tls(self, context, mtls: bool = False) -> None:
+        """Serve TLS with this ssl.SSLContext. Accepting never handshakes: each connection's thread does."""
+        self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
+        self.transport, self.mtls = "tls", mtls
+
+
+class PrefixwiseUnixHTTPServer(_Serving, socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """Threaded HTTP on a Unix socket (--unix-socket): the socket file's permissions are the access control."""
+
+    transport = "unix"
+
+    def get_request(self):
+        conn, _ = self.socket.accept()
+        return conn, ("unix", 0)  # (a Unix socket's peer has no address; handlers expect a tuple)
+
+    def server_close(self):
+        super().server_close()
+        try:
+            if stat.S_ISSOCK(os.lstat(self.server_address).st_mode):
+                os.unlink(self.server_address)
+        except OSError:
+            pass
+
+
+def tls_context(cert: str, key: str | None = None, client_ca: str | None = None):
+    """A server ssl.SSLContext: TLS 1.2 at least; with client_ca, client certificates are required (mTLS)."""
+    import ssl
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert, key)
+    if client_ca:
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(client_ca)
+    return context
+
+
+def unix_server(path: str, handler, mode: int = 0o600) -> PrefixwiseUnixHTTPServer:
+    """A server on a Unix socket at `path`, with `mode`. A socket file left by a server that is gone is removed;
+    anything else at that path (a live server's socket, a regular file) is refused, never removed. The socket is
+    made and given its mode in a private directory (0700) beside `path`, then renamed into place: no one can swap
+    in a symlink between making it and setting its mode."""
+    if os.path.lexists(path):
+        if not stat.S_ISSOCK(os.lstat(path).st_mode):
+            raise ValueError(f"{path} exists and is not a socket: not removed; pass another --unix-socket path")
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            probe.connect(path)
+        except (ConnectionRefusedError, FileNotFoundError):
+            os.unlink(path)  # stale: nothing listens on it
+        else:
+            raise ValueError(f"another server is listening on {path}")
+        finally:
+            probe.close()
+    import tempfile
+
+    folder = tempfile.mkdtemp(prefix=".prefixwise-sock-", dir=os.path.dirname(os.path.abspath(path)))
+    made = os.path.join(folder, "s")
+    try:
+        server = PrefixwiseUnixHTTPServer(made, handler)
+        os.chmod(made, mode)
+        os.rename(made, path)
+    except BaseException:
+        if os.path.lexists(made):
+            os.unlink(made)
+        raise
+    finally:
+        os.rmdir(folder)
+    server.server_address = path
+    return server
+
+
 def _role(proxy) -> str:
     if proxy.collect_only:
         return "collector"
     return "edge" if getattr(proxy.collector, "remote", False) else "proxy"
 
 
+def _auth_gauges(proxy) -> dict[str, tuple[str, float]]:
+    """Auth's counters (prefixwise.auth), when an authenticator is configured; the audit hook's, when one has it."""
+    if not proxy.auth.configured:
+        return {}
+    s = proxy.auth.stats
+    out = {"prefixwise_auth_errors_total": ("Requests refused because an authenticator raised (401 auth_error).",
+                                            s["auth_errors"])}
+    if proxy.auth.audited:
+        out.update({
+            "prefixwise_auth_audit_errors_total": ("Audit hook calls that raised (the request was served).",
+                                                   s["audit_errors"]),
+            "prefixwise_auth_audit_dropped_total": ("Audit events dropped: the hook fell too far behind.",
+                                                    s["audit_dropped"])})
+    return out
+
+
 def _transport_gauges(proxy) -> dict[str, tuple[str, float]]:
     """The record transport's counters, as Prometheus gauges: an edge's sender, a collector's ingest."""
     if getattr(proxy.collector, "remote", False):
         s = proxy.collector.stats()
-        return {"prefixwise_records_queued_total": ("Records handed to the sender.", s["queued"]),
+        return {**_auth_gauges(proxy),
+                "prefixwise_records_queued_total": ("Records handed to the sender.", s["queued"]),
                 "prefixwise_records_sent_total": ("Records the collector accepted.", s["sent"]),
                 "prefixwise_records_dropped_total": ("Records not delivered (queue full, or a batch failed).",
                                                      s["dropped"]),
@@ -2880,6 +3252,7 @@ def _transport_gauges(proxy) -> dict[str, tuple[str, float]]:
             "prefixwise_intake_copies_late_total": ("Copies judged after a later call (arrived past the window).",
                                                     i["late"]),
             "prefixwise_intake_copies_held": ("Copies held: waiting, or in the window.", i["held"])})
+    extra.update(_auth_gauges(proxy))
     return {**extra, "prefixwise_ingest_records_total": ("Records classified.", s["records"]),
             "prefixwise_ingest_failures_total": ("Failure records (no verdict).", s["failures"]),
             "prefixwise_ingest_duplicates_total": ("Records seen twice (retried batches), skipped.", s["duplicates"]),
@@ -2905,6 +3278,10 @@ def make_handler(proxy: PrefixwiseProxy):
             rewrites a leading "//" in self.path on some Python versions and not on others."""
             if not super().parse_request():
                 return False
+            self.connection.settimeout(self.timeout)  # the request has begun: the client's own timeout from here
+            requested = getattr(self.server, "requested", None)
+            if requested is not None:
+                requested(self.connection)
             words = self.requestline.split()
             target = origin_form(words[1] if len(words) > 1 else self.path)
             if target is None:
@@ -2925,28 +3302,109 @@ def make_handler(proxy: PrefixwiseProxy):
             self.end_headers()
             self.wfile.write(data)
 
-        def _authorized(self, bearer: bool = False) -> bool:
-            """With an auth token configured, every request but /health must
-            carry it in X-Prefixwise-Token (constant-time compare). /metrics also
-            takes it as Authorization: Bearer, which is how Prometheus sends it."""
-            token = getattr(proxy, "auth_token", None)
-            if not token:
+        _principal: auth.Principal | None = None  # who this request is from, once _authorize let it through
+        _upload_key: str | None = None  # the key whose upload slot this request's body holds (proxy.uploads)
+        _audited: bool = False  # this request went through _authorize: its outcome is an audit event
+        _status: int = 0
+
+        def send_response(self, code, message=None):
+            self._status = code
+            super().send_response(code, message)
+
+        def handle_one_request(self):
+            self._principal, self._audited, self._status, self._rule = None, False, 0, None
+            try:
+                # until the request line and headers are in (never longer than the client's own timeout)
+                self.connection.settimeout(min(HEADER_TIMEOUT, self.timeout))
+            except OSError:
+                pass
+            try:
+                super().handle_one_request()
+            finally:
+                self._uploaded()  # a route that never read its body
+                if self._audited and proxy.auth.audited:  # handed to the audit thread: never waited for
+                    p, rule = self._principal, self._rule
+                    # The route as the table writes it (no ids); a path only a wildcard matched, cut short.
+                    path = (rule.template if rule is not None and "*" not in rule.template
+                            else route(self.path)[0][:auth.AUDIT_PATH_CHARS])
+                    proxy.auth.audit(auth.AuditEvent(
+                        time=time.time(), key_id=p and p.key_id, org=p and p.org, via=p and p.via,
+                        method=self.command, path=path, status=self._status,
+                        remote_addr=None if getattr(self.server, "transport", "tcp") == "unix"
+                        else self.client_address[0]))
+
+        def _authorize(self, method: str, path: str, query: str = "") -> bool:
+            """Who is calling, and may they use this route (prefixwise.auth.route_for: one scope per route; an
+            org-bound key is held to its org). False, with the 401/403/429 sent, when not. /health is open."""
+            rule = self._rule = auth.route_for(method, path)
+            if rule.scope is None:
                 return True
-            given = self.headers.get("X-Prefixwise-Token") or ""
-            if not given and bearer:
-                auth = self.headers.get("Authorization") or ""
-                given = auth[7:] if auth[:7].lower() == "bearer " else ""
-            if hmac.compare_digest(given.encode(), token.encode()):
-                return True
-            self._json(401, _error(401, "missing or wrong X-Prefixwise-Token"))
-            return False
+            self._audited = True
+            if not rule.own and _unsafe_forward_path(self.path):
+                self._json(400, _error(400, "a forwarded path may not hold a backslash, an encoded slash or %, or a . or .. segment"))
+                return False
+            for name in ("X-Prefixwise-Token", "X-Prefixwise-Org"):  # which one counts would be a guess
+                if len(self.headers.get_all(name) or ()) > 1:
+                    self._json(400, _error(400, f"{name} is sent more than once"))
+                    return False
+            transport = getattr(self.server, "transport", "tcp")
+            request = auth.AuthRequest(
+                method=method, path=path,
+                # On a route forwarded to a provider, Authorization is the provider's: no authenticator sees it.
+                headers=auth.Headers(self.headers.items(), drop=() if rule.own else ("authorization",)),
+                transport=transport,
+                peer_cert=self.connection.getpeercert() if getattr(self.server, "mtls", False) else None,
+                remote_addr=None if transport == "unix" else self.client_address[0])
+            try:
+                self._principal = proxy.auth.authorize(request, rule, query)
+                if rule.org == "inference" and self._org is not None and not self._model_call(method, path):
+                    raise auth.AuthError(403, "route_not_allowed", "a key bound to an org reaches only model calls "
+                                                                   "(and GET /v1/models) upstream",
+                                         principal=self._principal)
+            except auth.AuthError as exc:
+                self._principal = exc.principal  # (who was refused, for the audit event; nothing else reads it)
+                self._refuse(exc)
+                return False
+            p = self._principal
+            if p is not None and p.via != "open" and self._has_body():
+                key = f"{p.via}:{p.key_id}"
+                if not proxy.uploads.enter(key):
+                    self.close_connection = True  # its body is not read
+                    self._refuse(auth.AuthError(429, "too_many_uploads",
+                                                f"this key is sending {proxy.uploads.cap} request bodies already",
+                                                retry_after=1, principal=p))
+                    return False
+                self._upload_key = key
+            return True
+
+        def _model_call(self, method: str, path: str) -> bool:
+            """A model call Prefixwise recognises (each provider's paths it judges), or GET /v1/models."""
+            if method == "GET":
+                return path == "/v1/models"
+            return method == "POST" and (path in CLASSIFIED_PATHS or google_route(path) is not None
+                                         or proxy.azure_route(path) is not None or proxy.gemini_route(path) is not None)
+
+        def _refuse(self, exc: auth.AuthError) -> None:
+            extra = {"Retry-After": str(max(1, math.ceil(exc.retry_after)))} if exc.retry_after is not None else {}
+            self._json(exc.status, _error(exc.status, exc.message, code=exc.code), extra)
+
+        def _refuse_org(self, exc: OrgMismatch) -> None:
+            """Records or copies naming another org than the caller's key: 403 org_mismatch, nothing taken."""
+            self._refuse(auth.org_mismatch(exc.bound, exc.detail))
+
+        @property
+        def _org(self) -> str | None:
+            """The org the caller's key is bound to, if any."""
+            return self._principal.org if self._principal is not None else None
 
         def _client_headers(self) -> dict[str, str]:
-            # Our internal query carrier can never be set by the client.
-            headers = {k.lower(): v for k, v in self.headers.items() if k.lower() != QUERY_KEY}
+            # Our internal carriers (the query, an org binding) can never be set by the client.
+            headers = {k.lower(): v for k, v in self.headers.items() if k.lower() not in (QUERY_KEY, ORG_BOUND_KEY)}
             _, query = route(self.path)
             if query:
                 headers[QUERY_KEY] = query
+            if self._org is not None:  # a key bound to an org owns what it sends, whatever the client says
+                headers[OWNER_HEADERS["org"]] = headers[ORG_BOUND_KEY] = self._org
             return headers
 
         def _read_body(self) -> bytes:
@@ -2954,26 +3412,44 @@ def make_handler(proxy: PrefixwiseProxy):
             (Envoy-based gateways do, e.g. Plano), by chunks. Reading only Content-Length there would
             forward an empty body. Raises ClientError on a malformed or oversized body; OSError when
             the client stalls or hangs up."""
-            codings = [t.strip().lower() for v in (self.headers.get_all("Transfer-Encoding") or [])
-                       for t in v.split(",") if t.strip()]
-            if codings:
-                if codings != ["chunked"]:  # a compressed body would reach the classifier undecoded
-                    raise ClientError("unsupported Transfer-Encoding: only chunked is accepted")
-                self.close_connection = True  # the connection's framing is ours to end
-                return _read_chunked(self.rfile, MAX_BODY_BYTES)
             try:
-                length = int(self.headers.get("Content-Length", 0) or 0)
-            except ValueError:
-                raise ClientError("Content-Length is not a number")
-            if length < 0:
-                raise ClientError("Content-Length is negative")
-            if length > MAX_BODY_BYTES:
-                raise BodyTooLarge(f"body larger than {MAX_BODY_BYTES} bytes")
-            return self.rfile.read(length)
+                codings = [t.strip().lower() for v in (self.headers.get_all("Transfer-Encoding") or [])
+                           for t in v.split(",") if t.strip()]
+                if codings:
+                    if codings != ["chunked"]:  # a compressed body would reach the classifier undecoded
+                        raise ClientError("unsupported Transfer-Encoding: only chunked is accepted")
+                    self.close_connection = True  # the connection's framing is ours to end
+                    return _read_chunked(_TimedBody(self.rfile, self.connection), MAX_BODY_BYTES)
+                try:
+                    length = int(self.headers.get("Content-Length", 0) or 0)
+                except ValueError:
+                    raise ClientError("Content-Length is not a number")
+                if length < 0:
+                    raise ClientError("Content-Length is negative")
+                if length > MAX_BODY_BYTES:
+                    raise BodyTooLarge(f"body larger than {MAX_BODY_BYTES} bytes")
+                return _TimedBody(self.rfile, self.connection).read(length)
+            except OSError:
+                self.close_connection = True  # stalled, too slow or gone: what is left of its body is not a request
+                raise
+            finally:
+                self._uploaded()
+                try:
+                    self.connection.settimeout(self.timeout)
+                except OSError:
+                    pass
+
+        def _has_body(self) -> bool:
+            return bool(self.headers.get("Transfer-Encoding")) or self.headers.get("Content-Length", "0").strip() \
+                not in ("", "0")
+
+        def _uploaded(self) -> None:
+            """The body is in (or never will be): the key's upload slot is free again."""
+            key, self._upload_key = self._upload_key, None
+            if key is not None:
+                proxy.uploads.leave(key)
 
         def _passthrough(self, method: str):
-            if not self._authorized():
-                return
             body = None
             if method in ("POST", "PUT", "PATCH"):
                 try:
@@ -2995,7 +3471,14 @@ def make_handler(proxy: PrefixwiseProxy):
                 self.wfile.write(data)
 
         def do_GET(self):
-            path, _ = route(self.path)
+            path, query = route(self.path)
+            if not self._authorize("GET", path, query):
+                return
+            if not self._rule.own:  # the provider's (the route table says; dispatch never second-guesses it)
+                if proxy.collect_only:
+                    return self._json(404, _error(404, "this is a collector (prefixwise collect): it has no "
+                                                      "upstream; point clients at an edge (prefixwise serve)"))
+                return self._passthrough("GET")
             if path == "/health":
                 health = {"ok": True, "mock": proxy.mock, "role": _role(proxy)}
                 # price rows this process found past their valid_until when pricing (also warned of on stderr)
@@ -3011,8 +3494,6 @@ def make_handler(proxy: PrefixwiseProxy):
                         health["intake"] = proxy.intake.stats()
                 return self._json(200, health)
             if path == "/metrics":
-                if not self._authorized(bearer=True):
-                    return
                 ev = proxy.engine_events
                 data = proxy.metrics.render(proxy.engine, ev.snapshot() if ev else None,
                                             gauges=_transport_gauges(proxy)).encode()
@@ -3021,8 +3502,6 @@ def make_handler(proxy: PrefixwiseProxy):
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
-                return
-            if not self._authorized():
                 return
             if path == "/engine":
                 ev = proxy.engine_events
@@ -3034,7 +3513,7 @@ def make_handler(proxy: PrefixwiseProxy):
                     return
             if path.startswith(api.PREFIX + "/") or path == api.PREFIX:
                 try:
-                    return self._json(*api.get(proxy, path, route(self.path)[1]))
+                    return self._json(*api.get(proxy, path, query, org=self._org))
                 except Exception as exc:  # never drop the connection; never echo internals
                     print(f"prefixwise: internal error on {path}: {type(exc).__name__}", file=sys.stderr)
                     return self._json(500, _error(500, "internal error in the Prefixwise API"))
@@ -3042,13 +3521,10 @@ def make_handler(proxy: PrefixwiseProxy):
                 return self._json(200, json.loads(proxy.ledger.to_json()))
             if path.startswith("/requests/"):
                 row = proxy.ledger.get_request(path[len("/requests/"):])
-                if row is None:
+                if row is None or (self._org is not None and row.get("org") != self._org):
                     return self._json(404, _error(404, "unknown request id (or not recorded yet)"))
                 return self._json(200, row)
-            if proxy.collect_only:
-                return self._json(404, _error(404, "this is a collector (prefixwise collect): it has no upstream; "
-                                                  "point clients at an edge (prefixwise serve)"))
-            return self._passthrough("GET")
+            return self._json(404, _error(404, f"no such endpoint: {path}"))  # (none: every own GET is above)
 
         def _no_ledger_here(self) -> bool:
             """An edge with a remote collector has no ledger: say where it is (409), once per call."""
@@ -3059,7 +3535,9 @@ def make_handler(proxy: PrefixwiseProxy):
             return False
 
         def do_HEAD(self):
-            path, _ = route(self.path)
+            path, query = route(self.path)
+            if not self._authorize("HEAD", path, query):
+                return
             if path == "/health":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -3068,6 +3546,9 @@ def make_handler(proxy: PrefixwiseProxy):
             return self._passthrough("HEAD")
 
         def do_DELETE(self):
+            path, query = route(self.path)
+            if not self._authorize("DELETE", path, query):
+                return
             return self._passthrough("DELETE")
 
         def _read_json(self):
@@ -3084,8 +3565,12 @@ def make_handler(proxy: PrefixwiseProxy):
                                                   f"{_role(proxy)}: send copies to the collector"))
             try:
                 data = self._read_body()
-                from .intake import parse_copies
+                from .intake import bind_org, parse_copies
                 copies = parse_copies(data)
+                if self._org is not None:
+                    bind_org(copies, self._org)  # before any is queued: refused whole, or all the key's org
+            except OrgMismatch as exc:
+                return self._refuse_org(exc)
             except ClientError as exc:
                 code = 413 if isinstance(exc, BodyTooLarge) else 400
                 return self._json(code, _error(code, str(exc)))
@@ -3095,13 +3580,13 @@ def make_handler(proxy: PrefixwiseProxy):
             except OSError:
                 self.close_connection = True
                 return
-            return self._json(202, proxy.intake.offer(copies))
+            return self._json(202, proxy.intake.offer(copies, bound=self._org))
 
         def do_POST(self):
-            path, _ = route(self.path)
-            if path.startswith(api.PREFIX + "/"):
-                if not self._authorized():
-                    return
+            path, query = route(self.path)
+            if not self._authorize("POST", path, query):
+                return
+            if path == api.PREFIX or path.startswith(api.PREFIX + "/"):  # Prefixwise's own: never forwarded
                 if path == api.PREFIX + "/copies":
                     return self._copies()
                 if path == api.PREFIX + "/ingest" and getattr(proxy.collector, "remote", False):
@@ -3110,7 +3595,9 @@ def make_handler(proxy: PrefixwiseProxy):
                 if path != api.PREFIX + "/ingest" and path != api.PREFIX + "/explain" and self._no_ledger_here():
                     return
                 try:
-                    return self._json(*api.post(proxy, path, self._read_json()))
+                    return self._json(*api.post(proxy, path, self._read_json(), org=self._org))
+                except OrgMismatch as exc:
+                    return self._refuse_org(exc)
                 except ClientError as exc:
                     code = 413 if isinstance(exc, BodyTooLarge) else 400
                     return self._json(code, _error(code, str(exc)))
@@ -3131,8 +3618,6 @@ def make_handler(proxy: PrefixwiseProxy):
                     and proxy.azure_route(path) is None and proxy.gemini_route(path) is None):
                 # Not analysed (count_tokens, files, batches, ...): forwarded unchanged.
                 return self._passthrough("POST")
-            if not self._authorized():
-                return
             if path == "/tasks" and self._no_ledger_here():
                 return
             try:
@@ -3346,9 +3831,21 @@ def make_handler(proxy: PrefixwiseProxy):
     return Handler
 
 
-def _client_url(host: str, port: int) -> str:
+def _client_url(host: str, port: int, tls: bool = False) -> str:
     """The address a client on this machine reaches a server bound to `host` at."""
-    return f"http://{'127.0.0.1' if host in ('', '0.0.0.0', 'localhost') else host}:{port}"
+    return f"{'https' if tls else 'http'}://{'127.0.0.1' if host in ('', '0.0.0.0', 'localhost') else host}:{port}"
+
+
+def _auth_summary(chain, keys_file: str | None, unix_socket: str | None) -> str:
+    """The banner's auth line: what a caller must send, in the order it is tried."""
+    parts = [f"plugin {type(p).__name__}" for p in chain.plugins]
+    if chain.keys is not None:
+        parts.append(f"keys file {keys_file} ({chain.keys.count} key{'s' if chain.keys.count != 1 else ''})")
+    if chain.legacy is not None:
+        parts.append("PREFIXWISE_AUTH_TOKEN")
+    if parts:
+        return "X-Prefixwise-Token (or Bearer on Prefixwise's own routes): " + ", then ".join(parts)
+    return f"none: the socket file's permissions ({unix_socket})" if unix_socket else "none"
 
 
 def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None = None,
@@ -3358,11 +3855,17 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
           engine: str | None = None, kv_events: str | None = None, full_attention: bool | None = None,
           otel: bool | str | None = None, collector_url: str | None = None, collect_only: bool = False,
           ready=None, log_url: str | None = None, log_partitions: str | None = None,
-          sinks: list[str] | None = None, intake_workers: int | str = 1):
+          sinks: list[str] | None = None, intake_workers: int | str = 1, keys_file: str | None = None,
+          auth_plugins: list[str] | None = None, tls_cert: str | None = None, tls_key: str | None = None,
+          tls_client_ca: str | None = None, unix_socket: str | None = None, unix_socket_mode: int = 0o600):
     """Run the proxy until interrupted. Settings fall back to PREFIXWISE_* env vars.
     collect_only: `prefixwise collect`, a collector with no upstream; with log_url it also reads the
     record log's partitions (log_partitions: '0-7'; default all). ready: called with the bound port
-    once the server listens (tests). sinks: URLs (prefixwise.sinks) that receive a copy of every row."""
+    once the server listens (tests). sinks: URLs (prefixwise.sinks) that receive a copy of every row.
+    Auth (prefixwise.auth): auth_plugins (entry point names or module:callable), keys_file (default
+    $PREFIXWISE_KEYS_FILE) and auth_token ($PREFIXWISE_AUTH_TOKEN), tried in that order. tls_cert / tls_key serve
+    TLS; tls_client_ca also requires client certificates. unix_socket: listen there (mode unix_socket_mode)
+    instead of on host:port."""
     hmac_key = os.environ.get("PREFIXWISE_HMAC_KEY")
     ledger_path = ledger_path or os.environ.get("PREFIXWISE_LEDGER_PATH", ":memory:")
     # mock stays None when not asked for, so the proxy's own default applies: mock when no upstream is set.
@@ -3395,31 +3898,102 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
         # Prefixwise is the application here: it sets up the exporter
         from .otel import install_provider
         otel_where = install_provider()
+    plugins = []
+    for name in auth_plugins or ():
+        try:
+            plugins.append(auth.load_plugin(name))
+        except auth.PluginError as exc:
+            raise SystemExit(f"prefixwise: --auth-plugin {name}: could not load it ({exc})") from None
+    keys_file = keys_file or os.environ.get("PREFIXWISE_KEYS_FILE") or None
+    keys = None
+    if keys_file:
+        from .keyfile import KeyFile, KeyFileError
+        try:
+            keys = KeyFile(keys_file)
+        except KeyFileError as exc:
+            raise SystemExit(f"prefixwise: --keys-file: {exc}") from None
+        warning = keys.mode_warning()
+        if warning:
+            print(f"prefixwise: {warning}", file=sys.stderr, flush=True)
+    proxy.auth = auth.Chain(plugins=plugins, keys=keys)
     proxy.auth_token = auth_token or os.environ.get("PREFIXWISE_AUTH_TOKEN") or None
-    exposed = not _is_loopback(host)
-    if exposed and collect_only and not proxy.auth_token and not allow_unauthenticated:
+    if (tls_key or tls_client_ca) and not tls_cert:
+        raise SystemExit("prefixwise: --tls-key and --tls-client-ca need --tls-cert")
+    if unix_socket and tls_cert:
+        raise SystemExit("prefixwise: --unix-socket serves plain HTTP on the socket file; drop --tls-cert")
+    if not 0 <= unix_socket_mode <= 0o777:
+        raise SystemExit(f"prefixwise: --unix-socket-mode {unix_socket_mode:o} is not a file mode (0 to 777)")
+    authed = proxy.auth.configured
+    exposed = not unix_socket and not _is_loopback(host)
+    if exposed and collect_only and not authed and not allow_unauthenticated:
         # Anyone who can reach the port could write rows into the fleet's ledger.
         raise SystemExit(
-            f"prefixwise: refusing to collect on {host} with no auth token: anyone who can reach the port could "
-            "write records. Set PREFIXWISE_AUTH_TOKEN (edges send it as PREFIXWISE_COLLECTOR_TOKEN), bind to "
-            "127.0.0.1, or pass --allow-unauthenticated.")
-    if exposed and not proxy.auth_token and proxy.api_key and not proxy.mock and not allow_unauthenticated:
+            f"prefixwise: refusing to collect on {host} with no credential: anyone who can reach the port could "
+            "write records. Pass --keys-file (keys with the ingest scope: prefixwise keys new) or --auth-plugin, or "
+            "set PREFIXWISE_AUTH_TOKEN (edges send it as PREFIXWISE_COLLECTOR_TOKEN); or bind to 127.0.0.1, or pass "
+            "--allow-unauthenticated.")
+    if exposed and not authed and proxy.api_key and not proxy.mock and not allow_unauthenticated:
         # Anyone who can reach the port would spend this key.
         raise SystemExit(
-            f"prefixwise: refusing to listen on {host} with PREFIXWISE_API_KEY set and no auth token: "
-            "anyone who can reach the port could spend your key. Set PREFIXWISE_AUTH_TOKEN (clients send it "
-            "as X-Prefixwise-Token), bind to 127.0.0.1, or pass --allow-unauthenticated.")
-    server = PrefixwiseHTTPServer((host, port), make_handler(proxy))
+            f"prefixwise: refusing to listen on {host} with PREFIXWISE_API_KEY set and no credential: "
+            "anyone who can reach the port could spend your key. Pass --keys-file (prefixwise keys new) or "
+            "--auth-plugin, or set PREFIXWISE_AUTH_TOKEN (clients send it as X-Prefixwise-Token); or bind to "
+            "127.0.0.1, or pass --allow-unauthenticated.")
+    if exposed and not tls_cert:
+        print(f"prefixwise: WARNING: listening on {host} without TLS: tokens, keys and requests travel in clear "
+              "text. Pass --tls-cert and --tls-key, or put a TLS proxy in front.", file=sys.stderr, flush=True)
+    if unix_socket:
+        server = unix_server(unix_socket, make_handler(proxy), unix_socket_mode)
+        where = f"unix:{unix_socket}"
+        if unix_socket_mode & 0o077 and not authed:
+            print(f"prefixwise: WARNING: the socket {unix_socket} is mode {unix_socket_mode:04o} with no keys: "
+                  "every local user who can open it has every scope (model calls with this server's key, the "
+                  "ledger, ingest). Pass --keys-file, or keep the mode 600.", file=sys.stderr, flush=True)
+    else:
+        server = PrefixwiseHTTPServer((host, port), make_handler(proxy))
+        where = f"{'https' if tls_cert else 'http'}://{host}:{server.server_address[1]}"
+    server.per_ip_cap = (int(_PER_IP_SETTING) if _PER_IP_SETTING is not None
+                         else MAX_CONNECTIONS_PER_IP_EXPOSED if exposed else 0)
+    if tls_cert:
+        try:
+            server.use_tls(tls_context(tls_cert, tls_key, tls_client_ca), mtls=bool(tls_client_ca))
+        except (OSError, ValueError) as exc:  # ssl.SSLError is an OSError
+            server.server_close()
+            raise SystemExit(f"prefixwise: TLS: cannot load the certificate, key or client CA ({exc})") from None
+    # SIGTERM (docker stop, systemd, Kubernetes): stop accepting, let in-flight
+    # requests and streams finish, then exit. As PID 1 in a container an
+    # unhandled SIGTERM is ignored and the runtime SIGKILLs mid-stream.
+    # SIGHUP: read the key file again. Both are set before anything says the server is up.
+    import signal
+
+    def _stop(signum, frame):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    def _reload_keys(signum, frame):  # off the signal handler
+        threading.Thread(target=proxy.auth.reload, name="prefixwise-keys-reload", daemon=True).start()
+
+    try:
+        signal.signal(signal.SIGTERM, _stop)
+        if keys is not None and hasattr(signal, "SIGHUP"):  # (without a key file, SIGHUP does what it always did)
+            signal.signal(signal.SIGHUP, _reload_keys)
+    except ValueError:  # not the main thread (embedded use)
+        pass
+    tls_line = (None if not tls_cert else
+                "TLS 1.2+, client certificates required (mTLS)" if tls_client_ca else "TLS 1.2+")
+    auth_line = _auth_summary(proxy.auth, keys_file, unix_socket)
+    if exposed and not authed:
+        auth_line += "  (WARNING: listening beyond localhost without a token)"
     if ready is not None:
-        ready(server.server_address[1])
+        ready(server.server_address[1] if not unix_socket else unix_socket)
     if not quiet and collect_only:
-        print(f"Prefixwise collector on http://{host}:{server.server_address[1]}")
+        print(f"Prefixwise collector on {where}")
         print(f"  ledger:   {ledger_path}")
         for sink in proxy.ledger.sinks:
             print(f"  sink:     {sink.name}")
         print(f"  prices:   {len(proxy.prices.models)} models, table of {proxy.prices.as_of}")
-        print(f"  auth:     {'X-Prefixwise-Token required' if proxy.auth_token else 'none'}"
-              + ("  (WARNING: listening beyond localhost without a token)" if exposed and not proxy.auth_token else ""))
+        print(f"  auth:     {auth_line}")
+        if tls_line:
+            print(f"  tls:      {tls_line}")
         if proxy.log_consumer is not None:
             lc = proxy.log_consumer
             print(f"  log:      {lc.name}, partitions {lc.partitions[0]}-{lc.partitions[-1]} of "
@@ -3438,7 +4012,7 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
         target = "MOCK upstream (synthetic usage, no API calls)" if proxy.mock else proxy.upstream_url
         if proxy.mock and proxy.upstream_url:  # asked for by --mock or PREFIXWISE_MOCK_UPSTREAM=1
             target += f"; {_no_userinfo(proxy.upstream_url)} is not used"
-        print(f"Prefixwise proxy on http://{host}:{server.server_address[1]}")
+        print(f"Prefixwise proxy on {where}")
         print(f"  upstream: {target}")
         if proxy.mock and proxy.api_key and not mock and os.environ.get("PREFIXWISE_MOCK_UPSTREAM") != "1":
             print("  WARNING:  PREFIXWISE_API_KEY is set but no upstream is: answering with mock responses. "
@@ -3467,8 +4041,9 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
                 print(f"  note:     {note}")
             flag = "--enable-cache-report" if proxy.engine == "sglang" else "--enable-prompt-tokens-details"
             print(f"  note:     start {proxy.engine} with {flag}, or every turn looks like a miss")
-        print(f"  auth:     {'X-Prefixwise-Token required' if proxy.auth_token else 'none'}"
-              + ("  (WARNING: listening beyond localhost without a token)" if exposed and not proxy.auth_token else ""))
+        print(f"  auth:     {auth_line}")
+        if tls_line:
+            print(f"  tls:      {tls_line}")
         if proxy.spans is not None:
             print(f"  otel:     a span per request ({proxy.spans.mode}) -> {otel_where}")
         if not os.environ.get("PREFIXWISE_HMAC_KEY"):
@@ -3476,20 +4051,11 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
                   "cannot be guessed")
         print("  POST /v1/chat/completions  POST /v1/responses  POST /v1/messages  POST /tasks")
         print("  GET  /ledger  GET /requests/<id>  GET /metrics  GET /health  GET /api/v1")
-        here = _client_url(host, server.server_address[1])
-        print(f"  clients:  OPENAI_BASE_URL={here}/v1  ANTHROPIC_BASE_URL={here}", flush=True)
-    # SIGTERM (docker stop, systemd, Kubernetes): stop accepting, let in-flight
-    # requests and streams finish, then exit. As PID 1 in a container an
-    # unhandled SIGTERM is ignored and the runtime SIGKILLs mid-stream.
-    import signal
-
-    def _stop(signum, frame):
-        threading.Thread(target=server.shutdown, daemon=True).start()
-
-    try:
-        signal.signal(signal.SIGTERM, _stop)
-    except ValueError:  # not the main thread (embedded use)
-        pass
+        if unix_socket:
+            print(f"  clients:  curl --unix-socket {unix_socket} http://localhost/health", flush=True)
+        else:
+            here = _client_url(host, server.server_address[1], tls=bool(tls_cert))
+            print(f"  clients:  OPENAI_BASE_URL={here}/v1  ANTHROPIC_BASE_URL={here}", flush=True)
     if proxy.log_consumer is not None:
         proxy.log_consumer.start()  # replays its partitions, then reads them
     try:
@@ -3502,6 +4068,7 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
         if left and not quiet:
             print(f"prefixwise: stopped with {left} request(s) still in flight", file=sys.stderr)
         server.server_close()
+        proxy.auth.close()
         proxy.close()  # records still on their way to a remote collector
 
 
