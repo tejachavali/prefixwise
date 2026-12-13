@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.16.1: Unreleased
+## 0.16.1: 2026-12-13
 
 **Security:**
 
