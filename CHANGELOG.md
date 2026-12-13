@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+**Security:**
+
+- **The proxy could send a request, with the provider key, to a host other than the configured upstream.** `prefixwise serve` (and `prefixwise run`) built the upstream URL by appending the client's request-target to the upstream URL, and accepted a request-target that did not start with "/". Such a target could change the host of that URL, and the request went there with `PREFIXWISE_API_KEY` (or the client's own credentials). Anyone who could send requests to the proxy could do this: any local process when it listens on localhost without `PREFIXWISE_AUTH_TOKEN`, or any client that has the token. Affected: 0.3.0 to 0.16.0. Now a request-target that is not a path starting with "/" (origin-form) is answered 400 before routing or auth, and every upstream URL (pass-through, the OpenAI, Anthropic, Azure, Google Cloud and Gemini routes, and the engine endpoints) must have the configured upstream's scheme, host and port, or the request is answered 400 and not sent. Upgrade every `serve` and `run`; `collect` and the other edges never forwarded a client's path.
+
 **Before you upgrade** (from 0.16.0):
 
+- **Request paths:** a request-target that is not origin-form (absolute-form `http://host/path`, authority-form `host:port`, `*`, or any target that does not start with "/") and a path that contains a backslash are answered 400. A path that starts with "//" is read as starting with one "/" on every Python version, as Python 3.11 and later already did.
 - **Records on the wire:** when an Anthropic request's last cache marker sits on a content block that is not its message's last, the edge sends one more entry in that message block's `volatile` list, `head:<64 hex>`: a digest of the message's hashes as cut after the marked block, never text. A 0.16.0 collector accepts such a record and ignores the entry (it judges that message whole, as before); upgrade the collector to get the fix below for records from edges.
 
 - **Records on the wire:** an edge under load may send a record with `shed` (a number above 0, at most 1) and no prompt blocks. A 0.16.0 collector refuses such a record (the turn is lost, counted as rejected); upgrade the collector before the edges, as for `session_shared`. Judged records do not carry the field.

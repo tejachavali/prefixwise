@@ -1151,7 +1151,7 @@ class PrefixwiseProxy:
         base = self._engine_base()
         headers = self._engine_auth()
         try:
-            req = urllib.request.Request(base + "/kv_event_sources", headers=headers)
+            req = urllib.request.Request(nofollow.join(base, "/kv_event_sources"), headers=headers)
             with nofollow.urlopen(req, timeout=5) as r:
                 info = json.loads(r.read())
         except (OSError, ValueError) as exc:
@@ -1186,7 +1186,7 @@ class PrefixwiseProxy:
             return  # the in-process middleware: no server to ask
         headers = self._engine_auth()
         try:
-            req = urllib.request.Request(base + "/server_info", headers=headers)
+            req = urllib.request.Request(nofollow.join(base, "/server_info"), headers=headers)
             with nofollow.urlopen(req, timeout=5) as r:
                 info = json.loads(r.read())
         except (OSError, ValueError):
@@ -1217,7 +1217,7 @@ class PrefixwiseProxy:
         base = self._engine_base()
         headers = self._engine_auth()
         try:
-            req = urllib.request.Request(base + "/server_info", headers=headers)
+            req = urllib.request.Request(nofollow.join(base, "/server_info"), headers=headers)
             with nofollow.urlopen(req, timeout=5) as r:
                 info = json.loads(r.read())
         except (OSError, ValueError) as exc:
@@ -2256,7 +2256,12 @@ class PrefixwiseProxy:
         # APIs document theirs that way) takes the path without its own /v1, never /v1/v1/...
         if (key in self.versioned or base.rstrip("/").endswith("/v1")) and path.startswith("/v1/"):
             path = path[3:]
-        return base.rstrip("/") + path
+        # Scheme, host and port are the base's, whatever the path (serve refuses a request-target that is
+        # not origin-form before this; an embedder of this class may not): otherwise nothing is sent.
+        try:
+            return nofollow.join(base, path)
+        except nofollow.OffBase as exc:
+            raise ClientError(str(exc)) from None
 
     def passthrough(self, method: str, raw_path: str, body: bytes | None,
                     client_headers: dict[str, str]) -> tuple[int, str, bytes]:
@@ -2293,8 +2298,11 @@ class PrefixwiseProxy:
                 headers["authorization"] = f"Bearer {self.api_key}"
         if anthropic and not vertex:
             headers.setdefault("anthropic-version", ANTHROPIC_VERSION)
-        req = urllib.request.Request(self.target("anthropic" if anthropic else "openai", raw_path),
-                                     method=method, data=body or None, headers=headers)
+        try:
+            url = self.target(provider, raw_path)
+        except ClientError as exc:
+            return 400, "application/json", json.dumps(_error(400, str(exc))).encode()
+        req = urllib.request.Request(url, method=method, data=body or None, headers=headers)
         try:
             with nofollow.urlopen(req, timeout=UPSTREAM_TIMEOUT) as resp:
                 self._upstream.headers = relay_headers(resp.headers)
@@ -2772,6 +2780,19 @@ def azure_route(path: str) -> dict | None:
     return {"kind": "azure", "path": path, "provider": known[0], "api": known[1], "deployment": deployment}
 
 
+def origin_form(target: str) -> str | None:
+    """The request-target as a path on the upstream, or None when it is not one. Only origin-form is taken
+    (RFC 9112 3.2.1: "/", the path, an optional query): the target is appended to the upstream URL, and one
+    with no leading "/" (`7:443/x`, `.example.com/x`, `@host/x`, absolute-form `http://host/x`,
+    authority-form `host:port`, asterisk-form `*`) would name another host, which the provider key would go
+    to. A backslash in the path is refused too (some URL parsers read it as "/"). A leading run of "/" is one
+    "/", as http.server makes it on Python 3.11+, here on every version."""
+    path, sep, query = target.partition("?")
+    if not path.startswith("/") or "\\" in path:
+        return None
+    return "/" + path.lstrip("/") + sep + query
+
+
 def route(raw_path: str) -> tuple[str, str]:
     """(path, query): the query string split off, and /messages-style
     paths mapped to their /v1 form."""
@@ -2877,6 +2898,22 @@ def make_handler(proxy: PrefixwiseProxy):
 
         def log_message(self, *args):  # keep test output clean
             pass
+
+        def parse_request(self):
+            """http.server's parsing, then the request-target: origin-form only (`origin_form`), answered 400
+            before any routing, auth or forwarding. Read from the request line as sent, since http.server
+            rewrites a leading "//" in self.path on some Python versions and not on others."""
+            if not super().parse_request():
+                return False
+            words = self.requestline.split()
+            target = origin_form(words[1] if len(words) > 1 else self.path)
+            if target is None:
+                self.close_connection = True
+                self._json(400, _error(400, 'the request-target must be a path that starts with "/" '
+                                            "(origin-form): Prefixwise forwards it to its configured upstream"))
+                return False
+            self.path = target
+            return True
 
         def _json(self, code: int, payload: dict, extra_headers: dict | None = None):
             data = json.dumps(payload).encode()
