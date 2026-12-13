@@ -1236,7 +1236,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--tls-cert", metavar="FILE", help="serve HTTPS with this certificate (PEM; TLS 1.2 or later)")
         p.add_argument("--tls-key", metavar="FILE", help="the certificate's private key (PEM), if not in --tls-cert")
         p.add_argument("--tls-client-ca", metavar="FILE",
-                       help="require client certificates signed by this CA (mTLS); a key with a cert_subject then "
+                       help="require client certificates signed by this CA (mTLS); a key with a cert_cn or cert_dn then "
                             "needs no token")
         p.add_argument("--unix-socket", metavar="PATH",
                        help="listen on this Unix socket instead of a port, for a sidecar: the file's permissions are "

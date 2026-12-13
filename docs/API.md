@@ -185,7 +185,9 @@ every provider path and method this way, with `PREFIXWISE_API_KEY` when it is se
 reading stored responses, the provider's admin endpoints. Give `proxy` only to callers you would give that key.
 
 **Org binding.** A key that an auth plugin binds to an org (the key file has no org field: its keys are bound to
-none) is held to that org, by the route's `org` rule above:
+none) is held to that org, by the route's `org` rule above. The org must be a label, as a row stores it (at most 64
+letters, digits, `_`, `.` or `-`); a plugin that returns any other org gets that request a 401 `auth_error`, as when it
+raises:
 
 - `filter`: only that org's rows are read; an `org=` naming another org is 403 `org_mismatch`.
 - `bind`: records and copies that name no org get the key's; a request with one that names another org (a copy's

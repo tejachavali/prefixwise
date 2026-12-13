@@ -1882,3 +1882,54 @@ def test_an_edge_with_a_remote_collector_keeps_each_org_s_conversation_state_its
     assert remote.chain_parent(scoped("acme", "s"), lane_of("acme"), identity, False, None) == "resp_acme"
     assert remote.chain_parent("s", lane_of(None), identity, False, None) is None
     assert remote.chain_parent(scoped("globex", "s"), lane_of("globex"), identity, False, None) is None
+
+
+def test_a_new_connection_refused_at_its_address_cap_closes_no_other_client_s(monkeypatch):
+    # ponytail-review: an address at its own cap with every connection busy had its new connection refused, but the
+    # global step still closed another address's idle connection for nothing.
+    import collections
+
+    import prefixwise.proxy as proxy_mod
+
+    class Fake(proxy_mod._Serving):
+        def __init__(self):
+            self.active, self._active_lock = 0, threading.Lock()
+            self._conns, self.shed_connections, self.refused_connections = collections.OrderedDict(), 0, 0
+            self.per_ip_cap, self.refused = 2, []
+
+        def shutdown_request(self, request):
+            self.refused.append(request)
+
+    monkeypatch.setattr(proxy_mod, "MAX_CONNECTIONS", 4)
+    server, pairs = Fake(), [socket.socketpair() for _ in range(5)]
+    try:
+        (a1, _), (a2, _), (b1, _), (b2, _), (a3, _) = pairs
+        for conn, peer, busy in ((a1, "A", True), (a2, "A", True), (b1, "B", False), (b2, "B", True)):
+            server._conns[conn] = [peer, busy]
+        server.process_request(a3, ("A", 1))
+        assert server.refused == [a3]
+        assert b1 in server._conns and not closed(b1), "another client's idle connection was closed"
+    finally:
+        for x, y in pairs:
+            x.close()
+            y.close()
+
+
+@pytest.mark.parametrize("org", ["Acme Corp", "a" * 65, "acme/eu", ""])
+def test_a_plugin_org_that_is_not_a_label_is_refused_not_dropped_from_its_rows(org):
+    # ponytail-review: a proxied row keeps only an org that is a label (records.owner_label), but an ingested record
+    # took the principal's org as given, so "Acme Corp" had its ingested rows and not its proxied ones. Such an org
+    # is the authenticator's mistake: 401 auth_error, as when it raises.
+    from prefixwise.auth import AuthError, AuthRequest, Chain, Headers, Principal, route_for
+
+    class Plugin:
+        def authenticate(self, request):
+            return Principal("k", frozenset({"ingest"}), org=org, via="plugin", subject="k")
+
+    chain = Chain(plugins=[Plugin()])
+    request = AuthRequest(method="POST", path="/api/v1/ingest", headers=Headers([]), transport="tcp",
+                          peer_cert=None, remote_addr="127.0.0.1")
+    with pytest.raises(AuthError) as raised:
+        chain.authorize(request, route_for("POST", "/api/v1/ingest"))
+    assert (raised.value.status, raised.value.code) == (401, "auth_error")
+    assert chain.stats["auth_errors"] == 1

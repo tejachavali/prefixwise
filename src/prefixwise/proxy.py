@@ -3033,7 +3033,7 @@ class _Serving:
         with self._active_lock:
             if self.per_ip_cap > 0 and sum(1 for a, _ in self._conns.values() if a == peer) >= self.per_ip_cap:
                 shed.append(self._idle(peer))
-            if len(self._conns) - len([c for c in shed if c is not None]) >= MAX_CONNECTIONS:
+            if None not in shed and len(self._conns) - len(shed) >= MAX_CONNECTIONS:  # (refused: close no one)
                 shed.append(self._idle())
             refused = None in shed
             for conn in shed:

@@ -48,6 +48,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 from urllib.parse import parse_qs
 
+from .records import owner_label
+
 if TYPE_CHECKING:
     from .keyfile import KeyFile
 
@@ -309,6 +311,10 @@ OPEN = Principal("open", SCOPES, via="open")
 UNIX = Principal("unix", SCOPES, via="unix")
 
 
+class OrgNotALabel(ValueError):
+    """An authenticator bound a caller to an org that is not a plain label (records.owner_label)."""
+
+
 @dataclass
 class Chain:
     """The authenticators in order: plugins, then the key file, then the legacy token. The first Principal wins.
@@ -358,6 +364,8 @@ class Chain:
         for authenticator in self.authenticators:
             try:
                 principal = authenticator.authenticate(request)
+                if principal is not None and principal.org is not None and owner_label(principal.org) is None:
+                    raise OrgNotALabel  # rows keep only a label (records.LABEL): its proxied rows would lose the org
             except AuthError:
                 raise
             except Exception as exc:  # noqa: BLE001 - a broken authenticator refuses the request; serving goes on
