@@ -45,9 +45,8 @@ import threading
 import time
 
 from . import __version__
-from .gateway_import import HEADER_KEYS, Replay, entry_of, owner_headers, pipeline
-from .records import OrgMismatch
-from .records import valid_edge
+from .gateway_import import Replay, entry_of, headers_key, owner_headers, pipeline
+from .records import OrgMismatch, valid_edge
 
 PATH = "/api/v1/copies"
 EDGE = f"prefixwise-intake/{__version__}"  # the edge a copy's row is recorded as (GLOSSARY.md: Edge, Intake)
@@ -134,21 +133,19 @@ def bind_org(copies: list, org: str) -> None:
 
 
 def _logged_headers(raw: dict) -> dict:
-    """The headers dict gateway_import reads from a copy (the first of HEADER_KEYS it finds), its owner's org header
-    taken out in every spelling; a new one, at `request_headers`, when it has none."""
+    """The headers dict gateway_import reads from a copy (headers_key), its owner's org header taken out in every
+    spelling; a new one, at `request_headers`, when it has none."""
     from .proxy import OWNER_HEADERS
 
-    for name in HEADER_KEYS:
-        spelled = [k for k in raw if str(k).lower() == name]
-        if spelled and raw[spelled[-1]] is not None:  # (as gateway_import._get reads them: the last spelling)
-            if not isinstance(raw[spelled[-1]], dict):
-                raw[spelled[-1]] = {}  # (headers that are not an object are not read at all)
-            logged = raw[spelled[-1]]
-            for k in [k for k in logged if str(k).lower() == OWNER_HEADERS["org"]]:
-                del logged[k]
-            return logged
-    raw["request_headers"] = {}
-    return raw["request_headers"]
+    key = headers_key(raw)
+    if key is None:
+        key = "request_headers"
+    if not isinstance(raw.get(key), dict):
+        raw[key] = {}  # (headers that are not an object are not read at all)
+    logged = raw[key]
+    for k in [k for k in logged if str(k).lower() == OWNER_HEADERS["org"]]:
+        del logged[k]
+    return logged
 
 
 class Intake:

@@ -58,12 +58,23 @@ STATUS_KEYS = ("status", "status_code")
 EDGE = "import-gateway"  # the edge an imported row is recorded as (GLOSSARY.md: Edge)
 
 
+def headers_key(raw: dict):
+    """The key of `raw` its logged headers are read from: the first of HEADER_KEYS it has with a value (in any letter
+    case; of several spellings of one name, the last), or None."""
+    for name in HEADER_KEYS:
+        spelled = [k for k in raw if str(k).lower() == name]
+        if spelled and raw[spelled[-1]] is not None:
+            return spelled[-1]
+    return None
+
+
 def owner_headers(raw: dict) -> dict:
     """The logged request headers, lower-cased (a header logged as null is no header), with the owner's (team, org,
     project) taken from the entry's own fields where the headers name none: replayed through the proxy, which reads
     and checks them (proxy.owner_of). Never the server's own carrier of an org binding (proxy.ORG_BOUND_KEY)."""
     from .proxy import ORG_BOUND_KEY, OWNER_HEADERS
-    logged = _get(raw, HEADER_KEYS)
+    key = headers_key(raw)
+    logged = raw[key] if key is not None else None
     headers = ({str(k).lower(): str(v) for k, v in logged.items() if v is not None and str(k).lower() != ORG_BOUND_KEY}
                if isinstance(logged, dict) else {})
     for name, header in OWNER_HEADERS.items():

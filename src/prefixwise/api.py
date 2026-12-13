@@ -2,7 +2,8 @@
 
 Every number comes from prefixwise.metrics, the same definitions the CLI uses.
 Served by `prefixwise serve` under /api/v1, behind the same keys as the proxy: each
-route needs one scope (prefixwise.auth.ROUTES). Responses are JSON; errors are {"error": {"message": ...}} with a 4xx.
+route needs one scope (prefixwise.auth.ROUTES). Responses are JSON; errors are
+{"error": {"message": ...}} with a 4xx.
 
     GET  /api/v1/metrics                       the catalog: metrics, dimensions, filters
     GET  /api/v1/summary                       every metric, whole ledger or a window

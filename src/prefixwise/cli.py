@@ -250,7 +250,8 @@ def cmd_keys(args) -> int:
                 return 0
             rows = [[k.id, k.name, ",".join(sorted(k.scopes)),
                      keyfile.format_time(k.expires) if k.expires else "never", keyfile.describe(k),
-                     (f"CN={k.cert_cn}" if k.cert_cn else k.cert_dn_text) or "-"] for k in keys]
+                     (f"cert_cn: {k.cert_cn}" if k.cert_cn else f"cert_dn: {k.cert_dn_text}" if k.cert_dn_text
+                      else "-")] for k in keys]
             print(_table(rows, ["id", "name", "scopes", "expires", "status", "certificate"]))
             return 0
         if not keyfile.revoke_key(path, args.id):

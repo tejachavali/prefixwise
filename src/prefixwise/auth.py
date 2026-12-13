@@ -45,8 +45,11 @@ import threading
 import time
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import parse_qs
+
+if TYPE_CHECKING:
+    from .keyfile import KeyFile
 
 __all__ = ["SCOPES", "Principal", "AuthRequest", "AuthError", "Authenticator", "AuditEvent", "ENTRY_POINT_GROUP",
            "ROUTES", "route_for", "Headers", "presented_token", "new_token", "token_sha256"]
@@ -189,7 +192,7 @@ API = "/api/v1"
 # Every route, the one scope it needs (None: open) and how a key bound to an org is held to it there, as docs/API.md
 # lists them (tests/test_auth.py holds the two together). The first row that matches a request is its route. In a
 # path, {id} is one path segment, a trailing /* is that path and anything under it, and * alone is any path; a
-# method of * is any method. A trailing slash on a request's path is ignored.
+# method of * is any method. A request's path is matched as normal_path() gives it.
 # Org rules: filter (reads cut to the org; an org= naming another is 403 org_mismatch), bind (rows with no org get
 # the key's; a request naming another org is refused whole), refuse (the answer covers every org: 403
 # org_mismatch), none (nothing of any org's is answered), inference (only model calls and GET /v1/models are
@@ -253,11 +256,20 @@ _ROUTE_RE = re.compile("|".join(f"(?P<r{i}>{_row_pattern(m, p)})" for i, (m, p, 
                        re.DOTALL)
 
 
-def route_for(method: str, path: str) -> Route:
-    """The first row of ROUTES that matches a request's method and path (the query string removed)."""
-    if len(path) > 1:
+def normal_path(path: str) -> str:
+    """A request's path as the server routes it, for its auth check and its dispatch alike: runs of slashes made
+    one, and a trailing slash dropped (`//metrics/` is `/metrics`)."""
+    if "//" in path:
+        path = re.sub("/{2,}", "/", path)
+    if len(path) > 1 and path.endswith("/"):
         path = path.rstrip("/") or "/"
-    found = _ROUTE_RE.fullmatch(f"{method} {path}")
+    return path
+
+
+def route_for(method: str, path: str) -> Route:
+    """The first row of ROUTES that matches a request's method and path (the query string removed; normal_path
+    applied, as the server applies it before dispatching)."""
+    found = _ROUTE_RE.fullmatch(f"{method} {normal_path(path)}")
     if found is None:  # (only a path that is not one: no leading slash)
         return _ROUTE_ROWS[-1]
     return _ROUTE_ROWS[int(found.lastgroup[1:])]
@@ -303,7 +315,7 @@ class Chain:
     With none configured, every caller is `open` (or `unix` on a Unix socket) with every scope."""
 
     plugins: list = field(default_factory=list)
-    keys: object | None = None  # prefixwise.keyfile.KeyFile
+    keys: KeyFile | None = None
     legacy: LegacyToken | None = None
 
     def __post_init__(self):

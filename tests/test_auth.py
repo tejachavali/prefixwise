@@ -324,11 +324,15 @@ def test_keys_and_the_legacy_token_work_side_by_side(tmp_path):
 # -- the key file: reloads, expiry, revocation --------------------------------------------------------------------
 
 def until(check, seconds=5.0):
-    """True once check() is; False after `seconds`."""
+    """True once check() is; False after `seconds`. A connection refused or dropped on the way counts as not yet (a
+    server sheds idle connections, and a closed socket is counted for a moment after)."""
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        if check():
-            return True
+        try:
+            if check():
+                return True
+        except (OSError, http.client.HTTPException):
+            pass
         time.sleep(0.05)
     return False
 
@@ -455,9 +459,12 @@ def test_keys_new_prints_the_token_once_and_stores_only_its_digest(tmp_path):
 def test_keys_list_shows_each_key_and_never_a_secret(tmp_path):
     first = keys_cli(tmp_path, "new", "--name", "router", "--scope", "proxy").stdout.strip()
     keys_cli(tmp_path, "new", "--name", "grafana", "--scope", "read")
+    keys_cli(tmp_path, "new", "--name", "svc", "--scope", "read", "--cert-cn", "svc-a")
+    keys_cli(tmp_path, "new", "--name", "svc2", "--scope", "read", "--cert-dn", "CN=svc-b,O=Example")
     listed = keys_cli(tmp_path, "list")
     assert listed.returncode == 0
     assert "router" in listed.stdout and "grafana" in listed.stdout and "active" in listed.stdout
+    assert "cert_cn: svc-a" in listed.stdout and "cert_dn: CN=svc-b,O=Example" in listed.stdout
     assert first not in listed.stdout and sha(first) not in listed.stdout
 
 
@@ -1418,23 +1425,17 @@ def test_cookies_named_pw_are_never_forwarded_to_an_engine(tmp_path):
 
 # -- the server's limits ------------------------------------------------------------------------------------------
 
-def test_connections_past_the_cap_are_closed_at_once_and_serving_goes_on(tmp_path):
-    server = Server(tmp_path, env={"PREFIXWISE_MAX_CONNECTIONS": "4"})
+def test_past_the_connection_cap_the_oldest_idle_connection_makes_room(tmp_path):
+    server = Server(tmp_path, env={"PREFIXWISE_MAX_CONNECTIONS": "4", "PREFIXWISE_HEADER_TIMEOUT_SECONDS": "30"})
     port = int(server.url.rsplit(":", 1)[1])
-    idle = [socket.create_connection(("127.0.0.1", port)) for _ in range(4)]
+    idle = idle_from("127.0.0.1", port, 4)
     try:
         time.sleep(0.3)
-        extra = socket.create_connection(("127.0.0.1", port))
-        extra.settimeout(3)
-        extra.sendall(b"GET /health HTTP/1.0\r\n\r\n")
-        assert extra.recv(100) == b""  # closed, unanswered
-        extra.close()
+        assert server.request("GET", "/health")[0] == 200  # served: a fifth connection, past the cap of 4
+        assert closed(idle[0]) and not any(closed(s) for s in idle[1:])  # the oldest idle one made room
     finally:
         for s in idle:
             s.close()
-    try:
-        assert until(lambda: server.request("GET", "/health")[0] == 200)
-    finally:
         server.stop()
 
 
@@ -1497,3 +1498,187 @@ def test_keys_new_says_what_expires_takes(tmp_path):
 def test_the_exposure_refusal_names_every_way_to_give_a_credential(tmp_path):
     code, out = run_briefly(tmp_path, "collect", "--host", "0.0.0.0", "--port", "0")
     assert code != 0 and "--keys-file" in out and "--auth-plugin" in out and "PREFIXWISE_AUTH_TOKEN" in out
+
+
+# == second review round ==========================================================================================
+
+def path_forms(path):
+    """A path as written, with a trailing slash, and with doubled slashes: one route each time."""
+    return [path, path + "/", "/" + path, path.replace("/", "//")]
+
+
+def test_no_spelling_of_a_route_prefixwise_answers_itself_is_ever_forwarded(tmp_path, upstream):
+    url, seen = upstream
+    server = Server(tmp_path, "--keys-file", str(scoped_keys(tmp_path)), "--upstream", url, "--engine", "none")
+    try:
+        for method, path in own_examples():
+            for form in path_forms(path):
+                server.request(method, form, body={} if method == "POST" else None, token=TOKENS["admin"])
+                # a Prometheus job with metrics_path: /metrics/ sends its read key as Bearer
+                server.request(method, form, body={} if method == "POST" else None, bearer=TOKENS["read"])
+        for form in path_forms("/health"):
+            assert server.request("GET", form)[0] == 200  # no credential at all: answered here
+        assert seen == []  # so no Authorization either ever went upstream
+        # a path that is no row of Prefixwise's own is the provider's: a proxy key is forwarded, a read key is not
+        assert server.request("GET", "/requests/1/x", token=TOKENS["read"])[0] == 403
+        assert server.request("GET", "/requests/1/x", token=TOKENS["proxy"])[0] == 200
+        assert [(m, p) for m, p, _, _ in seen] == [("GET", "/requests/1/x")]
+    finally:
+        server.stop()
+
+
+@pytest.mark.parametrize("path", ["/v1/files/a%2Fb", "/v1/files/a%2fb", "/v1/files/../organization",
+                                  "/v1/projects/x/locations/y/../../z:rawPredict", "/v1/a/%2E%2E/b"])
+def test_a_forwarded_path_with_an_encoded_slash_or_dot_dot_is_refused(tmp_path, upstream, path):
+    url, seen = upstream
+    server = Server(tmp_path, "--keys-file", str(scoped_keys(tmp_path)), "--upstream", url, "--engine", "none")
+    try:
+        status, payload, _ = server.request("GET", path, token=TOKENS["proxy"])
+        assert status == 400, payload
+        assert seen == []
+    finally:
+        server.stop()
+
+
+# -- connections: a flood of idle ones cannot lock others out ----------------------------------------------------
+
+def idle_from(source, port, n):
+    socks = []
+    for _ in range(n):
+        s = socket.socket()
+        s.bind((source, 0))
+        s.connect(("127.0.0.1", port))
+        socks.append(s)
+    return socks
+
+
+def closed(sock, wait=0.2) -> bool:
+    sock.settimeout(wait)
+    try:
+        return sock.recv(1) == b""
+    except socket.timeout:
+        return False
+    except OSError:
+        return True
+
+
+def served_from(source, url, context=None, timeout=3.0):
+    parts = urllib.parse.urlsplit(url)
+    started = time.monotonic()
+    if context is None:
+        conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout, source_address=(source, 0))
+    else:
+        conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=context,
+                                           source_address=(source, 0))
+    try:
+        conn.request("GET", "/health")
+        return conn.getresponse().status == 200 and time.monotonic() - started < timeout
+    finally:
+        conn.close()
+
+
+def test_an_idle_flood_sheds_its_own_oldest_and_another_client_is_served(tmp_path):
+    server = Server(tmp_path, env={"PREFIXWISE_MAX_CONNECTIONS": "8", "PREFIXWISE_HEADER_TIMEOUT_SECONDS": "30"})
+    port = int(server.url.rsplit(":", 1)[1])
+    flood = idle_from("127.0.0.1", port, 20)
+    try:
+        time.sleep(0.3)
+        assert served_from("127.0.0.2", server.url)
+        assert sum(closed(s) for s in flood) >= 12  # the oldest idle ones made room
+    finally:
+        for s in flood:
+            s.close()
+        server.stop()
+
+
+def test_an_idle_tls_flood_does_not_keep_an_mtls_client_out(tmp_path, pki):
+    keys = write_keys(tmp_path / "keys.json", [key("router", "pwk_test-unused", ["read"], cert_cn="router")])
+    server = Server(tmp_path, "--keys-file", str(keys), "--tls-cert", str(pki / "server.pem"), "--tls-key",
+                    str(pki / "server.key"), "--tls-client-ca", str(pki / "ca.pem"),
+                    env={"PREFIXWISE_MAX_CONNECTIONS": "8"})
+    port = int(server.url.rsplit(":", 1)[1])
+    flood = idle_from("127.0.0.1", port, 20)
+    try:
+        time.sleep(0.3)
+        results = [served_from("127.0.0.2", server.url, client_context(pki, "router")) for _ in range(5)]
+        assert all(results)
+    finally:
+        for s in flood:
+            s.close()
+        server.stop()
+
+
+def test_a_connection_that_sends_no_request_is_closed_after_the_header_timeout(tmp_path):
+    server = Server(tmp_path, env={"PREFIXWISE_HEADER_TIMEOUT_SECONDS": "1"})
+    port = int(server.url.rsplit(":", 1)[1])
+    (s,) = idle_from("127.0.0.1", port, 1)
+    try:
+        s.sendall(b"GET /hea")  # never finished
+        assert until(lambda: closed(s, 0.1), seconds=4)
+    finally:
+        s.close()
+        server.stop()
+
+
+def test_beyond_localhost_one_address_holds_at_most_64_connections_by_default(tmp_path):
+    server = Server(tmp_path, "--host", "0.0.0.0")
+    port = int(server.url.rsplit(":", 1)[1])
+    flood = idle_from("127.0.0.1", port, 80)
+    try:
+        time.sleep(0.5)
+        assert sum(closed(s) for s in flood) >= 16
+        assert served_from("127.0.0.2", f"http://127.0.0.1:{port}")
+    finally:
+        for s in flood:
+            s.close()
+        server.stop()
+
+
+# -- org scoping cannot be spelled by an unbound caller ----------------------------------------------------------
+
+def test_an_unbound_key_cannot_name_an_org_s_session_and_control_characters_are_refused(tmp_path):
+    server = Server(tmp_path, "--auth-plugin", PLUGIN, env=plugin_env())
+    try:
+        assert cause(server, acme, *turn(SYSTEM_GUESS, "hi", session="p1")) == "first_write"
+        for spelled in ("acme\x1fp1", "acme\x00p1", "p1\n"):
+            body, headers = turn(SYSTEM_GUESS, "hi", session=None)
+            status, payload, _ = admin(server, "POST", "/v1/chat/completions", {**body, "session_id": spelled}, headers)
+            assert status == 400 and "control character" in payload["error"]["message"], (spelled, payload)
+        status, _, _ = admin(server, "POST", "/v1/chat/completions", *turn(SYSTEM_GUESS, "hi", session="acme\x1fp1"))
+        assert status == 400
+        # the same session id from a key bound to no org is a conversation of its own
+        assert cause(server, admin, *turn(SYSTEM_GUESS, "hi", session="p1")) == "first_write"
+    finally:
+        server.stop()
+
+
+def test_an_org_cannot_continue_another_org_s_message_thread(tmp_path):
+    server = Server(tmp_path, "--auth-plugin", PLUGIN, env=plugin_env())
+    try:
+        create = {"model": "m-thread", "max_tokens": 9, "system": SYSTEM_GUESS * 20,
+                  "messages": [{"role": "user", "content": "start"}], "thread": {"type": "create"}}
+        status, payload, _ = globex(server, "POST", "/v1/messages", create, {"X-Prefixwise-Session-Id": "t"})
+        assert status == 200
+        theirs = payload["id"]
+
+        def go(who, previous):
+            cont = {"model": "m-thread", "max_tokens": 9, "messages": [{"role": "user", "content": "next"}],
+                    "thread": {"type": "continue", "previous_message_id": previous}}
+            status, _, headers = who(server, "POST", "/v1/messages", cont, {"X-Prefixwise-Session-Id": "t"})
+            assert status == 200
+            return headers.get("X-Prefixwise-Cause"), headers.get("X-Prefixwise-Evidence")
+
+        unknown = go(acme, "msg_never_issued")
+        assert go(acme, theirs) == unknown  # no more known to acme than an id never issued
+        assert go(globex, theirs) != unknown  # its own thread, as before
+    finally:
+        server.stop()
+
+
+@needs_unix
+def test_a_wide_unix_socket_with_no_keys_says_every_local_user_gets_every_scope(tmp_path):
+    server = Server(tmp_path, "--unix-socket", short_socket_path(tmp_path), "--unix-socket-mode", "666")
+    try:
+        assert until(lambda: "every local user who can open it has every scope" in server.output)
+    finally:
+        server.stop()

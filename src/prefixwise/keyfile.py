@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .auth import SCOPES, AuthError, AuthRequest, Principal, new_token, presented_token, token_sha256
+
 RELOAD_SECONDS = 1.0  # how often the file's mtime is checked
 FIELDS = {"id", "name", "sha256", "scopes", "expires", "disabled", "cert_cn", "cert_dn"}
 
@@ -295,7 +296,8 @@ class KeyFile:
             # A token that is no key's is no one, whatever certificate came with it.
             digest = token_sha256(presented[0])
             key = by_digest.get(digest)
-            # (The dict lookup already compared the digests; the spec asks for a constant-time compare as well.)
+            # The lookup found it by the digest; the constant-time compare keeps the match itself free of any timing
+            # that depends on the digest, should the lookup ever become one that compares as it goes.
             if key is None or not hmac.compare_digest(digest, key.sha256):
                 return None
             via = presented[1]

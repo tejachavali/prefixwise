@@ -145,7 +145,9 @@ came with it.
 **Scopes.** `proxy` (model traffic forwarded to a provider), `ingest` (anything that writes the ledger), `read`
 (reads, and POSTs that compute but write nothing), `admin` (everything; it implies the other three). Each route
 needs exactly one. The first row that matches a request is its route; `{id}` is one path segment, a trailing `/*` is
-that path and anything under it, and a trailing slash on a request is ignored:
+that path and anything under it. A request's path is made normal first, the same way for the check and for answering
+it: runs of slashes count as one and a trailing slash is dropped (`//metrics/` is `GET /metrics`). A path forwarded
+to the provider may not hold an encoded slash (`%2F`, `%5C`) or a `.` or `..` segment: that is a 400.
 
 | route | scope | org |
 |---|---|---|
@@ -198,7 +200,10 @@ none) is held to that org, by the route's `org` rule above:
 
 Conversations are the org's own too: a request sent with a bound key is compared only with that org's earlier
 requests, so the same session id (or no session id) in two orgs is two conversations, and one org's requests can
-neither show nor change how another org's are judged. Rows keep the session id as sent, beside their org.
+neither show nor change how another org's are judged. The same holds for the provider's own ids a request names: a
+message thread another org started, or another org's `previous_response_id`, is unknown to it, as an id never
+issued. A key bound to no org is a namespace of its own. A session id with a control character in it is a 400. Rows
+keep the session id as sent, beside their org.
 
 **Errors.** `{"error": {"type": "prefixwise_proxy_error", "status": 401, "code": "unauthenticated", "message": ...}}`.
 The codes are stable:
@@ -228,9 +233,13 @@ counted in `/metrics` as `prefixwise_auth_audit_errors_total`. When the hooks fa
 events behind (default 10,000), events are dropped, counted as `prefixwise_auth_audit_dropped_total`, and the hooks
 get one event saying how many (`dropped`, with an empty method and path and status 0), so the gap shows in their log.
 
-**Connections.** A server serves at most `PREFIXWISE_MAX_CONNECTIONS` connections at once (default 1,024); past that a
-new connection is closed at once. `PREFIXWISE_MAX_CONNECTIONS_PER_IP` caps them per client address too (off by
-default: every local client is 127.0.0.1). A TLS handshake must finish within `PREFIXWISE_TLS_HANDSHAKE_SECONDS`
+**Connections.** A server serves at most `PREFIXWISE_MAX_CONNECTIONS` connections at once (default 1,024), and at most
+`PREFIXWISE_MAX_CONNECTIONS_PER_IP` from one client address (default 64 on a server listening beyond localhost, off on
+localhost, where every client is 127.0.0.1; 0 turns it off). Past either, the oldest connection that has not yet
+sent a whole request is closed to make room, so a flood of idle connections sheds its own and other clients are
+still served; only when every connection is busy with a request is the new one closed instead. A connection has
+`PREFIXWISE_HEADER_TIMEOUT_SECONDS` (default 5) for each read of its request line and headers, then
+`PREFIXWISE_CLIENT_TIMEOUT` for the rest. A TLS handshake must finish within `PREFIXWISE_TLS_HANDSHAKE_SECONDS`
 (default 10) in all.
 
 **Cost.** Checking a key is a SHA-256 and a dictionary lookup, with no disk or network on the request path.

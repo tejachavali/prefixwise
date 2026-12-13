@@ -286,10 +286,11 @@ def _same_answer(a: str, b: str, asked: str) -> bool:
     return any(x == asked and re.fullmatch(re.escape(asked) + _SNAPSHOT_TAIL, y) for x, y in ((a, b), (b, a)))
 
 
-def scoped(org: str | None, key: str | None) -> str | None:
-    """A session id or response id as conversation state keys it: within its org's own when a key bound to that org
-    sent it (prefixwise.auth), so the same id in two orgs is two conversations; unchanged otherwise."""
-    return key if org is None or key is None else f"{org}\x1f{key}"
+def scoped(org: str | None, key):
+    """A session id or response id as conversation state keys it: the tuple (org, id) when a key bound to that org
+    sent it (prefixwise.auth), so the same id in two orgs is two conversations; the id itself otherwise. A string
+    never equals a tuple, so no id a caller bound to no org sends can name an org's state."""
+    return key if org is None or key is None else (org, key)
 
 
 class Collector:

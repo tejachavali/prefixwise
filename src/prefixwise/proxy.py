@@ -1088,8 +1088,6 @@ class PrefixwiseProxy:
     session_facts = property(lambda self: self.collector.session_facts)
 
     def _stitched_opening(self, previous_response_id: str, org: str | None = None):
-        if org is None:  # (a collector that keeps no org's state apart takes the id alone)
-            return self.collector.stitched_opening(previous_response_id)
         return self.collector.stitched_opening(previous_response_id, org)
 
     def _await_recording(self, lane, thread_key, stitched: bool) -> None:
@@ -1110,9 +1108,9 @@ class PrefixwiseProxy:
         this response (response_id, from the stream's message_start)."""
         ev = threading.Event()
         if ctx.get("thread") is not None and response_id:
-            ctx["announced"] = str(response_id)
+            ctx["announced"] = thread_id(ctx["bound"], response_id)
             with self._lock:
-                self._announced[str(response_id)] = ev
+                self._announced[ctx["announced"]] = ev
         if ctx.get("thread_key") is None:  # read by no one: no conversation waits on it
             return ev
         with self._lock:
@@ -1359,6 +1357,8 @@ class PrefixwiseProxy:
             or _short_id(body.get("user")))
         session_is_user = not given and bool(user_id)
         session_id = _storable(str(given or user_id or self.default_session))
+        if _CONTROL.search(session_id):
+            raise ClientError("the session id holds a control character")
         # A key bound to an org (prefixwise.auth): this conversation's state is that org's own, so the same session id,
         # "default" included, in another org is another conversation (collector.scoped). Rows keep the session id.
         bound = headers.get(ORG_BOUND_KEY) or None
@@ -1445,7 +1445,7 @@ class PrefixwiseProxy:
         lane = (state_session, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
         # What is judged: the request as sent, except a thread's continue request, which is judged as
         # the whole conversation it stands for (blocks, facts, parameters, its conversation and lane).
-        judge_body, thread_ctx = (None, None) if thread is None else self._thread_view(thread, forward_body, lane)
+        judge_body, thread_ctx = (None, None) if thread is None else self._thread_view(thread, forward_body, bound)
         judged = judge_body if judge_body is not None else forward_body
         # Only the system blocks and the opening message are fingerprinted here (cheap; a block's
         # hash does not depend on its position), to find this request's conversation.
@@ -1492,7 +1492,9 @@ class PrefixwiseProxy:
                 and session_id != self.default_session and not session_is_user):
             # Not on an end-user id alone: one person's parallel sessions and subagents would share one
             # key, pinned to one cache slot (LiteLLM declines to key on a plain user id for that reason).
-            if inject("prompt_cache_key", cache_key_for(state_session, self.fingerprinter.hmac_key)):
+            # (per org for a bound key; a session id holds no control character, so none spells another's)
+            keyed = session_id if bound is None else f"{bound}\x1f{session_id}"
+            if inject("prompt_cache_key", cache_key_for(keyed, self.fingerprinter.hmac_key)):
                 fixes_applied = [*fixes_applied, "cache_key"]
         # Caches are per model and per workspace (credentials), so both are in the prefix key. (Gemini: the
         # client's own key, in its header or its URL, or its Google token; the proxy's key never goes there.)
@@ -1576,7 +1578,7 @@ class PrefixwiseProxy:
             "t0": t0,  # for latency and Prefixwise's own overhead
             "fixes_applied": fixes_applied,
             "fork_of": headers.get("x-prefixwise-fork-of"),
-            "state_session": state_session, "org_bound": bound is not None,
+            "state_session": state_session, "org_bound": bound is not None, "bound": bound,
             "thread_key": thread_key,  # (lane, opening): this conversation, for the recording wait
             "session_is_user": session_is_user,  # a user id, not a conversation id (OpenTelemetry)
             # no conversation id at all, on an edge whose default session holds many conversations
@@ -1597,17 +1599,18 @@ class PrefixwiseProxy:
             seen = self._thread_conversations.get(key)
         return seen is not None and now - seen <= self.threads.ttl
 
-    def _thread_view(self, thread: dict, forward_body: dict, lane: tuple) -> tuple[dict, dict]:
+    def _thread_view(self, thread: dict, forward_body: dict, bound: str | None = None) -> tuple[dict, dict]:
         """A thread request as it is judged, and where it stands in its thread. A create request is
         the full request it is. A continue request is the conversation stored for its previous response
         plus its own messages, under the thread's system prompt, tools and fixed fields; when that
         response is not known here (another process saw it, a restart, an evicted thread), it is the
-        request as sent, and its thread's start is marked unseen."""
+        request as sent, and its thread's start is marked unseen. bound: a bound key's org, whose threads alone it
+        can continue (thread_id)."""
         sent = {k: v for k, v in forward_body.items() if k != "thread"}
         if thread.get("type") == "create":
             return sent, {"kind": "create", "previous": None, "seen": True, "rebuilt": set()}
         prev = thread.get("previous_message_id")
-        prev = str(prev) if prev else ""
+        prev = thread_id(bound, prev) if prev else ""
         found = self.threads.expand(prev, forward_body) if prev else None
         if found is None and prev:
             # The previous response's stream may have ended for the client and not be recorded yet:
@@ -1653,9 +1656,12 @@ class PrefixwiseProxy:
                        "task_id": _short_id(low.get("x-prefixwise-task-id")) or _short_id(body.get("task_id"))}
             except Exception:  # noqa: BLE001 - whatever broke the reading must not break the fallback
                 pass
+            session_id = ids.get("session_id") or self.default_session
+            bound = low.get(ORG_BOUND_KEY) or None
             return {
                 "bare": True, "provider": provider, "api": api, "body": body, "headers": low, "facts": None,
-                "sent_at": self.clock.time(), "session_id": ids.get("session_id") or self.default_session,
+                "sent_at": self.clock.time(), "session_id": session_id,
+                "state_session": scoped(bound, session_id), "org_bound": bound is not None, "bound": bound,
                 "upstream_session_id": None, "forward_body": forward,
                 "engine_token": None, "injected": {}, "unmarked_body": None, "credential": "",
                 "agent_id": ids.get("agent_id") or "proxy", "task_id": ids.get("task_id"),
@@ -1720,7 +1726,7 @@ class PrefixwiseProxy:
             self._warn_azure_pricing(rec)  # (a local collector warns as it prices)
         result, entry = self.collector.ingest(rec, **self._row_time(ctx))
         with self._lock:
-            self._release_prefix(ctx, done_session=ctx.get("state_session") or ctx["session_id"])
+            self._release_prefix(ctx, done_session=ctx["state_session"])
         self._keep_thread_turn(ctx, status, payload)  # (the store has its own lock)
         result["response"] = payload
         if self.spans is not None:  # never raises
@@ -1739,15 +1745,16 @@ class PrefixwiseProxy:
             return
         if ctx.get("fallback") is not None:
             return
+        own = thread_id(ctx["bound"], payload["id"])  # (thread["previous"] is held so already: _thread_view)
         if thread["kind"] == "create":
-            self.threads.remember(payload["id"], None, ctx["judge_body"], reply_of(payload))
+            self.threads.remember(own, None, ctx["judge_body"], reply_of(payload))
         elif thread.get("seen") and thread["previous"] not in self.threads:
             # Its thread was dropped while it was in flight (more threads at once than the store keeps):
             # the conversation it was judged as is in hand, so the thread starts again from it.
-            self.threads.remember(payload["id"], None, ctx["judge_body"], reply_of(payload),
+            self.threads.remember(own, None, ctx["judge_body"], reply_of(payload),
                                   rebuilt=thread.get("rebuilt") or ())
         else:
-            self.threads.remember(payload["id"], thread["previous"], ctx["forward_body"], reply_of(payload))
+            self.threads.remember(own, thread["previous"], ctx["forward_body"], reply_of(payload))
 
     def _record(self, ctx: dict, status: int, fps: list, *, usage: dict | None = None,
                 payload: dict | None = None, engine_verdict=None, error: str | None = None) -> TurnRecord:
@@ -2073,11 +2080,11 @@ class PrefixwiseProxy:
         sent = time.perf_counter()
         route = {"route": ctx["route"]} if ctx.get("route") else {}  # (only when there is one)
         status, payload = self._forward(provider, ctx["forward_body"], ctx["request_id"],
-                                        ctx["upstream_session_id"] or ctx.get("state_session") or ctx["session_id"],
+                                        ctx["upstream_session_id"] or ctx["state_session"],
                                         ctx["headers"], api=api, **route)
         if status >= 400 and self._undo_rejected(ctx, status, payload):
             status, payload = self._forward(provider, ctx["forward_body"], ctx["request_id"],
-                                            ctx["upstream_session_id"] or ctx.get("state_session") or ctx["session_id"],
+                                            ctx["upstream_session_id"] or ctx["state_session"],
                                             ctx["headers"], api=api, **route)
             if status < 400:
                 self._markers_were_refused(ctx)
@@ -2094,7 +2101,7 @@ class PrefixwiseProxy:
         result["upstream_headers"] = upstream_headers
         return result, entry
 
-    def _mock_payload(self, provider: str, model: str, request_id: str, session_id: str,
+    def _mock_payload(self, provider: str, model: str, request_id: str, session_id,
                       api: str = "chat", markers: bool = True, body: dict | None = None) -> dict:
         # Synthetic usage, shaped like a real cache with a breakpoint on the last block: 2,000
         # prompt tokens (so the OpenAI 1,024 minimum does not fire), all read when the session's
@@ -2105,7 +2112,8 @@ class PrefixwiseProxy:
         if thread is not None:  # a thread request: the conversation it stands for is what a cache holds
             full = None
             if thread.get("type") == "continue":
-                full = self.threads.expand(str(thread.get("previous_message_id") or ""), body)
+                bound = session_id[0] if isinstance(session_id, tuple) else None  # (a bound org's: collector.scoped)
+                full = self.threads.expand(thread_id(bound, thread.get("previous_message_id") or ""), body)
             body = full[0] if full is not None else {k: v for k, v in body.items() if k != "thread"}
             markers = has_cache_breakpoint(body)
         with self._lock:  # the session's latest turn on this model (each model has its own cache)
@@ -2485,7 +2493,7 @@ class PrefixwiseProxy:
             return 200, iter(self._mock_stream(ctx)), acc, None
         for attempt in (1, 2):
             req = self._upstream_request(provider, ctx["forward_body"], ctx["request_id"],
-                                         ctx["upstream_session_id"] or ctx.get("state_session") or ctx["session_id"],
+                                         ctx["upstream_session_id"] or ctx["state_session"],
                                          ctx["headers"], api, ctx.get("route"))
             try:
                 resp = nofollow.urlopen(req, timeout=UPSTREAM_TIMEOUT)
@@ -2519,7 +2527,7 @@ class PrefixwiseProxy:
 
     def _mock_stream(self, ctx: dict) -> list[bytes]:
         payload = self._mock_payload(ctx["provider"], ctx["model"], ctx["request_id"],
-                                     ctx.get("state_session") or ctx["session_id"], ctx.get("api", "chat"),
+                                     ctx["state_session"], ctx.get("api", "chat"),
                                      has_cache_breakpoint(ctx.get("forward_body") or ctx["body"]),
                                      ctx.get("forward_body") or ctx["body"])
         def ev(obj, name=None):  # one list item per line, as readline() yields them
@@ -2829,10 +2837,36 @@ def origin_form(target: str) -> str | None:
     return "/" + path.lstrip("/") + sep + query
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def thread_id(org: str | None, response_id) -> str:
+    """A message-thread response id as the thread store keys it: `org` + U+001F + the id for a key bound to `org`, so
+    an org continues only its own threads (another org's id is unknown to it, like one never issued); the id itself
+    otherwise, except that an id with U+001F in it is kept apart (prefixed with one), as no org's ever is."""
+    rid = str(response_id)
+    if org is not None:
+        return f"{org}\x1f{rid}"
+    return "\x1f" + rid if "\x1f" in rid else rid
+
+
+def _unsafe_forward_path(raw_path: str) -> bool:
+    """A path to forward that an upstream could read as another: an encoded slash or backslash in a segment, or a
+    `.` or `..` segment, plain or encoded (Google Cloud's and Azure's paths name a project, a location, a deployment
+    in their segments)."""
+    path = raw_path.partition("?")[0]
+    for segment in path.split("/"):
+        lowered = segment.lower()
+        if "%2f" in lowered or "%5c" in lowered or urllib.parse.unquote(segment) in (".", ".."):
+            return True
+    return False
+
+
 def route(raw_path: str) -> tuple[str, str]:
-    """(path, query): the query string split off, and /messages-style
-    paths mapped to their /v1 form."""
+    """(path, query): the query string split off, the path made normal (auth.normal_path: the auth check and the
+    dispatch see one path), and /messages-style paths mapped to their /v1 form."""
     path, _, query = raw_path.partition("?")
+    path = auth.normal_path(path)
     return _ALIASES.get(path, path), query
 
 
@@ -2842,11 +2876,16 @@ def _is_loopback(host: str) -> bool:
 
 # A client that connects over TLS and stalls holds only its own thread, this long in all (not per read).
 TLS_HANDSHAKE_SECONDS = float(os.environ.get("PREFIXWISE_TLS_HANDSHAKE_SECONDS", "10"))
-# Connections served at once; past that a new one is closed at once, so a flood of idle connections cannot make a
-# thread each without end. Per client address too, when PREFIXWISE_MAX_CONNECTIONS_PER_IP is set (off by default:
-# every local client is 127.0.0.1).
+# Connections served at once, in all and per client address. Past either, the oldest connection that has not sent a
+# whole request yet is closed to make room (a flood of idle connections sheds its own); only when none is idle is
+# the new one closed instead. Per address: PREFIXWISE_MAX_CONNECTIONS_PER_IP, by default 64 on a server that
+# listens beyond localhost and off on localhost (every local client is 127.0.0.1); 0 turns it off.
 MAX_CONNECTIONS = int(os.environ.get("PREFIXWISE_MAX_CONNECTIONS", "1024"))
-MAX_CONNECTIONS_PER_IP = int(os.environ.get("PREFIXWISE_MAX_CONNECTIONS_PER_IP", "0"))
+_PER_IP_SETTING = os.environ.get("PREFIXWISE_MAX_CONNECTIONS_PER_IP")
+MAX_CONNECTIONS_PER_IP_EXPOSED = 64
+# How long a connection may take to send its request line and headers (each read), before the request has begun:
+# shorter than PREFIXWISE_CLIENT_TIMEOUT, which then applies to the body and the rest.
+HEADER_TIMEOUT = float(os.environ.get("PREFIXWISE_HEADER_TIMEOUT_SECONDS", "5"))
 
 
 class _Serving:
@@ -2869,45 +2908,66 @@ class _Serving:
         print(f"prefixwise: error serving {client_address[0]}: {type(exc).__name__}: {scrub_url_keys(exc)}",
               file=sys.stderr)
 
+    per_ip_cap = 0  # serve() sets it (MAX_CONNECTIONS_PER_IP_EXPOSED beyond localhost); 0: no per-address cap
+
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self.active = 0  # requests in flight, for a graceful drain on shutdown
         self._active_lock = threading.Lock()
-        self.connections = 0  # connections being served (MAX_CONNECTIONS), and per client address
-        self._per_peer: dict = {}
-        self.refused_connections = 0
+        # connections being served, oldest first: socket -> [client address, sent a whole request yet]
+        self._conns: OrderedDict = OrderedDict()
+        self.shed_connections = self.refused_connections = 0
+
+    @property
+    def connections(self) -> int:
+        return len(self._conns)
+
+    def _idle(self, peer=None):
+        """The oldest connection that has not sent a whole request (from `peer`, when given), or None."""
+        return next((c for c, (addr, requested) in self._conns.items()
+                     if not requested and (peer is None or addr == peer)), None)
 
     def process_request(self, request, client_address):
-        """A thread for the connection, unless MAX_CONNECTIONS (or the per-address cap) are served already: then it
-        is closed at once."""
-        peer = client_address[0] if MAX_CONNECTIONS_PER_IP > 0 else None
+        """A thread for the connection. Past MAX_CONNECTIONS, or past per_ip_cap from its address, the oldest idle
+        connection (one that has sent no whole request) is closed to make room; when none is, the new one is."""
+        peer = client_address[0] if isinstance(client_address, tuple) else None
+        shed = []
         with self._active_lock:
-            full = self.connections >= MAX_CONNECTIONS or (
-                peer is not None and self._per_peer.get(peer, 0) >= MAX_CONNECTIONS_PER_IP)
-            if full:
+            if self.per_ip_cap > 0 and sum(1 for a, _ in self._conns.values() if a == peer) >= self.per_ip_cap:
+                shed.append(self._idle(peer))
+            if len(self._conns) - len([c for c in shed if c is not None]) >= MAX_CONNECTIONS:
+                shed.append(self._idle())
+            refused = None in shed
+            for conn in shed:
+                if conn is not None:
+                    self._conns.pop(conn, None)
+            if refused:
                 self.refused_connections += 1
             else:
-                self.connections += 1
-                if peer is not None:
-                    self._per_peer[peer] = self._per_peer.get(peer, 0) + 1
-        if full:
+                self.shed_connections += len(shed)
+                self._conns[request] = [peer, False]
+        for conn in shed:
+            if conn is not None:
+                _close_under(conn)
+        if refused:
             self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self._let_go(peer)
+            self._forget(request)
             raise
 
-    def _let_go(self, peer) -> None:
+    def requested(self, conn) -> None:
+        """The connection sent a whole request: it is no longer an idle one to shed."""
         with self._active_lock:
-            self.connections -= 1
-            if peer is not None:
-                left = self._per_peer.get(peer, 1) - 1
-                if left:
-                    self._per_peer[peer] = left
-                else:
-                    self._per_peer.pop(peer, None)
+            entry = self._conns.get(conn)
+            if entry is not None:
+                entry[1] = True
+
+    def _forget(self, conn) -> None:
+        with self._active_lock:
+            self._conns.pop(conn, None)
 
     def process_request_thread(self, request, client_address):
         with self._active_lock:
@@ -2919,7 +2979,7 @@ class _Serving:
         finally:
             with self._active_lock:
                 self.active -= 1
-            self._let_go(client_address[0] if MAX_CONNECTIONS_PER_IP > 0 else None)
+            self._forget(request)
 
     def _handshake(self, request) -> bool:
         """The TLS handshake, in this connection's own thread (never in the accept loop), done within
@@ -2954,6 +3014,15 @@ class _Serving:
         while self.active and time.time() < end:
             time.sleep(0.05)
         return self.active
+
+
+def _close_under(conn) -> None:
+    """End a connection another thread is serving: its socket is shut down (the plain socket's, under TLS, so the
+    other thread's TLS state is not touched), and that thread's next read ends."""
+    try:
+        socket.socket.shutdown(conn, socket.SHUT_RDWR)
+    except OSError:
+        pass
 
 
 class PrefixwiseHTTPServer(_Serving, ThreadingHTTPServer):
@@ -3111,6 +3180,10 @@ def make_handler(proxy: PrefixwiseProxy):
             rewrites a leading "//" in self.path on some Python versions and not on others."""
             if not super().parse_request():
                 return False
+            self.connection.settimeout(self.timeout)  # the request has begun: the client's own timeout from here
+            requested = getattr(self.server, "requested", None)
+            if requested is not None:
+                requested(self.connection)
             words = self.requestline.split()
             target = origin_form(words[1] if len(words) > 1 else self.path)
             if target is None:
@@ -3142,6 +3215,11 @@ def make_handler(proxy: PrefixwiseProxy):
         def handle_one_request(self):
             self._principal, self._audited, self._status, self._rule = None, False, 0, None
             try:
+                # until the request line and headers are in (never longer than the client's own timeout)
+                self.connection.settimeout(min(HEADER_TIMEOUT, self.timeout))
+            except OSError:
+                pass
+            try:
                 super().handle_one_request()
             finally:
                 if self._audited and proxy.auth.audited:  # handed to the audit thread: never waited for
@@ -3158,10 +3236,13 @@ def make_handler(proxy: PrefixwiseProxy):
         def _authorize(self, method: str, path: str, query: str = "") -> bool:
             """Who is calling, and may they use this route (prefixwise.auth.route_for: one scope per route; an
             org-bound key is held to its org). False, with the 401/403/429 sent, when not. /health is open."""
-            rule = auth.route_for(method, path)
+            rule = self._rule = auth.route_for(method, path)
             if rule.scope is None:
                 return True
-            self._audited, self._rule = True, rule
+            self._audited = True
+            if not rule.own and _unsafe_forward_path(self.path):
+                self._json(400, _error(400, "a forwarded path may not hold an encoded slash or a . or .. segment"))
+                return False
             for name in ("X-Prefixwise-Token", "X-Prefixwise-Org"):  # which one counts would be a guess
                 if len(self.headers.get_all(name) or ()) > 1:
                     self._json(400, _error(400, f"{name} is sent more than once"))
@@ -3196,6 +3277,10 @@ def make_handler(proxy: PrefixwiseProxy):
         def _refuse(self, exc: auth.AuthError) -> None:
             extra = {"Retry-After": str(max(1, math.ceil(exc.retry_after)))} if exc.retry_after is not None else {}
             self._json(exc.status, _error(exc.status, exc.message, code=exc.code), extra)
+
+        def _refuse_org(self, exc: OrgMismatch) -> None:
+            """Records or copies naming another org than the caller's key: 403 org_mismatch, nothing taken."""
+            self._refuse(auth.org_mismatch(exc.bound, exc.detail))
 
         @property
         def _org(self) -> str | None:
@@ -3259,6 +3344,11 @@ def make_handler(proxy: PrefixwiseProxy):
             path, query = route(self.path)
             if not self._authorize("GET", path, query):
                 return
+            if not self._rule.own:  # the provider's (the route table says; dispatch never second-guesses it)
+                if proxy.collect_only:
+                    return self._json(404, _error(404, "this is a collector (prefixwise collect): it has no "
+                                                      "upstream; point clients at an edge (prefixwise serve)"))
+                return self._passthrough("GET")
             if path == "/health":
                 health = {"ok": True, "mock": proxy.mock, "role": _role(proxy)}
                 # price rows this process found past their valid_until when pricing (also warned of on stderr)
@@ -3304,10 +3394,7 @@ def make_handler(proxy: PrefixwiseProxy):
                 if row is None or (self._org is not None and row.get("org") != self._org):
                     return self._json(404, _error(404, "unknown request id (or not recorded yet)"))
                 return self._json(200, row)
-            if proxy.collect_only:
-                return self._json(404, _error(404, "this is a collector (prefixwise collect): it has no upstream; "
-                                                  "point clients at an edge (prefixwise serve)"))
-            return self._passthrough("GET")
+            return self._json(404, _error(404, f"no such endpoint: {path}"))  # (none: every own GET is above)
 
         def _no_ledger_here(self) -> bool:
             """An edge with a remote collector has no ledger: say where it is (409), once per call."""
@@ -3353,7 +3440,7 @@ def make_handler(proxy: PrefixwiseProxy):
                 if self._org is not None:
                     bind_org(copies, self._org)  # before any is queued: refused whole, or all the key's org
             except OrgMismatch as exc:
-                return self._refuse(auth.org_mismatch(exc.bound, exc.detail))
+                return self._refuse_org(exc)
             except ClientError as exc:
                 code = 413 if isinstance(exc, BodyTooLarge) else 400
                 return self._json(code, _error(code, str(exc)))
@@ -3380,7 +3467,7 @@ def make_handler(proxy: PrefixwiseProxy):
                 try:
                     return self._json(*api.post(proxy, path, self._read_json(), org=self._org))
                 except OrgMismatch as exc:
-                    return self._refuse(auth.org_mismatch(exc.bound, exc.detail))
+                    return self._refuse_org(exc)
                 except ClientError as exc:
                     code = 413 if isinstance(exc, BodyTooLarge) else 400
                     return self._json(code, _error(code, str(exc)))
@@ -3730,11 +3817,13 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
         where = f"unix:{unix_socket}"
         if unix_socket_mode & 0o077 and not authed:
             print(f"prefixwise: WARNING: the socket {unix_socket} is mode {unix_socket_mode:04o} with no keys: "
-                  "anyone it lets in can use this server. Pass --keys-file, or keep the mode 600.",
-                  file=sys.stderr, flush=True)
+                  "every local user who can open it has every scope (model calls with this server's key, the "
+                  "ledger, ingest). Pass --keys-file, or keep the mode 600.", file=sys.stderr, flush=True)
     else:
         server = PrefixwiseHTTPServer((host, port), make_handler(proxy))
         where = f"{'https' if tls_cert else 'http'}://{host}:{server.server_address[1]}"
+    server.per_ip_cap = (int(_PER_IP_SETTING) if _PER_IP_SETTING is not None
+                         else MAX_CONNECTIONS_PER_IP_EXPOSED if exposed else 0)
     if tls_cert:
         try:
             server.use_tls(tls_context(tls_cert, tls_key, tls_client_ca), mtls=bool(tls_client_ca))
