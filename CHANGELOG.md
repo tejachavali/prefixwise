@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-**Before you upgrade** (from 0.16.0):
+**Before you upgrade** (from 0.16.1):
 
 - **Auth errors:** a 401 or 403 from Prefixwise now carries a stable `error.code` (`unauthenticated`, `key_expired`, `key_disabled`, `auth_error`, `insufficient_scope`, `org_mismatch`, `route_not_allowed`). `PREFIXWISE_AUTH_TOKEN` is now also accepted as `Authorization: Bearer` on Prefixwise's own routes (it was on `/metrics` only), and a collector checks credentials before answering 404 on a route it does not serve. A request that sends `X-Prefixwise-Token` or `X-Prefixwise-Org` twice is a 400.
 - **Connections:** a server now serves at most 1,024 connections at once (`PREFIXWISE_MAX_CONNECTIONS`), and beyond localhost at most 64 from one address (`PREFIXWISE_MAX_CONNECTIONS_PER_IP`); past either, a connection that has not sent a whole request is closed to make room: the oldest from the address holding the most of them, so a flood sheds its own before a slow client's. A connection now has 5 seconds per read to send its request line and headers (`PREFIXWISE_HEADER_TIMEOUT_SECONDS`). A request body must arrive within 30 seconds plus a second per 64 KiB received (`PREFIXWISE_BODY_SECONDS`, `PREFIXWISE_MIN_BODY_BYTES_PER_SECOND`), and one key may be sending at most 256 bodies at once (`PREFIXWISE_MAX_UPLOADS_PER_KEY`, a quarter of the connections; past it, 429 `too_many_uploads`), so a valid key cannot hold connections by sending bodies slowly. Raise them if many clients share one address or key (a NAT, a gateway) or send slowly.
