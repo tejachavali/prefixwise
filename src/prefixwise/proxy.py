@@ -3321,7 +3321,7 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
           engine: str | None = None, kv_events: str | None = None, full_attention: bool | None = None,
           otel: bool | str | None = None, collector_url: str | None = None, collect_only: bool = False,
           ready=None, log_url: str | None = None, log_partitions: str | None = None,
-          sinks: list[str] | None = None):
+          sinks: list[str] | None = None, intake_workers: int | str = 1):
     """Run the proxy until interrupted. Settings fall back to PREFIXWISE_* env vars.
     collect_only: `prefixwise collect`, a collector with no upstream; with log_url it also reads the
     record log's partitions (log_partitions: '0-7'; default all). ready: called with the bound port
@@ -3339,8 +3339,8 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
                             azure_deployments="" if collect_only else None)
     proxy.collect_only = collect_only
     if collect_only:
-        from .intake import Intake
-        proxy.intake = Intake(proxy.collector, prices=prices, otel=otel)
+        from .intake_pool import intake_for, workers_from
+        proxy.intake = intake_for(proxy.collector, workers=workers_from(intake_workers), prices=prices, otel=otel)
     log_url = log_url if log_url is not None else (os.environ.get("PREFIXWISE_LOG") if collect_only else None)
     if log_url:
         from .log import LogConsumer, parse_partitions
@@ -3391,8 +3391,9 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
         else:
             print("  edges:    PREFIXWISE_COLLECTOR=http://<this host>:<port> prefixwise serve ... "
                   "(PREFIXWISE_COLLECTOR_TOKEN for the token)")
+        workers = getattr(proxy.intake, "workers", 1)
         print(f"  intake:   POST /api/v1/copies (gateways' copies of their calls; held {proxy.intake.window:g} s "
-              "to be put in order)")
+              f"to be put in order{f'; judged by {workers} worker processes' if workers > 1 else ''})")
         if proxy.intake.spans is not None:
             print(f"  otel:     a span per copy ({proxy.intake.spans.mode}), in the gateway's trace -> {otel_where}")
         print("  POST /api/v1/ingest   GET /api/v1/*  GET /metrics  GET /health", flush=True)

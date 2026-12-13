@@ -80,6 +80,10 @@ pub(crate) struct Sent {
 }
 
 impl Sent {
+    pub(crate) fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
     /// None when the request body is not JSON.
     pub(crate) fn into_request(self) -> Option<Request> {
         let body: Value = crate::json::from_slice(&self.request).ok()?;
@@ -127,9 +131,24 @@ impl Call {
         self.request.len() + self.kept
     }
 
+    pub(crate) fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
     /// The turn, read from the bytes; None when the request body is not JSON (not a turn to record).
     pub(crate) fn into_turn(self) -> Option<Turn> {
         let body: Value = crate::json::from_slice(&self.request).ok()?;
+        Some(self.turn(body.into()))
+    }
+
+    /// The turn with its request body left unread (as bytes): for a turn shed under load, whose record reads only
+    /// the answer.
+    pub(crate) fn into_turn_unread(self) -> Option<Turn> {
+        let body = crate::json::Body::Bytes(self.request.clone());
+        Some(self.turn(body))
+    }
+
+    fn turn(self, body: crate::json::Body) -> Turn {
         let response = match self.status {
             None if self.broken => Response::failed(502, "prefixwise_proxy_error"),
             // (the call was dropped before the provider answered: the client left, a timeout above the layer)
@@ -168,7 +187,7 @@ impl Call {
         turn.headers = self.headers;
         turn.latency_ms = Some(self.latency_ms);
         turn.request_id = Some(self.request_id);
-        Some(turn)
+        turn
     }
 
     fn finish(mut self, edge: &Edge) {

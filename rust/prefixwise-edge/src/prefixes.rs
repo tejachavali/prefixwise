@@ -50,20 +50,30 @@ impl<V> Recent<V> {
     }
 
     pub(crate) fn insert(&mut self, key: String, value: V) {
+        self.push(key, value);
+    }
+
+    /// `insert`, giving back what it let go: the value it replaced, and those evicted.
+    pub(crate) fn push(&mut self, key: String, value: V) -> Vec<V> {
+        let mut gone = Vec::new();
         let seq = self.next;
         self.next += 1;
-        if let Some((old, _)) = self.items.insert(key.clone(), (seq, value)) {
+        if let Some((old, v)) = self.items.insert(key.clone(), (seq, value)) {
             self.order.remove(&old);
+            gone.push(v);
         }
         self.order.insert(seq, key);
         while self.items.len() > self.limit {
             match self.order.pop_first() {
                 Some((_, oldest)) => {
-                    self.items.remove(&oldest);
+                    if let Some((_, v)) = self.items.remove(&oldest) {
+                        gone.push(v);
+                    }
                 }
                 None => break,
             }
         }
+        gone
     }
 
     pub(crate) fn remove(&mut self, key: &str) -> Option<V> {

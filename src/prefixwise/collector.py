@@ -24,7 +24,7 @@ from collections import OrderedDict
 
 from .fingerprint import block_identity
 from .classifier import _kept
-from .classifier import (FORGOTTEN_PARENT, PROVIDER_SWITCHED, UNSEEN_PARENT, UNSEEN_THREAD, same_block, Classification, MissCause, RequestSnapshot, classify, first_divergence,
+from .classifier import (FORGOTTEN_PARENT, PROVIDER_SWITCHED, SHED_UNDER_LOAD, UNSEEN_PARENT, UNSEEN_THREAD, same_block, Classification, MissCause, RequestSnapshot, classify, first_divergence,
                          instructions_after_input, openai_model, served_all, unknown_minimum)
 from .details import (Facts, detail_for, instructions_tokens, last_block_marked, last_marker_shared, marked_tokens,
                       shared_breakpoint)
@@ -35,7 +35,7 @@ from .lifetime import LEDGER_SQL, READ_SQL, LifetimeTracker, ReadStepTracker
 from .gemini import caches_implicitly as gemini_caches_implicitly
 from .pricing import (PriceTable, WarnOnce, azure_misnamed_warning, azure_passed_over_warning,
                       azure_priced_as, azure_substitution_warning, azure_zone, breakdown,
-                      cache_reported, completion_tokens_of, normalize_usage, priced_as,
+                      cache_reported, completion_tokens_of, normalize_usage, priced_as, usage_problem,
                       write_reported)
 from .prom import Metrics
 from .records import RecordError, TurnRecord
@@ -308,7 +308,11 @@ class Collector:
         self.session_facts: dict[str, Facts] = _SessionMap(MAX_SESSIONS)
         self._seen: OrderedDict = OrderedDict()  # request ids ingested, for idempotent batches
         self.stats = {"records": 0, "failures": 0, "duplicates": 0, "rejected": 0, "errors": 0, "concurrent": 0,
-                      "unwritten": 0}
+                      "unwritten": 0, "shed": 0}
+        # Per session, the turns an edge shed under load since its latest judged turn (ingest_shed): the next judged
+        # turn is compared with the one before them, and says so. By session, not lane: a shed record names the model
+        # the answer gave (a dated id), a judged one the model as requested.
+        self.shed_since: dict[str, int] = _SessionMap(MAX_SESSIONS)
         # Rows the ledger's writer could not commit (disk full, locked), by request id: counted, and
         # written as they were judged if their record is delivered again (an edge's retry, the log).
         # Its own lock, taken last and holding nothing: the ledger calls in with its lock held.
@@ -397,7 +401,7 @@ class Collector:
             while len(self._seen) > SEEN_REQUESTS:
                 self._seen.popitem(last=False)
 
-    def ingest_many(self, items: list, replay: bool = False) -> dict:
+    def ingest_many(self, items: list, replay: bool = False, at: list | None = None) -> dict:
         """A batch from an edge over the wire (POST /api/v1/ingest, or the record log). Each item
         is a record's dict form; malformed ones are reported back by index and skipped, a request
         id already ingested is a duplicate (a retried batch) and skipped, and a record the
@@ -411,7 +415,10 @@ class Collector:
         Answers once the batch's rows are committed, so a sender may count them as delivered (the log
         acknowledges them); raises if the ledger refused any for the file (full, locked), and a
         redelivery of such a record writes the row judged the first time (the conversation's state has
-        moved on since). A row refused for its own value is counted (`stats["unwritten"]`), not retried."""
+        moved on since). A row refused for its own value is counted (`stats["unwritten"]`), not retried.
+
+        at: each record's row time, by index (None: now), as a replay gives it (the copy intake's workers:
+        prefixwise.intake_pool)."""
         if not isinstance(items, list):
             raise RecordError("records must be a list")
         if len(items) > MAX_BATCH:
@@ -425,13 +432,16 @@ class Collector:
             except RecordError as exc:
                 rejected.append({"index": i, "error": str(exc)})
                 continue
+            except Exception as exc:  # noqa: BLE001 - a record built to break the reader: refused alone, not the batch
+                rejected.append({"index": i, "error": f"malformed record ({type(exc).__name__})"})
+                continue
             if replay:
                 # State only. The duplicate set is seeded from the ledger, not from here: a record that
                 # was delivered but never written must still be written when it is delivered again.
                 if rec.request_id in replayed:
                     continue
                 replayed.add(rec.request_id)
-                if not rec.failed:
+                if not rec.failed and rec.shed is None:  # (a shed turn left no state)
                     try:
                         with self._lock:
                             self._ingest_locked(rec, write=False)
@@ -456,11 +466,14 @@ class Collector:
                 self._seen[rec.request_id] = None
                 while len(self._seen) > SEEN_REQUESTS:
                     self._seen.popitem(last=False)
+            t = at[i] if at is not None and i < len(at) else None
             try:
                 if rec.failed:
-                    self.ingest_failure(rec)
+                    self.ingest_failure(rec, at=t)
+                elif rec.shed is not None:
+                    self.ingest_shed(rec, at=t)
                 else:
-                    self.ingest(rec)
+                    self.ingest(rec, at=t)
             except Exception as exc:  # noqa: BLE001 - one record must not sink the batch
                 with self._lock:
                     self.stats["errors"] += 1
@@ -468,7 +481,7 @@ class Collector:
                       file=sys.stderr, flush=True)
                 rec.error = "not_recorded"
                 try:
-                    self.ingest_failure(rec)
+                    self.ingest_failure(rec, at=t)
                 except Exception:
                     with self._lock:  # nothing written: a retry of this record must not read as a duplicate
                         self._seen.pop(rec.request_id, None)
@@ -499,6 +512,44 @@ class Collector:
         with self._lock:
             self.ledger.record(entry, at, throttle=False)  # queued in order, as for verdicts: a redelivery is then counted once
             self.stats["failures"] += 1
+        self.ledger.throttle()
+        self.metrics.observe(entry)
+        return entry
+
+    def ingest_shed(self, rec: TurnRecord, at: float | None = None) -> LedgerEntry:
+        """A turn an edge shed under load (TurnRecord.shed): its usage, timing and labels, no fingerprints. A row with
+        its tokens and cost, so spend stays whole, and no verdict: cause `unknown`, detail `shed_under_load`, and
+        evidence that says so with the rate the edge was shedding at (findings.unexplained_share leaves it out). The
+        conversation's state is left as it was: the session's next judged turn is compared with its latest judged turn
+        and says that turns between them were shed. The row's model is the record's: an edge that sheds reads it from
+        the answer (a dated id where the request named an alias)."""
+        provider, usage = rec.provider, rec.usage
+        problem = usage_problem(usage)
+        if problem:
+            raise RecordError(problem)
+        prompt_tokens, cached = normalize_usage(provider, usage)
+        parts = breakdown(provider, usage)
+        priced = None if rec.azure_zone else str(priced_as(rec.model, rec.response_model, rec.vertex_location)
+                                                    or rec.model)  # (a declared Azure zone: see _ingest_locked)
+        costs = (self.prices.cost_fields(priced, provider, usage) if priced else
+                 {"cost": None, "cost_cache_read": None, "cost_input": None, "cost_cache_write": None,
+                  "cost_output": None})
+        entry = LedgerEntry(
+            session_id=rec.session_id, agent_id=rec.agent_id, provider=provider, model=rec.model,
+            cause=MissCause.UNKNOWN.value, prompt_tokens=prompt_tokens, cached_tokens=cached, avoidable_tokens=0,
+            avoidable_cost=None, legit=None, **costs, task_id=rec.task_id, request_id=rec.request_id,
+            completion_tokens=completion_tokens_of(provider, usage), status=rec.status, api=rec.api,
+            stream=rec.stream, uncached_tokens=parts.uncached_input, cache_write_tokens=parts.writes,
+            latency_ms=rec.latency_ms, overhead_ms=rec.overhead_ms, detail="shed_under_load",
+            evidence=(f"{SHED_UNDER_LOAD}: the edge skipped this turn's fingerprints, as it did for "
+                      f"{rec.shed:.0%} of turns while its queue was full, and kept its usage and cost"),
+            **rec.owner_and_edge())
+        if entry.cost is not None:
+            entry.price_as_of = self.prices.as_of
+        with self._lock:
+            self.ledger.record(entry, at, throttle=False)  # queued in order, as for verdicts
+            self.stats["shed"] += 1
+            self.shed_since[rec.session_id] = self.shed_since.get(rec.session_id, 0) + 1
         self.ledger.throttle()
         self.metrics.observe(entry)
         return entry
@@ -611,6 +662,9 @@ class Collector:
         record can be delivered again and compared with the same predecessor; a row the writer
         refuses later is counted (`_row_refused`)."""
         provider, session_id, usage = rec.provider, rec.session_id, rec.usage
+        problem = usage_problem(usage)
+        if problem:  # (from any edge in this process too: a count that is not one would forge the row)
+            raise RecordError(problem)
         prompt_tokens, cached = normalize_usage(provider, usage)
         native_reason, response_id, fps = rec.native_reason, rec.response_id, list(rec.blocks)
         now = rec.done_at or time.time()  # when the response completed (a record may arrive later)
@@ -979,6 +1033,11 @@ class Collector:
         if lifetime_evidence == 0 and detail == "cache_key_changed":
             lifetime_evidence = None  # a changed cache key explains the cold read, not the cache's lifetime
         entry.lifetime_evidence = lifetime_evidence
+        shed = self.shed_since.get(session_id, 0) if write and state is not None else 0
+        if shed:  # turns of this lane were shed since the turn this one is compared with (ingest_shed)
+            note = (f"{shed} turn{'s' if shed > 1 else ''} before this one {'were' if shed > 1 else 'was'} shed under "
+                    "load (not fingerprinted), so it is compared with the latest turn that was judged")
+            result.evidence = entry.evidence = f"{entry.evidence}; {note}" if entry.evidence else note
 
         if write:  # the row first (queued): a row refused here leaves the state untouched for a redelivery
             self.ledger.record(entry, at, throttle=False)  # the caller applies backpressure outside the lock
@@ -988,6 +1047,7 @@ class Collector:
                 self.read_steps.observe(provider, rec.model, cached)
             self.metrics.observe(entry)
             self.stats["records"] += 1
+            self.shed_since.pop(session_id, None)
             if concurrent_verdict:
                 self.stats["concurrent"] += 1
             if result.score:  # a verdict overriding the compared pair is not an (dis)agreement
