@@ -4,8 +4,6 @@
 
 **New:**
 
-- **Prices:** gpt-6.3-astra, at gpt-6.2-astra's rates. Gemini 4's cache writes on the Gemini API cost 1.25x input from January 12, 2027: noted on its rows, not priced (Gemini's usage reports no written tokens; #337).
-
 **Changed:**
 
 
