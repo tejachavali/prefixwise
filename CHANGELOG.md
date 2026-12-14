@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Fixed:**
+
+- **`thinking_stripped` names a known cause.** Claude Code before 2.1.346 removed earlier thinking, and so lost the cache, when resuming a conversation behind a gateway with its own model names (its changelog, 2.1.346). The detail's evidence now says: if this is that case, upgrade Claude Code.
+
 ## 0.17.0: 2026-12-13
 
 Access control, and an edge in Rust: scoped keys (`proxy`, `ingest`, `read`, `admin`) in a key file that rotates without a restart, TLS and mTLS, a Unix socket and your own authenticator for `serve` and `collect`, with callers held to one org; an edge crate for Rust gateways that stays off their request path, and `prefixwise-copy`, a copy of each call sent on the side; a copy intake that judges in several processes (`--intake-workers`); a turn an edge sheds under load kept as a row with its spend; and a false miss fixed when a gateway adds a block after the cache marker.
