@@ -242,6 +242,9 @@ def test_thinking_stripped():
     e = turn(p, body([USER, STRIPPED, NEXT, {"role": "assistant", "content": "a"},
                       {"role": "user", "content": "more"}]))
     assert e.cause == "history_edit" and e.detail == "thinking_stripped"
+    # a known client cause: Claude Code before 2.1.346 lost earlier thinking (and the cache) on resume behind a
+    # gateway with its own model names (code.claude.com/docs/en/changelog, 2.1.346, read 2026-12-14)
+    assert "If this is Claude Code before 2.1.346" in e.evidence and "upgrade Claude Code" in e.evidence
 
 
 def test_thinking_stripped_false_positives():
