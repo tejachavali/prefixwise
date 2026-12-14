@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**New:**
+
+- **Prices:** gpt-6.3-astra, at gpt-6.2-astra's rates. Gemini 4's cache writes on the Gemini API cost 1.25x input from January 12, 2027: noted on its rows, not priced (Gemini's usage reports no written tokens; #337).
+
 ## 0.17.0: 2026-12-13
 
 Access control, and an edge in Rust: scoped keys (`proxy`, `ingest`, `read`, `admin`) in a key file that rotates without a restart, TLS and mTLS, a Unix socket and your own authenticator for `serve` and `collect`, with callers held to one org; an edge crate for Rust gateways that stays off their request path, and `prefixwise-copy`, a copy of each call sent on the side; a copy intake that judges in several processes (`--intake-workers`); a turn an edge sheds under load kept as a row with its spend; and a false miss fixed when a gateway adds a block after the cache marker.
