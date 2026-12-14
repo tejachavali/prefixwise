@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Fixed:**
+
+- **LiteLLM's dropped stream usage is named.** LiteLLM 1.113.0rc1 to 1.113.2, and 1.114.0 before rc3, log a `/v1/messages` stream with output tokens only when its final usage sends the input and cache counts as null or 0 (BerriAI/litellm#57279; fixed in 1.113.3 and 1.114.0rc3). Such a stream is still not recorded (its prompt is not known), but the callback's warning now names the bug and says to upgrade LiteLLM, rather than to ask for stream usage.
+
 ## 0.17.0: 2026-12-13
 
 Access control, and an edge in Rust: scoped keys (`proxy`, `ingest`, `read`, `admin`) in a key file that rotates without a restart, TLS and mTLS, a Unix socket and your own authenticator for `serve` and `collect`, with callers held to one org; an edge crate for Rust gateways that stays off their request path, and `prefixwise-copy`, a copy of each call sent on the side; a copy intake that judges in several processes (`--intake-workers`); a turn an edge sheds under load kept as a row with its spend; and a false miss fixed when a gateway adds a block after the cache marker.

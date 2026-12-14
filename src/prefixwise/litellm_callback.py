@@ -143,6 +143,11 @@ _GEMINI_PROVIDERS = ("gemini", "vertex_ai", "vertex_ai_beta")
 # added later) is taken to be able to.
 _UNGROUNDED_TOOLS = frozenset(("functionDeclarations", "function_declarations", "codeExecution", "code_execution",
                                "urlContext", "url_context"))
+# BerriAI/litellm#58199 (read 2026-12-14; first in 1.115.0.dev2, a development release): on a 400 from an older
+# Claude model (Opus 4.1 on Bedrock or Databricks) whose tool turn must open with thinking, LiteLLM retries once
+# without thinking, and drops a clear_thinking context-management edit (which Claude Code sends on every request).
+# The retried request is another prompt, so a turn after it can miss. Which body the callback gets for the retry is
+# not checked here: nothing is done for it yet.
 # LiteLLM before 1.114 sent Claude on Vertex AI, through its Messages API, a body with `messages` ahead of
 # `system` and `tools`, and every follow-up turn wrote the cache again (why the key order matters to Vertex AI is
 # not verified here). The fix, BerriAI/litellm#56544, reorders the body. It was first released in 1.114.0rc1, a
@@ -158,16 +163,50 @@ _VERTEX_MESSAGES_NOTE = ("LiteLLM before 1.114 wrote the cache again on every tu
 def _litellm_before_vertex_messages_fix() -> bool:
     """The installed LiteLLM is older than 1.114.0rc1 (1.114.0's dev, alpha and beta releases included: they come
     before rc1). False when its version cannot be read."""
+    version = _litellm_version()
+    if version is None:
+        return False
+    release, rest = version
+    return release < (1, 114, 0) or (release == (1, 114, 0)
+                                     and re.match(r"[.\-_]?(dev|a|b|alpha|beta)\d*", rest) is not None)
+
+
+# BerriAI/litellm#57279 (read 2026-12-14): a /v1/messages stream whose final usage sends the input and cache
+# counts as null or 0 (gateways built on the Anthropic SDK do) was logged with its output tokens only, "broken since
+# v1.113.0-rc.1"; fixed in 1.113.3 and 1.114.0-rc.3 (their release notes). Its prompt is not known, so it is not
+# recorded either way; on those versions the warning names the bug rather than asking for stream usage.
+_NULL_STREAM_USAGE_NOTE = ("a LiteLLM /v1/messages stream was logged with output tokens only: LiteLLM 1.113.0rc1 to "
+                           "1.113.2 and 1.114.0 before rc3 drop the input and cache counts when the final usage sends "
+                           "them as null or 0 (BerriAI/litellm#57279): upgrade LiteLLM (1.113.3, 1.114.0rc3 or later)")
+
+
+def _litellm_version() -> tuple[tuple[int, int, int], str] | None:
+    """The installed LiteLLM's (major, minor, patch) and what follows them ("rc3", ".dev2", ""); None when it cannot
+    be read."""
     try:
         from importlib import metadata
         found = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?(.*)$", metadata.version("litellm"))
     except Exception:  # noqa: BLE001 - not installed, or no metadata
-        return False
+        return None
     if found is None:
+        return None
+    return (int(found.group(1)), int(found.group(2)), int(found.group(3) or 0)), found.group(4)
+
+
+def _litellm_drops_null_stream_usage() -> bool:
+    """The installed LiteLLM has BerriAI/litellm#57279: 1.113.0rc1 up to 1.113.2, and 1.114.0 before rc3."""
+    version = _litellm_version()
+    if version is None:
         return False
-    release = (int(found.group(1)), int(found.group(2)), int(found.group(3) or 0))
-    return release < (1, 114, 0) or (release == (1, 114, 0)
-                                     and re.match(r"[.\-_]?(dev|a|b|alpha|beta)\d*", found.group(4)) is not None)
+    release, rest = version
+    pre = re.match(r"[.\-_]?(dev|a|b|alpha|beta|rc)(\d*)", rest)
+    if release == (1, 113, 0):
+        return pre is None or (pre.group(1) == "rc" and int(pre.group(2) or 0) >= 1)
+    if release in ((1, 113, 1), (1, 113, 2)):
+        return pre is None or pre.group(1) == "rc"
+    if release == (1, 114, 0):
+        return pre is not None and (pre.group(1) != "rc" or int(pre.group(2) or 0) < 3)
+    return False
 
 
 def _dump(obj) -> dict:
@@ -950,6 +989,9 @@ class PrefixwiseCallback(_Base):
                     return
             if kwargs.get("stream") and not self._stream_usage_reported(usage, model, messages, prompt, details,
                                                                        kwargs):
+                if messages_api and prompt <= 0 and completion > 0 and _litellm_drops_null_stream_usage():
+                    self._not_recorded("null stream usage", _NULL_STREAM_USAGE_NOTE)
+                    return
                 self._no_stream_usage()
                 return
             if claude:
