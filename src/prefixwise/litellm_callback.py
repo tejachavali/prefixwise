@@ -163,12 +163,8 @@ _VERTEX_MESSAGES_NOTE = ("LiteLLM before 1.114 wrote the cache again on every tu
 def _litellm_before_vertex_messages_fix() -> bool:
     """The installed LiteLLM is older than 1.114.0rc1 (1.114.0's dev, alpha and beta releases included: they come
     before rc1). False when its version cannot be read."""
-    version = _litellm_version()
-    if version is None:
-        return False
-    release, rest = version
-    return release < (1, 114, 0) or (release == (1, 114, 0)
-                                     and re.match(r"[.\-_]?(dev|a|b|alpha|beta)\d*", rest) is not None)
+    v = _litellm_version()
+    return v is not None and v < ((1, 114, 0), 3, 1)
 
 
 # BerriAI/litellm#57279 (read 2026-12-14): a /v1/messages stream whose final usage sends the input and cache
@@ -180,33 +176,32 @@ _NULL_STREAM_USAGE_NOTE = ("a LiteLLM /v1/messages stream was logged with output
                            "them as null or 0 (BerriAI/litellm#57279): upgrade LiteLLM (1.113.3, 1.114.0rc3 or later)")
 
 
-def _litellm_version() -> tuple[tuple[int, int, int], str] | None:
-    """The installed LiteLLM's (major, minor, patch) and what follows them ("rc3", ".dev2", ""); None when it cannot
-    be read."""
+_PHASES = {"dev": 0, "a": 1, "alpha": 1, "b": 2, "beta": 2, "rc": 3}
+
+
+@functools.cache
+def _litellm_version() -> tuple | None:
+    """The installed LiteLLM's version as a key that sorts as releases do: ((major, minor, patch), phase, n), the
+    phase dev < a < b < rc < the release itself. None when it cannot be read. Read once per process (inside
+    LiteLLM's logging, on the event loop for async calls, so nothing here may cost a metadata lookup per call)."""
     try:
         from importlib import metadata
-        found = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?(.*)$", metadata.version("litellm"))
+        found = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?(?:[.\-_]?(dev|alpha|beta|a|b|rc)[.\-_]?(\d*))?",
+                         metadata.version("litellm"))
     except Exception:  # noqa: BLE001 - not installed, or no metadata
         return None
     if found is None:
         return None
-    return (int(found.group(1)), int(found.group(2)), int(found.group(3) or 0)), found.group(4)
+    release = (int(found.group(1)), int(found.group(2)), int(found.group(3) or 0))
+    phase = _PHASES.get(found.group(4), 4)
+    return release, phase, int(found.group(5) or 0)
 
 
 def _litellm_drops_null_stream_usage() -> bool:
-    """The installed LiteLLM has BerriAI/litellm#57279: 1.113.0rc1 up to 1.113.2, and 1.114.0 before rc3."""
-    version = _litellm_version()
-    if version is None:
-        return False
-    release, rest = version
-    pre = re.match(r"[.\-_]?(dev|a|b|alpha|beta|rc)(\d*)", rest)
-    if release == (1, 113, 0):
-        return pre is None or (pre.group(1) == "rc" and int(pre.group(2) or 0) >= 1)
-    if release in ((1, 113, 1), (1, 113, 2)):
-        return pre is None or pre.group(1) == "rc"
-    if release == (1, 114, 0):
-        return pre is not None and (pre.group(1) != "rc" or int(pre.group(2) or 0) < 3)
-    return False
+    """The installed LiteLLM has BerriAI/litellm#57279: from 1.113.0rc1, until 1.113.3 on 1.113 and 1.114.0rc3."""
+    v = _litellm_version()
+    return v is not None and (((1, 113, 0), 3, 1) <= v < ((1, 113, 3), 0, 0)
+                              or ((1, 114, 0), 0, 0) <= v < ((1, 114, 0), 3, 3))
 
 
 def _dump(obj) -> dict:

@@ -6,6 +6,10 @@
 
 - **Prices:** gpt-6.3-astra, at gpt-6.2-astra's rates. Gemini 4's cache writes on the Gemini API cost 1.25x input from January 12, 2027: noted on its rows, not priced (Gemini's usage reports no written tokens; #337).
 
+**Changed:**
+
+
+
 **Fixed:**
 
 - **`thinking_stripped` names a known cause.** Claude Code before 2.1.346 removed earlier thinking, and so lost the cache, when resuming a conversation behind a gateway with its own model names (its changelog, 2.1.346). The detail's evidence now says: if this is that case, upgrade Claude Code.
