@@ -9,6 +9,7 @@
 **Fixed:**
 
 - **`thinking_stripped` names a known cause.** Claude Code before 2.1.346 removed earlier thinking, and so lost the cache, when resuming a conversation behind a gateway with its own model names (its changelog, 2.1.346). The detail's evidence now says: if this is that case, upgrade Claude Code.
+- **LiteLLM's dropped stream usage is named.** LiteLLM 1.113.0rc1 to 1.113.2, and 1.114.0 before rc3, log a `/v1/messages` stream with output tokens only when its final usage sends the input and cache counts as null or 0 (BerriAI/litellm#57279; fixed in 1.113.3 and 1.114.0rc3). Such a stream is still not recorded (its prompt is not known), but the callback's warning now names the bug and says to upgrade LiteLLM, rather than to ask for stream usage.
 
 ## 0.17.0: 2026-12-13
 
