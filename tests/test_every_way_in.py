@@ -21,6 +21,7 @@ response; the patching is tested in tests/test_sdk.py. Gemini through wrap is th
 does not take Gemini clients.
 """
 
+import contextlib
 import datetime as _dt
 import json
 import random
@@ -32,12 +33,31 @@ from prefixwise.gateway_import import read_log, replay
 from prefixwise.ledger import Ledger
 from prefixwise.proxy import PrefixwiseProxy
 from prefixwise.sdk import Recorder
-from test_gateway_import import T0, _Clock, _replay_clock, _response
+from prefixwise.gateway_import import _Clock
+from test_gateway_import import T0, _response
 from test_invariants import MUTATIONS, _append_turn, _body
 
 AGENT = "agent-x"
-# Not compared: the row and request ids (random), and what each way in measures of its own work.
-NOT_COMPARED = {"id", "request_id", "latency_ms", "overhead_ms"}
+
+
+@contextlib.contextmanager
+def _replay_clock(clock):
+    """The stand-in clock as the wall clock of the proxy and the ledger modules, for a way in that reads the
+    wall clock itself (the recorder, the LiteLLM callback, the middleware, an edge and its collector): a proxy
+    made inside takes it as its own clock (PrefixwiseProxy.clock), as the import's replay does."""
+    from prefixwise import ledger as ledger_mod
+    from prefixwise import proxy as proxy_mod
+
+    saved = proxy_mod.time, ledger_mod.time
+    proxy_mod.time = ledger_mod.time = clock
+    try:
+        yield
+    finally:
+        proxy_mod.time, ledger_mod.time = saved
+# Not compared: the row and request ids (random), what each way in measures of its own work, and the edge
+# that recorded the row (schema 15), which names the way in by design (prefixwise-proxy, prefixwise-wrap,
+# litellm, import-gateway, ...).
+NOT_COMPARED = {"id", "request_id", "latency_ms", "overhead_ms", "edge"}
 # Columns a way in is allowed to differ in, with the reason. Empty is the goal.
 ALLOWED: dict[str, dict[str, str]] = {}
 
