@@ -14,6 +14,7 @@
 **Fixed:**
 
 - **`thinking_stripped` names a known cause.** Claude Code before 2.1.346 removed earlier thinking, and so lost the cache, when resuming a conversation behind a gateway with its own model names (its changelog, 2.1.346). The detail's evidence now says: if this is that case, upgrade Claude Code.
+- **`prefixwise check` names an agent that only listed the models** (#184). An agent whose only request was `GET /v1/models` was told that no request reached the mock, and sent to look at its base URL, which was right. The mock has no model list (it answers 404 there), so an agent that lists models before its first call, and stops when it cannot, made no model call. The warning now says how many GET requests reached the mock and that none was a model call.
 
 ## 0.17.0: 2026-12-13
 

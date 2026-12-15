@@ -1009,6 +1009,7 @@ class PrefixwiseProxy:
         self.request_observer = None  # callable(provider, session_id, raw_blocks)
         self.check_mode = False  # POST /api/v1/check/scenario may rename default_session
         self.posts_seen = 0  # POSTs outside the API and /tasks, served or refused (prefixwise check reads it)
+        self.gets_seen = 0  # GETs for the provider (GET /v1/models), served or not (prefixwise check reads it too)
         self.mock_tool_calls = False
         self._mock_calls: OrderedDict = OrderedDict()  # (session, model) -> was the last mock answer a tool call
         self.mock_first_turn_delay = 0.0
@@ -3475,6 +3476,7 @@ def make_handler(proxy: PrefixwiseProxy):
             if not self._authorize("GET", path, query):
                 return
             if not self._rule.own:  # the provider's (the route table says; dispatch never second-guesses it)
+                proxy.gets_seen += 1
                 if proxy.collect_only:
                     return self._json(404, _error(404, "this is a collector (prefixwise collect): it has no "
                                                       "upstream; point clients at an edge (prefixwise serve)"))
