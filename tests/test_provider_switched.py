@@ -96,3 +96,18 @@ def test_another_model_whose_name_starts_with_the_id_is_still_a_switch(asked, fi
 def test_a_dated_or_versioned_snapshot_of_the_id_is_the_same_model(tail):
     rows = _run(_turn(0, "gpt-5.6-luna", 0), _turn(1, "gpt-5.6-luna" + tail, 0))
     assert rows[1].detail != "provider_switched"
+
+
+@pytest.mark.parametrize("gap", [120, 400])
+@pytest.mark.parametrize("named", [True, False])
+def test_a_fallback_turn_teaches_nothing_about_the_cache_lifetime(gap, named):
+    """An unchanged prompt read cold after a gap, answered by a server-side fallback model, is no expiry: the
+    cold read is the fallback model's cache (#270). Whether the response names that model (the turn is its
+    own) or not (the turn stays in the requested model's lane), the row gives no lifetime evidence."""
+    same = FP.fingerprint_blocks(extract_blocks(_body(1), "openai"))
+    late = dict(blocks=same, sent_at=1011.0 + gap, done_at=1012.0 + gap, fallback_from="gpt-5.6-luna")
+    if named:
+        late.update(model="gpt-5.6-luna-mini", response_model="gpt-5.6-luna-mini")
+    rows = _run(_turn(0, None, 0), _turn(1, None, 3968), _turn(2, None, 0, **late))
+    assert rows[2].cause == "model_switch" and rows[2].legit is True
+    assert rows[2].lifetime_evidence is None
