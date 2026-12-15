@@ -334,7 +334,9 @@ def test_startup_takeover_takes_everything_a_dead_predecessor_left(redis_url, pr
     _dead(monkeypatch)
     c, lc = consumer(redis_url, prefix, [partition_of("s", 4)], replay=False, batch=20)  # smaller than the backlog
     try:
-        wait_for(lambda: len(rows(c.ledger)) == n)  # not just the first batch, and not after a minute
-        assert lc.snapshot()["claimed"] == n and r.xpending(stream, "prefixwise")["pending"] == 0
+        # Not just the first batch, and not after a minute. A batch is written, then acknowledged (_process): the
+        # last one's rows can be in the ledger a moment before its acknowledgement, so wait for both.
+        wait_for(lambda: len(rows(c.ledger)) == n and r.xpending(stream, "prefixwise")["pending"] == 0)
+        assert lc.snapshot()["claimed"] == n
     finally:
         lc.stop(1)
