@@ -460,6 +460,31 @@ def test_a_call_served_on_another_tier_than_standard_is_not_priced(google, serve
     assert costs[:2] == [None, None] and costs[2:] == [pytest.approx(priced)] * 3
 
 
+BODIES = {"anthropic": {"model": "claude-haiku-5-5", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]},
+          "openai": {"model": "gpt-5.6", "messages": [{"role": "user", "content": "hi"}]},
+          "gemini": {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}}
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+@pytest.mark.parametrize("error,label", [({"type": "overloaded_error", "status": "UNAVAILABLE"}, "overloaded_error"),
+                                         ({"code": 503, "status": "UNAVAILABLE"}, "http_503")])
+def test_only_gemini_s_error_is_labelled_by_its_string_status(provider, error, label):
+    """Google's string `status` labels a Gemini failure row; on any other provider it is not Google's label, even
+    when the error body carries one (Claude through Vertex AI, say, or a gateway's error in Google's shape): the
+    row keeps its own, the error's `type`, else http_<status> (#225)."""
+    from prefixwise.proxy import PrefixwiseProxy
+
+    def label_of(provider):
+        p = PrefixwiseProxy(mock=True, ledger_path=":memory:")
+        ctx = p.prepare(provider, json.loads(json.dumps(BODIES[provider])), {})
+        p.record_failure(ctx, 503, {"error": dict(error)})
+        p.ledger.flush()
+        with p.ledger.reader() as c:
+            return c.execute("SELECT error FROM entries").fetchone()[0]
+    assert label_of(provider) == label
+    assert label_of("gemini") == "UNAVAILABLE"  # (the check this guards: Gemini's own is labelled by it)
+
+
 def test_an_answer_prefixwise_could_not_use_keeps_its_own_label(google, serve, otel_spans):
     # Prefixwise's own error body (an upstream not reached, a body cut off, a reply that is not JSON) has a numeric
     # `status`: it is not Google's, and the row keeps the label it has on every provider, which the report explains.
