@@ -1392,17 +1392,20 @@ class PrefixwiseProxy:
     # -- shared request path ---------------------------------------------------------
 
     def prepare(self, provider: str, body: dict, headers: dict[str, str] | None = None,
-                api: str = "chat", as_received: bool = False) -> dict:
+                api: str = "chat", as_received: bool = False, sent_at: float | None = None) -> dict:
         """Read identity, strip Prefixwise fields, chain diagnostics.
 
         Returns a context dict for forward/finalize. body itself is not
         mutated; ctx["forward_body"] is what the upstream receives.
         as_received: nothing is added to the request and no fix applies (Google Cloud's rawPredict,
         whose API is Google's: only Prefixwise's own fields are removed).
+        sent_at: unix time the request was sent, when that was before now (a call recorded once it is over,
+        sdk.Recorder.record): the ages measured against other sessions' state count from it (#300). Default: now,
+        on the proxy's clock.
         """
         issued: list = []  # engine-join tokens taken while preparing: released if preparing fails
         try:
-            return self._prepare(provider, body, headers, api, issued, as_received)
+            return self._prepare(provider, body, headers, api, issued, as_received, sent_at)
         except Exception:
             if self.engine_events is not None:
                 for token in issued:
@@ -1410,7 +1413,7 @@ class PrefixwiseProxy:
             raise
 
     def _prepare(self, provider: str, body: dict, headers: dict[str, str] | None, api: str, issued: list,
-                 as_received: bool = False) -> dict:
+                 as_received: bool = False, sent_at: float | None = None) -> dict:
         t0 = time.perf_counter()  # Prefixwise's own time starts here: reading the request is its work too
         headers = {k.lower(): v for k, v in (headers or {}).items()}
         for h in ("x-prefixwise-session-id", "x-prefixwise-agent-id", "x-prefixwise-task-id"):
@@ -1607,7 +1610,7 @@ class PrefixwiseProxy:
                            hmac_key=hmac_key, rendered=thread_lane)
         facts.session_unprotected = unprotected
         facts.no_prefix_cache = self.no_prefix_cache and self.engine_for(provider) == "sglang"
-        sent = self.clock.time()
+        sent = sent_at if sent_at is not None else self.clock.time()
         unmarked = None
         # Anthropic's own cache only: a self-hosted engine caches prefixes by itself and may refuse the
         # field (and the in-process middleware has no resend to fall back on).
@@ -1722,7 +1725,7 @@ class PrefixwiseProxy:
         return full, {"kind": "continue", "previous": prev, "seen": found is not None, "rebuilt": rebuilt}
 
     def prepare_safely(self, provider: str, body: dict, headers: dict[str, str] | None = None,
-                       api: str = "chat", as_received: bool = False) -> dict:
+                       api: str = "chat", as_received: bool = False, sent_at: float | None = None) -> dict:
         """prepare(), failing open: a request Prefixwise cannot read (a bug here, an input no one
         thought of) is still the client's request. It is forwarded as it was received, with nothing
         added (Prefixwise's own body fields removed, as always), and recorded as a failure row
@@ -1730,7 +1733,7 @@ class PrefixwiseProxy:
         (ClientError) is still refused."""
         t0 = time.perf_counter()
         try:
-            return self.prepare(provider, body, headers, api=api, as_received=as_received)
+            return self.prepare(provider, body, headers, api=api, as_received=as_received, sent_at=sent_at)
         except ClientError:
             raise
         except Exception as exc:
@@ -1758,7 +1761,7 @@ class PrefixwiseProxy:
             bound = low.get(ORG_BOUND_KEY) or None
             return {
                 "bare": True, "provider": provider, "api": api, "body": body, "headers": low, "facts": None,
-                "sent_at": self.clock.time(), "session_id": session_id,
+                "sent_at": sent_at if sent_at is not None else self.clock.time(), "session_id": session_id,
                 "state_session": scoped(bound, session_id), "org_bound": bound is not None, "bound": bound,
                 "upstream_session_id": None, "forward_body": forward,
                 "engine_token": None, "injected": {}, "unmarked_body": None, "credential": "",
