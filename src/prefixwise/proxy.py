@@ -1584,7 +1584,11 @@ class PrefixwiseProxy:
         identity = _identity(self.fingerprinter.fingerprint_blocks(
             [blk for blk in raw_blocks if blk[0] in ("system", "system_dynamic")]
             + [blk for blk in raw_blocks if blk[0] in _CONVERSATION][:1]))
-        thread_lane = provider == "anthropic" and self._thread_conversation((lane, identity[0]), thread is not None)
+        # A continue whose thread was never seen here is judged as sent: its first new message stands as its
+        # opening, which can be another conversation's opening. It is hashed as rendered itself, and marks no
+        # conversation (#203).
+        thread_lane = provider == "anthropic" and self._thread_conversation(
+            (lane, identity[0]), thread is not None, mark=thread_ctx is None or bool(thread_ctx.get("seen")))
         stitched = api == "responses" and bool(body.get("previous_response_id"))
         # The conversation this request continues (a stitched Responses turn sends only its new
         # input: its conversation is its parent response's), and wait for that conversation's
@@ -1717,14 +1721,17 @@ class PrefixwiseProxy:
             **owner_of(headers), "edge": self.edge,
         }
 
-    def _thread_conversation(self, key: tuple, is_thread: bool) -> bool:
+    def _thread_conversation(self, key: tuple, is_thread: bool, mark: bool = True) -> bool:
         """Does this request's conversation (session, model, opening message) use message threads: this
         request, or one of the conversation's within the time a thread is kept? Its assistant
-        messages are then hashed as rendered too. Another conversation of the session is not."""
+        messages are then hashed as rendered too. Another conversation of the session is not.
+        mark: a thread request marks its conversation as using a thread (not a continue whose thread was
+        never seen: its key is not its conversation's)."""
         now = time.monotonic()
         with self._lock:
             if is_thread:
-                self._thread_conversations[key] = now
+                if mark:
+                    self._thread_conversations[key] = now
                 return True
             seen = self._thread_conversations.get(key)
         return seen is not None and now - seen <= self.threads.ttl
