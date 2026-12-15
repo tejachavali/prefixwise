@@ -451,11 +451,25 @@ def _user_of(kwargs) -> str | None:
     return None if user_id is None or _claude_code_session_of(kwargs) else user_id
 
 
+def _openhands_root(kwargs) -> str | None:
+    """OpenHands' root conversation id (`x-openhands-root-session-id`, proxy.OPENHANDS_ROOT), from the request
+    headers the LiteLLM proxy server keeps (`litellm_params.proxy_server_request.headers`). The proxy server also
+    makes it the call's `litellm_session_id` when it reads as an id (its `x-<vendor>-session-id` rule); this is
+    for when it did not, and for the task id, which LiteLLM does not set (#264)."""
+    from .proxy import OPENHANDS_ROOT, _short_id
+    request = (kwargs.get("litellm_params") or {}).get("proxy_server_request")
+    headers = request.get("headers") if isinstance(request, dict) else None
+    if not isinstance(headers, dict):
+        return None
+    return next((_short_id(v) for k, v in headers.items() if str(k).lower() == OPENHANDS_ROOT), None)
+
+
 def _session_of(kwargs) -> str | None:
     params = kwargs.get("litellm_params") or {}
     meta = params.get("metadata") or {}
     return (params.get("litellm_session_id") or meta.get("session_id")
-            or _eval_session(_eval_labels(kwargs)) or _claude_code_session_of(kwargs) or _user_of(kwargs))
+            or _eval_session(_eval_labels(kwargs)) or _claude_code_session_of(kwargs) or _openhands_root(kwargs)
+            or _user_of(kwargs))
 
 
 def _conversation(model, messages, kwargs) -> tuple | None:
@@ -894,10 +908,10 @@ class PrefixwiseCallback(_Base):
             except Exception:  # noqa: BLE001 - timing is optional
                 pass
             labels = _eval_labels(kwargs)  # an agent_eval run: one attempt at one task, by one target
-            session = (params.get("litellm_session_id") or meta.get("session_id")
-                       or _eval_session(labels) or _claude_code_session_of(kwargs))  # (_session_of adds user)
+            session = (params.get("litellm_session_id") or meta.get("session_id") or _eval_session(labels)
+                       or _claude_code_session_of(kwargs) or _openhands_root(kwargs))  # (_session_of adds user)
             common = dict(session_id=session or _user_of(kwargs), session_is_user=not session,
-                          task_id=meta.get("task_id") or labels.get("agent_eval_task"),
+                          task_id=meta.get("task_id") or labels.get("agent_eval_task") or _openhands_root(kwargs),
                           agent_id=meta.get("agent_id") or _eval_agent(labels), latency_ms=latency,
                           ended_at=ended, genai_provider=provider_name(provider) if provider else None,
                           owner=_owner_of(kwargs), edge=_edge())

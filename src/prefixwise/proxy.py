@@ -337,6 +337,11 @@ def _storable(value: str) -> str:
         return value.encode("utf-8", "replace").decode("utf-8")
 
 
+# OpenHands SDK 1.66.0 and later, with OH_LLM_GATEWAY_ATTRIBUTION naming the gateway's base URL: the root
+# conversation's id, which its subagents share (openhands/sdk/llm/call_context.py).
+OPENHANDS_ROOT = "x-openhands-root-session-id"
+
+
 def _short_id(value) -> str | None:
     """A client's own id field, when it is a usable string (not too long to key a session)."""
     return _storable(value) if isinstance(value, str) and value and len(value) <= MAX_ID_CHARS else None
@@ -1425,6 +1430,7 @@ class PrefixwiseProxy:
                  or headers.get("thread-id") or headers.get("session-id")  # Codex
                  or _short_id(headers.get("x-claude-code-session-id"))  # Claude Code, on every request
                  or _claude_code_session(metadata_user)  # Claude Code, in the body (through a gateway that drops headers)
+                 or _short_id(headers.get(OPENHANDS_ROOT))  # OpenHands: the root conversation (#264)
                  or client_key)
         # An end-user id last: Anthropic's metadata.user_id, OpenAI's user. Not a prompt_cache_key:
         # a key that changes mid-conversation is the miss cache_key_changed names, and as a session
@@ -1441,7 +1447,8 @@ class PrefixwiseProxy:
         # "default" included, in another org is another conversation (collector.scoped). Rows keep the session id.
         bound = headers.get(ORG_BOUND_KEY) or None
         state_session = scoped(bound, session_id)
-        task_id = headers.get("x-prefixwise-task-id") or body.get("task_id")
+        # OpenHands' root conversation is shared by its subagents: one task, whose cost is theirs together (#264).
+        task_id = headers.get("x-prefixwise-task-id") or body.get("task_id") or _short_id(headers.get(OPENHANDS_ROOT))
         forward_body = {k: v for k, v in body.items() if k not in PREFIXWISE_FIELDS}
         # E1-open retry turns: a harness-only session id, used for the mock provider's cache lane.
         # The proxy's own session (snapshot chain, gap_seconds) stays session_id, and nothing
