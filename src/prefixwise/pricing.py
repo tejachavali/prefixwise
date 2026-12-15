@@ -678,8 +678,10 @@ class PriceTable:
 
     def miss_rate(self, model: str, provider: str | None, prompt_tokens: int) -> float | None:
         """USD per token a miss costs above a hit for prefix tokens that are sent again: the rate
-        paid to resend them (on Anthropic the 5-minute cache-write rate, as they are written again;
-        elsewhere the input rate) minus the cache-read rate. None when a rate is unknown."""
+        paid to resend them (on Claude the 5-minute cache-write rate, as they are written again;
+        elsewhere the input rate) minus the cache-read rate. None when a rate is unknown. Claude is
+        known by its price row, not by the provider the request was recorded under: through an
+        OpenAI-compatible gateway it is recorded as `openai`, and still writes again (#249)."""
         rates = self.rates_for(model)
         if rates is None or (provider is not None and not _prices_provider(rates, provider)):
             return None
@@ -688,7 +690,7 @@ class PriceTable:
         if not isinstance(inp, (int, float)) or not isinstance(read, (int, float)):
             return None
         paid = inp
-        if provider == "anthropic":
+        if provider == "anthropic" or rates.get("provider") == "anthropic":
             w = r.get("cache_write_5m", r.get("cache_write"))
             paid = inp if w == "input" else w if isinstance(w, (int, float)) else inp
         return max(0.0, paid - read) / 1e6

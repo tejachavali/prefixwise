@@ -475,3 +475,15 @@ def test_the_action_runs_prefixwise_check_and_the_plugin_is_an_entry_point():
     assert "fail-on" in action and "strict" in action and "allow" in action and "baseline" in action
     assert 'prefixwise = "prefixwise.pytest_plugin"' in (ROOT / "pyproject.toml").read_text()
     assert "**`prefixwise check`" in (ROOT / "CHANGELOG.md").read_text()  # the gate is in the changelog
+
+
+@pytest.mark.parametrize("model", ["claude-haiku-5-5", "anthropic/claude-haiku-5.5", "us.anthropic.claude-haiku-5-5-v1:0"])
+@pytest.mark.parametrize("provider", ["openai", None])
+def test_a_claude_miss_through_a_gateway_is_projected_at_the_write_rate(model, provider):
+    """Claude through an OpenAI-compatible gateway is recorded with provider `openai`, but a miss still writes
+    the prefix again at Claude's 5-minute write rate: the price row says whose model it is, not the shape the
+    request was recorded in (#249)."""
+    prices = PriceTable.load()
+    r = prices.rates_for(model)
+    assert prices.miss_rate(model, provider, 10_000) == pytest.approx((r["cache_write_5m"] - r["cache_read"]) / 1e6)
+    assert prices.miss_rate(model, provider, 10_000) == prices.miss_rate(model, "anthropic", 10_000)

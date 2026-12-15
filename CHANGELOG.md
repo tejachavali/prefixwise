@@ -14,6 +14,7 @@
 **Fixed:**
 
 - **`thinking_stripped` names a known cause.** Claude Code before 2.1.346 removed earlier thinking, and so lost the cache, when resuming a conversation behind a gateway with its own model names (its changelog, 2.1.346). The detail's evidence now says: if this is that case, upgrade Claude Code.
+- **`prefixwise check` projects a Claude miss through a gateway at the write rate** (#249). Claude through an OpenAI-compatible gateway (LiteLLM's proxy, OpenRouter) is recorded with provider `openai`, and the projected monthly cost of a miss used the input rate minus the cache-read rate for it, as for OpenAI. A Claude miss writes the prefix again, so it is now projected at the 5-minute write rate minus the read rate, as it already was for Claude called directly: 0.25x input per token more (Claude Haiku 5.5). Which model it is now comes from the price row, not the provider the row was recorded under.
 
 ## 0.17.0: 2026-12-13
 
