@@ -285,3 +285,21 @@ def test_a_streamed_call_is_recorded_as_streamed(tmp_path):
     replay(entries, str(tmp_path / "i.db"))
     with Ledger(str(tmp_path / "i.db")).reader() as conn:
         assert [r[0] for r in conn.execute("SELECT stream FROM entries ORDER BY recorded_at, id")] == [0, 1, 0, 1]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_a_response_logged_as_its_usage_alone_gives_the_same_rows(seed, tmp_path):
+    """A gateway that logs only a stream's final usage object as the response (no id, choices or content): the
+    usage is read as the response's, so the rows are those of the full responses. It was read as no usage: every
+    row came out with 0 prompt tokens."""
+    traffic = _traffic(seed)
+    for name, response in (("full", lambda e: e["response"]), ("usage", lambda e: e["response"]["usage"])):
+        log = tmp_path / f"{name}.jsonl"
+        log.write_text("".join(json.dumps({"start_time": e["start"], "end_time": e["end"], "request": e["body"],
+                                           "response": response(e), "request_headers": e["headers"]}) + "\n"
+                               for e in traffic))
+        entries, bad = read_log(log)
+        assert bad == 0
+        replay(entries, str(tmp_path / f"{name}.db"))
+    full, usage = _rows(str(tmp_path / "full.db")), _rows(str(tmp_path / "usage.db"))
+    assert usage == full and all(r[3] > 0 for r in usage)  # prompt tokens read
