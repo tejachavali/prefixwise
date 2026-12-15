@@ -13,7 +13,7 @@ T = PriceTable.load()
 
 
 def test_builtin_table_is_dated_and_sourced():
-    assert T.as_of == "2026-12-07"
+    assert T.as_of == "2026-12-14"
     official = {"anthropic": "platform.claude.com", "openai": "developers.openai.com", "gemini": "ai.google.dev"}
     # Vertex AI's rows for models the Gemini API has no price for: Google Cloud's page only
     vertex_only = {"publishers/google/models/gemini-3.7-flash", "publishers/google/models/gemini-3.5-flash"}
@@ -505,6 +505,7 @@ def test_openai_gpt6_family_and_the_long_context_tier():
 # OpenAI's Standard table (developers.openai.com/api/docs/pricing, read 2026-11-29): short context
 # input, output, cached input, 30m write, 12h write; then the same five for long context (>272K).
 OPENAI_STANDARD = {
+    "gpt-6.3-astra": (8.0, 40.0, 0.4, 10.0, 20.0, 16.0, 60.0, 0.8, 20.0, 40.0),  # read 2026-12-14
     "gpt-6.2-astra": (8.0, 40.0, 0.4, 10.0, 20.0, 16.0, 60.0, 0.8, 20.0, 40.0),
     "gpt-6.2-sol": (2.0, 10.0, 0.1, 2.5, 5.0, 4.0, 15.0, 0.2, 5.0, 10.0),
     "gpt-6-astra": (10.0, 50.0, 1.0, 12.5, 25.0, 20.0, 75.0, 2.0, 25.0, 50.0),
@@ -526,6 +527,18 @@ def test_every_openai_rate_is_the_page_s(model):
     lp = r["long_prompt"]
     assert lp["above_prompt_tokens"] == 272000
     assert (lp["input"], lp["output"], lp["cache_read"], lp["cache_write"], lp["cache_write_12h"]) == (li, lo, lc, l30, l12)
+
+
+def test_gpt_6_3_astra_is_its_own_row_and_prices_a_request_at_the_page_s_rates():
+    # GA 2026-12-11 (OpenAI's changelog); the pricing page lists it at gpt-6.2-astra's rates (read 2026-12-14).
+    assert T.resolve("gpt-6.3-astra")[0] == "gpt-6.3-astra"
+    assert T.resolve("gpt-6.3-astra-2026-12-11")[0] == "gpt-6.3-astra"  # a dated snapshot of it
+    short = {"prompt_tokens": 10_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 8_000}}
+    # 2,000 uncached at $8 + 8,000 cached at $0.40 + 500 output at $40, per 1M
+    assert T.request_cost("gpt-6.3-astra", "openai", short) == pytest.approx(0.0392)
+    long = {"prompt_tokens": 300_000, "completion_tokens": 1_000, "prompt_tokens_details": {"cached_tokens": 200_000}}
+    # above 272K: 100,000 at $16 + 200,000 at $0.80 + 1,000 at $60
+    assert T.request_cost("gpt-6.3-astra", "openai", long) == pytest.approx(1.82)
 
 
 def test_claude_through_an_openai_compatible_gateway_prices_its_writes_at_the_5_minute_rate():
