@@ -2212,8 +2212,12 @@ def _vertex_turns(provider="vertex_ai", call_type="anthropic_messages"):
 
 def _litellm_is(monkeypatch, version):
     import importlib.metadata
+
+    import prefixwise.litellm_callback as lc
     real = importlib.metadata.version
     monkeypatch.setattr(importlib.metadata, "version", lambda name: version if name == "litellm" else real(name))
+    # (the version is read once per process: here, read on each call for this test only)
+    monkeypatch.setattr(lc, "_litellm_version", lc._litellm_version.__wrapped__)
 
 
 def _two_turns(c, turns, second_read=0):
@@ -2350,3 +2354,46 @@ def test_the_row_names_litellm_and_its_installed_version_as_its_edge(base, cb):
     rows(cb, 1)
     with cb.recorder.ledger.reader() as c:
         assert [r[0] for r in c.execute("SELECT edge FROM entries")] == [f"litellm/{version('litellm')}"]
+
+
+# BerriAI/litellm#57279 (read 2026-12-14): a /v1/messages stream whose final usage sends the input and cache counts
+# as null or 0 was logged with output tokens only, "broken since v1.113.0-rc.1"; fixed in 1.113.3 and 1.114.0-rc.3
+# (their release notes). The PR's own case: the final message_delta has "input_tokens": null, "output_tokens": 20.
+_NULL_INPUT_STREAM = {"prompt_tokens": 0, "completion_tokens": 20}
+
+
+@pytest.mark.parametrize("version, named", [("1.112.0", False), ("1.113.0rc1", True), ("1.113.2", True),
+                                            ("1.113.3", False), ("1.114.0rc2", True), ("1.114.0.dev2", True),
+                                            ("1.114.0rc3", False), ("1.114.0", False), ("1.115.0.dev2", False),
+                                            ("1.113.1.dev3", True), ("1.113.3rc1", False)])
+def test_a_messages_stream_with_no_input_counts_names_the_litellm_bug_on_its_versions(monkeypatch, capsys,
+                                                                                      version, named):
+    """Its prompt is not known, so it is not recorded, as before; on the LiteLLM versions with the bug, the warning
+    says so and to upgrade, not to ask for stream usage (the provider sent it; LiteLLM dropped it)."""
+    _litellm_is(monkeypatch, version)
+    spy = _Spy()
+    c = PrefixwiseCallback(recorder=spy)
+    sent = {"model": "claude-haiku-5-5", "max_tokens": 50, "stream": True,
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi",
+                                                      "cache_control": {"type": "ephemeral"}}]}]}
+    for call in ("m1", "m2"):
+        c.log_pre_api_call("claude-haiku-5-5", [], _messages_kw(call=call, sent=sent, stream=True))
+        c.log_success_event(_messages_kw(call=call, stream=True), _response(_NULL_INPUT_STREAM), None, None)
+    assert spy.calls == []
+    err = capsys.readouterr().err
+    assert ("BerriAI/litellm#57279" in err) is named
+    assert err.count("prefixwise:") == 1  # once per callback
+    if named:
+        assert "upgrade LiteLLM (1.113.3, 1.114.0rc3 or later)" in err and "include_usage" not in err
+
+
+def test_a_chat_completion_stream_with_no_usage_keeps_the_usual_warning(monkeypatch, capsys):
+    """#57279 is the Messages API's: a chat-completion stream with no prompt count is LiteLLM's estimate, as ever."""
+    _litellm_is(monkeypatch, "1.114.0rc2")
+    c = PrefixwiseCallback(recorder=_Spy())
+    kw = {"litellm_call_id": "c1", "call_type": "acompletion", "model": "gpt-5.6-terra", "stream": True,
+          "messages": [{"role": "user", "content": "hi"}],
+          "litellm_params": {"custom_llm_provider": "openai", "metadata": {}}}
+    c.log_success_event(kw, _response(_NULL_INPUT_STREAM, model="gpt-5.6-terra"), None, None)
+    err = capsys.readouterr().err
+    assert "BerriAI/litellm#57279" not in err and "include_usage" in err

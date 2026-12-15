@@ -47,7 +47,9 @@ extended-thinking docs (Nov 2026), Claude Code / Codex / opencode / LiteLLM issu
   thinking_stripped  history_edit on a model that keeps earlier turns' thinking (Opus
                      4.5+, Sonnet 4.6+, Haiku 5.5, Fable, Mythos), where the only
                      change to earlier messages is removed thinking blocks. On other
-                     models the API strips them itself, so it is no cause.
+                     models the API strips them itself, so it is no cause. A known client
+                     cause, named in the evidence: Claude Code before 2.1.346 resuming a
+                     conversation behind a gateway with its own model names.
   markers_ignored    cache_control on the last block, a prompt of at least 8,192 tokens
                      (twice the largest minimum of any model), and nothing written or
                      read: the markers did not reach a caching endpoint.
@@ -631,7 +633,8 @@ def detail_for(cause: str, prev: Facts | None, curr: Facts, *, prompt_tokens: in
             and prev.had_thinking and prev.nothink and curr.nothink[:len(prev.nothink)] == prev.nothink:
         return None, "thinking_stripped", (
             "the only change to earlier messages is removed thinking blocks; this model keeps them in context, "
-            "so removing them changes the prompt")
+            "so removing them changes the prompt. If this is Claude Code before 2.1.346 resuming a conversation "
+            "behind a gateway with its own model names, upgrade Claude Code")
 
     # (The classifier checks the same conditions on its snapshot, `_markers_ignored`, so that a
     # turn whose markers were ignored is never said to have had a marked prefix below the minimum.)
