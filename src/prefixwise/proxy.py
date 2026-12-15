@@ -348,6 +348,51 @@ def _storable(value: str) -> str:
 OPENHANDS_ROOT = "x-openhands-root-session-id"
 
 
+# What an agent puts in a request when it compacts its conversation: a summary that every later request carries
+# too, so only the first request that carries a given one is the compaction (PrefixwiseProxy._compacted, #235).
+# Claude Code (1.0.0 to 2.1.347, read from its published builds): a user message that begins with this.
+CLAUDE_CODE_SUMMARY = "This session is being continued from a previous conversation that ran out of context."
+# Codex CLI: a user message that begins with this prefix and a line break (codex-rs prompts/templates/compact/
+# summary_prefix.md, compact.rs is_summary_message), or, compacted by OpenAI's server, an input item of type
+# `compaction` (also `compaction_summary`) holding the summary encrypted (protocol models.rs ResponseItem).
+CODEX_SUMMARY = ("Another language model started to solve this problem and produced a summary of its thinking "
+                 "process. You also have access to the state of the tools that were used by that language model. "
+                 "Use this to build on the work that has already been done and avoid duplicating work. Here is the "
+                 "summary produced by the other language model, use the information in this summary to assist with "
+                 "your own analysis:\n")
+_COMPACTION_ITEMS = ("compaction", "compaction_summary")
+
+
+def _message_text(message: dict) -> str:
+    """A message's text: its string content, or its text blocks (text, input_text) in order."""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    parts = [b.get("text") for b in content or [] if isinstance(b, dict)
+             and b.get("type") in ("text", "input_text") and isinstance(b.get("text"), str)] \
+        if isinstance(content, list) else []
+    return "\n".join(parts)
+
+
+def compaction_summaries(body: dict) -> list[str]:
+    """Digests of the compaction summaries a request carries (Claude Code's, Codex's: see CLAUDE_CODE_SUMMARY), in
+    any API's shape: a user message in `messages` (Anthropic, Chat Completions) or `input` (Responses), or a
+    Responses `compaction` item. Only digests: nothing of the summary is kept."""
+    found = []
+    for key in ("messages", "input"):
+        items = body.get(key)
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") in _COMPACTION_ITEMS and isinstance(item.get("encrypted_content"), str):
+                found.append(item["encrypted_content"])
+            elif item.get("role") == "user":
+                text = _message_text(item).lstrip()
+                if text.startswith(CLAUDE_CODE_SUMMARY) or text.startswith(CODEX_SUMMARY):
+                    found.append(text)
+    return [hashlib.sha256(t.encode("utf-8", "surrogatepass")).hexdigest() for t in found]
+
+
 def _short_id(value) -> str | None:
     """A client's own id field, when it is a usable string (not too long to key a session)."""
     return _storable(value) if isinstance(value, str) and value and len(value) <= MAX_ID_CHARS else None
@@ -1145,6 +1190,27 @@ class PrefixwiseProxy:
         # assistant messages get a rendered hash, so a reply the edge rebuilt and the client's copy of
         # it can be compared. Every other conversation is hashed as it always was.
         self._thread_conversations: dict[tuple, float] = _SessionMap(MAX_SESSIONS)
+        # Compaction summaries seen, by (session, model, summary digest): the first request that carries one is
+        # its conversation's compaction (_compacted, #235).
+        self._summaries_seen: dict[tuple, bool] = _SessionMap(MAX_SESSIONS)
+
+    def _compacted(self, state_session: str, body: dict) -> bool:
+        """Whether this request is its conversation's compaction, read from the request itself (#235): it carries
+        a compaction summary (Claude Code's or Codex's, compaction_summaries) not seen before in this session and
+        model. Every later request carries the same summary and is no compaction. A request first seen with a
+        summary after this edge started (a restart mid-conversation) is taken for one: it has no earlier turn
+        here to be compared with either."""
+        digests = compaction_summaries(body)
+        if not digests:
+            return False
+        model = _storable(str(body.get("model", "unknown")))
+        new = False
+        with self._lock:
+            for d in digests:
+                key = (state_session, model, d)
+                new = new or key not in self._summaries_seen
+                self._summaries_seen[key] = True
+        return new
 
     def _row_time(self, ctx: dict) -> dict:
         """The row's time, as the collector's `at`: the response's own end on a replay's clock; nothing (now)
@@ -1582,6 +1648,7 @@ class PrefixwiseProxy:
                                        else apply_fixes(forward_body, self.fixes))
         compaction = bool(body.get("prefixwise_compaction_event", False)) \
             or headers.get("x-prefixwise-compaction-event") in ("1", "true")
+        compaction = self._compacted(state_session, body) or compaction  # (always: it remembers the summary)
         lane = (state_session, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
         # What is judged: the request as sent, except a thread's continue request, which is judged as
         # the whole conversation it stands for (blocks, facts, parameters, its conversation and lane).
@@ -1717,8 +1784,7 @@ class PrefixwiseProxy:
             # E1-open / hooks: a PreCompact/compaction event fired before
             # this turn, so the classifier can tell COMPACTION_REWRITE from
             # HISTORY_EDIT. Never forwarded.
-            "compaction_event": bool(body.get("prefixwise_compaction_event", False))
-            or headers.get("x-prefixwise-compaction-event") in ("1", "true"),
+            "compaction_event": compaction,  # (the client's flag, or a summary read from the request: _compacted)
             "stream": bool(body.get("stream")),
             "t0": t0,  # for latency and Prefixwise's own overhead
             "fixes_applied": fixes_applied,

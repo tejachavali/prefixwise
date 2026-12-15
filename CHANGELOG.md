@@ -83,6 +83,12 @@ vLLM replicas that come and go: `--kv-events dns+tcp://NAME:PORT` follows every 
 **Changed:**
 
 - **LiteLLM's dropped stream usage is named.** LiteLLM 1.113.0rc1 to 1.113.2, and 1.114.0 before rc3, log a `/v1/messages` stream with output tokens only when its final usage sends the input and cache counts as null or 0 (BerriAI/litellm#57279; fixed in 1.113.3 and 1.114.0rc3). Such a stream is still not recorded (its prompt is not known), but the callback's warning now names the bug and says to upgrade LiteLLM, rather than to ask for stream usage.
+- **Claude Code's and Codex's compactions are named on the live path, with no flag** (#235). Through `prefixwise serve`, `wrap`, the LiteLLM callback, `import gateway` and the copy intake, a compaction from these agents was `history_edit` (waste) unless the client sent `X-Prefixwise-Compaction-Event`, so their live traffic overstated waste. Prefixwise now reads it from the request:
+  - **What it looks for:** the summary each agent puts into the conversation, from their published code. Claude Code (1.0.0 to 2.1.347) uses a user message that begins "This session is being continued from a previous conversation that ran out of context." Codex uses a user message that begins with its summary prefix, or, compacted by OpenAI's server, a `compaction` input item.
+  - **Which request is the compaction:** the first request that carries a given summary, in its session and model. The requests after it carry the same summary and are compared as usual.
+  - **What changes:** such a turn is `compaction_rewrite` (expected, not waste) instead of `history_edit`.
+  - **What is kept:** only a digest of each summary, per session and model, in memory, bounded like the other per-session state.
+  - **The Rust edge crate** does the same (four new conformance fixtures).
 
 **Fixed:**
 

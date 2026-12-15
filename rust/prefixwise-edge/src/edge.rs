@@ -219,6 +219,9 @@ struct Parsed {
 #[derive(Debug, Default)]
 struct State {
     prefixes: Prefixes,
+    /// Compaction summaries seen (`session\x1fmodel\x1fdigest`), with the request that first carried each: that
+    /// request is its conversation's compaction, read again or not (`Recorder::compacted`).
+    summaries: Recent<String>,
     pending: Recent<Pending>,
     /// The bytes of the bodies kept in `pending`.
     parsed_bytes: usize,
@@ -243,6 +246,65 @@ impl State {
             }
         }
     }
+}
+
+/// What Claude Code puts at the start of the user message that holds its compaction summary (proxy.CLAUDE_CODE_SUMMARY).
+const CLAUDE_CODE_SUMMARY: &str =
+    "This session is being continued from a previous conversation that ran out of context.";
+/// Codex CLI's, followed by a line break (proxy.CODEX_SUMMARY).
+const CODEX_SUMMARY: &str = "Another language model started to solve this problem and produced a summary of its \
+     thinking process. You also have access to the state of the tools that were used by that language model. Use \
+     this to build on the work that has already been done and avoid duplicating work. Here is the summary produced \
+     by the other language model, use the information in this summary to assist with your own analysis:\n";
+
+/// A message's text: its string content, or its text blocks (`text`, `input_text`) joined by line breaks.
+fn message_text(message: &Value) -> String {
+    match py::get(message, "content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|b| {
+                matches!(
+                    py::get(b, "type").and_then(Value::as_str),
+                    Some("text" | "input_text")
+                )
+            })
+            .filter_map(|b| py::get(b, "text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// `proxy.compaction_summaries`: digests of the compaction summaries a request carries (Claude Code's, Codex's), in
+/// `messages` or a Responses `input`, or a Responses `compaction` item's encrypted summary.
+pub fn compaction_summaries(body: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    for key in ["messages", "input"] {
+        let Some(items) = py::get(body, key).and_then(Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            if !matches!(item, Value::Object(_)) {
+                continue;
+            }
+            let kind = py::get(item, "type").and_then(Value::as_str);
+            let encrypted = py::get(item, "encrypted_content").and_then(Value::as_str);
+            if let (Some("compaction" | "compaction_summary"), Some(e)) = (kind, encrypted) {
+                found.push(e.to_string());
+            } else if py::get(item, "role").and_then(Value::as_str) == Some("user") {
+                let text = message_text(item);
+                let text = text.trim_start();
+                if text.starts_with(CLAUDE_CODE_SUMMARY) || text.starts_with(CODEX_SUMMARY) {
+                    found.push(text.to_string());
+                }
+            }
+        }
+    }
+    found
+        .iter()
+        .map(|t| hex(&Sha256::digest(t.as_bytes())))
+        .collect()
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -277,7 +339,13 @@ impl Recorder {
 
     /// What the edge reads from a request before it is answered (prepare): its identity, the body the provider
     /// received and the body judged. Its facts are [`Recorder::facts_of`].
-    fn prepare(&self, provider: Provider, body: &Value, headers: &[(String, String)]) -> Prepared {
+    fn prepare(
+        &self,
+        provider: Provider,
+        body: &Value,
+        headers: &[(String, String)],
+        request_id: &str,
+    ) -> Prepared {
         let headers: Vec<(String, String)> = headers
             .iter()
             .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
@@ -360,8 +428,9 @@ impl Recorder {
                     .map(py::str_of)
             })
             .unwrap_or_else(|| "proxy".into());
-        let compaction = py::opt_truthy(py::get(body, "prefixwise_compaction_event"))
+        let flagged = py::opt_truthy(py::get(body, "prefixwise_compaction_event"))
             || matches!(header("x-prefixwise-compaction-event"), Some("1" | "true"));
+        let compaction = self.compacted(&session_id, body, request_id) || flagged;
 
         // What the provider received: Prefixwise's own fields are never sent (the Python edge strips them).
         let mut forward = body.clone();
@@ -435,6 +504,30 @@ impl Recorder {
         )
     }
 
+    /// `PrefixwiseProxy._compacted`: whether this request is its conversation's compaction, read from the request
+    /// (#235): it carries a compaction summary not seen before in this session and model, or it is the request that
+    /// first carried one (read again at its build).
+    fn compacted(&self, session_id: &str, body: &Value, request_id: &str) -> bool {
+        let digests = compaction_summaries(body);
+        if digests.is_empty() {
+            return false;
+        }
+        let model = py::get(body, "model")
+            .map(py::str_of)
+            .unwrap_or_else(|| "unknown".into());
+        let mut state = lock(&self.state);
+        let mut first = false;
+        for d in digests {
+            let key = format!("{session_id}\x1f{model}\x1f{d}");
+            let carrier = state.summaries.get(&key).cloned();
+            first = first || carrier.as_deref().is_none_or(|r| r == request_id);
+            state
+                .summaries
+                .insert(key, carrier.unwrap_or_else(|| request_id.to_string()));
+        }
+        first
+    }
+
     /// The request is sent: what this edge's other requests say about it is set now (another request with its
     /// prefix still waiting, another session's write). Call it as the request goes to the provider, with the
     /// request id the turn will carry; [`Recorder::build`] then takes these facts, and the body and headers read
@@ -442,7 +535,12 @@ impl Recorder {
     /// completed, as Prefixwise's after-the-fact recorders (`prefixwise.wrap`, the LiteLLM callback) judge it.
     pub fn sent(&self, request: &Request) {
         let body = request.body.read();
-        let p = self.prepare(request.provider, &body, &request.headers);
+        let p = self.prepare(
+            request.provider,
+            &body,
+            &request.headers,
+            &request.request_id,
+        );
         let mut facts = self.facts_of(request.provider, &p);
         facts.sent_at = Some(request.sent_at);
         let mut state = lock(&self.state);
@@ -491,7 +589,7 @@ impl Recorder {
             Some(x) => (&x.body, &x.prepared),
             None => {
                 read = turn.body.read();
-                fresh = self.prepare(provider, &read, &turn.headers);
+                fresh = self.prepare(provider, &read, &turn.headers, &request_id);
                 (&*read, &fresh)
             }
         };
