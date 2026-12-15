@@ -148,14 +148,21 @@ class Google:
         self.default = usage(8_000)
         self.status, self.lines, self.error_status = 200, None, "INVALID_ARGUMENT"
         self.raw = None  # (status, content type, body, declared length): an answer that is not Google's JSON
+        self.tier = None  # x-gemini-service-tier on a 200 answer (Google's STANDARD, flex, priority), when set
         outer = self
 
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
 
+            def tier(self):
+                if outer.tier:
+                    self.send_header("x-gemini-service-tier", outer.tier)
+
             def send(self, status, data, ctype="application/json"):
                 self.send_response(status)
+                if status == 200:
+                    self.tier()
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -202,6 +209,7 @@ class Google:
                 if not found["stream"]:
                     return self.send(200, json.dumps(reply(model, meta, vertex)).encode())
                 self.send_response(200)
+                self.tier()
                 if "alt=sse" in query:
                     self.send_header("Content-Type", "text/event-stream")
                     self.end_headers()
@@ -424,6 +432,27 @@ def test_google_s_error_is_relayed_and_is_a_failure_row_labelled_as_on_a_stream(
     # Google's own status where its error body has one, else http_<status>: the same label, streamed or not
     assert [(r[2], r[3]) for r in got] == [(None, "INVALID_ARGUMENT"), (None, "INVALID_ARGUMENT"),
                                            (None, "http_403"), (None, "http_503")]
+
+
+@pytest.mark.parametrize("method", ["generateContent", "streamGenerateContent?alt=sse", "streamGenerateContent"])
+def test_a_call_served_on_another_tier_than_standard_is_not_priced(google, serve, method):
+    """Google's x-gemini-service-tier header, read as the LiteLLM callback reads it (#228): flex and priority have
+    rates of their own, which the price table does not hold, so their cost is unknown rather than wrong; STANDARD is
+    priced. The usage's own serviceTier wins over the header. The header is relayed to the client."""
+    proxy, port = serve()
+    meta = usage(8_000)
+    path = api_path(method=method.split("?")[0]) + ("?alt=sse" if "?" in method else "")
+    got = []
+    for tier, own in (("flex", None), ("priority", None), ("STANDARD", None), (None, None), ("flex", "standard")):
+        google.tier = tier
+        google.script = [{**meta, "serviceTier": own} if own else meta]
+        _, _, headers = send(port, path, request(), KEY)
+        got.append({k.lower(): v for k, v in headers.items()}.get("x-gemini-service-tier"))
+    assert got == ["flex", "priority", "STANDARD", None, "flex"]
+    costs = [r[1] for r in rows(proxy.ledger, 5)]
+    assert [r[4] for r in rows(proxy.ledger, 5)] == [8_000] * 5  # the tokens are counted either way
+    priced = cost_of(MODEL, meta)
+    assert costs[:2] == [None, None] and costs[2:] == [pytest.approx(priced)] * 3
 
 
 def test_an_answer_prefixwise_could_not_use_keeps_its_own_label(google, serve, otel_spans):
