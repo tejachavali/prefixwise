@@ -380,6 +380,67 @@ pub fn mask_volatiles_kinds_json(text: &str) -> (String, Vec<&'static str>) {
     (masked, kinds)
 }
 
+/// What the masks write in place of a value (fingerprint.py's `_PLACEHOLDERS`).
+const PLACEHOLDERS: [&str; 4] = ["<DATE>", "<TIME>", "<ID>", "<N>"];
+
+/// The number of characters (Python's `len`) before byte offset `at` of `text`.
+fn chars_before(text: &str, at: usize) -> usize {
+    text[..at].chars().count()
+}
+
+/// `first_volatile(text, json_text=True, done=(masked, kinds))`: where the first volatile value of JSON text sits,
+/// in thousandths of its length (in characters, as Python counts them): the first of any kind the masks replace, the
+/// first date or time, the first id; -1 for none. A placeholder written in the text itself caps every position at
+/// its own. `masked` and `kinds` are [`mask_volatiles_kinds_json`]'s answer for this text.
+pub fn first_volatile_json(text: &str, masked: &str, kinds: &[&str]) -> (i64, i64, i64) {
+    if masked == text {
+        return (-1, -1, -1);
+    }
+    let n = text.chars().count() as i64;
+    let marked = mark_breaks(text);
+    let literal = PLACEHOLDERS
+        .iter()
+        .filter_map(|t| text.find(t).map(|at| chars_before(text, at) as i64))
+        .min();
+    let cap = literal.map_or(1000, |at| 1000 * at / n);
+    let capped = |at: i64| if at >= 0 { at.min(cap) } else { at };
+    let m = masks();
+    let first = |wanted: &[&str]| -> i64 {
+        let mut starts = Vec::new();
+        for kind in wanted {
+            if !kinds.contains(kind) {
+                continue;
+            }
+            let patterns: &[&Pattern] = match *kind {
+                "date" => &[&m.date],
+                "time" => &[&m.time],
+                _ => &[&m.uuid, &m.hex_id, &m.alnum_id],
+            };
+            for p in patterns {
+                if let Some(&(at, _)) = matches(p, &marked).first() {
+                    starts.push(at);
+                }
+            }
+        }
+        let Some(at) = starts.into_iter().min() else {
+            return -1;
+        };
+        let before = &marked[..at];
+        let chars = before.chars().count() - before.chars().filter(|c| *c == BREAK_MARK).count();
+        1000 * chars as i64 / n
+    };
+    let common = text
+        .chars()
+        .zip(masked.chars())
+        .take_while(|(a, b)| a == b)
+        .count() as i64;
+    (
+        capped(1000 * common / n),
+        capped(first(&["date", "time"])),
+        capped(first(&["id"])),
+    )
+}
+
 /// `mask_volatiles(text, json_text=True)`.
 pub fn mask_volatiles_json(text: &str) -> String {
     mask_volatiles_kinds_json(text).0

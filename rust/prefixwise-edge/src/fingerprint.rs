@@ -64,6 +64,9 @@ pub struct BlockFingerprint {
     /// Where the request's cache entry ends, when it ends inside this message (`proxy.breakpoint_head`): the
     /// identity of the message cut after its last marked block; "" for every other block.
     pub head: String,
+    /// A system block: where its first volatile value, first date or time and first id sit (`first_volatile`), as
+    /// "any,date,id" in thousandths of its length; "" for every other block and a system block with none.
+    pub first_at: String,
 }
 
 impl BlockFingerprint {
@@ -118,7 +121,7 @@ const SEGMENT_DIGEST_HEX: usize = 12;
 const MASK_CACHE_ENTRIES: usize = 32768;
 
 /// What masking a block's canonical text gives: (masked hash, volatile kinds, unspaced hash).
-type Derived = (String, Vec<String>, String);
+type Derived = (String, Vec<String>, String, String);
 
 /// Per-install fingerprinter: the key, the segment salt, and a cache of masked hashes (an agent sends the same
 /// system prompt and tools every turn, and masking is most of the cost).
@@ -126,7 +129,7 @@ type Derived = (String, Vec<String>, String);
 pub struct Fingerprinter {
     key: Option<Arc<Vec<u8>>>,
     salt: Arc<SegmentSalt>,
-    cache: Arc<Mutex<HashMap<String, Derived>>>,
+    cache: Arc<Mutex<HashMap<(String, bool), Derived>>>,
 }
 
 impl std::fmt::Debug for Fingerprinter {
@@ -154,17 +157,21 @@ impl Fingerprinter {
         self.key.as_deref().map(|v| v.as_slice())
     }
 
-    fn derived(&self, canon: &str, canon_hash: &str) -> Derived {
-        if let Some(hit) = self
-            .cache
-            .lock()
-            .ok()
-            .and_then(|c| c.get(canon_hash).cloned())
-        {
+    /// (masked hash, kinds of volatile value found, unspaced hash, first_at: "" unless `system`), memoised by
+    /// canonical hash and `system`, as `Fingerprinter._derived` is.
+    fn derived(&self, canon: &str, canon_hash: &str, system: bool) -> Derived {
+        let memo = (canon_hash.to_string(), system);
+        if let Some(hit) = self.cache.lock().ok().and_then(|c| c.get(&memo).cloned()) {
             return hit;
         }
         let (text, kinds) = masks::mask_volatiles_kinds_json(canon);
         let unspaced = masks::unspaced_text(canon);
+        let first_at = if system && !kinds.is_empty() {
+            let (any, date, id) = masks::first_volatile_json(canon, &text, &kinds);
+            format!("{any},{date},{id}")
+        } else {
+            String::new()
+        };
         let entry = (
             digest(text.as_bytes(), self.key()),
             kinds.into_iter().map(String::from).collect::<Vec<_>>(),
@@ -173,12 +180,13 @@ impl Fingerprinter {
             } else {
                 digest(unspaced.as_bytes(), self.key())
             },
+            first_at,
         );
         if let Ok(mut c) = self.cache.lock() {
             if c.len() >= MASK_CACHE_ENTRIES {
                 c.clear(); // (bounded: the working set comes back on the next turn)
             }
-            c.insert(canon_hash.to_string(), entry.clone());
+            c.insert(memo, entry.clone());
         }
         entry
     }
@@ -192,7 +200,11 @@ impl Fingerprinter {
             value.clone()
         });
         let canon_hash = digest(canon.as_bytes(), self.key());
-        let (masked, kinds, unspaced) = self.derived(&canon, &canon_hash);
+        let (masked, kinds, unspaced, first_at) = self.derived(
+            &canon,
+            &canon_hash,
+            matches!(role, "system" | "system_dynamic"),
+        );
         let segments = if matches!(role, "system" | "system_dynamic" | "tools")
             && canon.len() >= SEGMENT_MIN_BYTES
         {
@@ -214,6 +226,7 @@ impl Fingerprinter {
             unspaced,
             segments,
             head: String::new(),
+            first_at,
         }
     }
 
