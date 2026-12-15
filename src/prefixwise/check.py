@@ -119,6 +119,7 @@ class Report:
     mock: bool = True
     agent_exit: int | None = None
     reached: int = 0             # rows of this run, failed requests included
+    listed: int = 0              # GETs for the provider (GET /v1/models) that reached the mock: no model call
     allow_empty: bool = False    # --allow-empty: a run that judged no request passes
 
     @property
@@ -195,12 +196,14 @@ def rows_since(ledger, since: float) -> list[dict]:
 
 
 def judge(rows: list[dict], fail_on: tuple, allow: list[dict] | None = None, mock: bool = True,
-          allow_empty: bool = False, reached: int | None = None) -> Report:
+          allow_empty: bool = False, reached: int | None = None, listed: int = 0) -> Report:
     """Rows of one run (the ledger's columns), in order, to a report: findings for the gated causes,
     eligible turns per model (a turn with a previous turn to reuse), scenarios and requests.
     reached: how many model-call requests the mock received, when the caller counted them (a request
-    the mock refused, such as one to a path it does not serve, leaves no row)."""
-    rep = Report(fail_on=fail_on, mock=mock, reached=max(len(rows), reached or 0), allow_empty=allow_empty)
+    the mock refused, such as one to a path it does not serve, leaves no row). listed: how many GETs for the
+    provider (GET /v1/models) it received, which are no model call."""
+    rep = Report(fail_on=fail_on, mock=mock, reached=max(len(rows), reached or 0), allow_empty=allow_empty,
+                 listed=listed)
     turns: dict[str, int] = {}
     seen: set = set()  # (scenario, model) of the rows with a verdict so far: a later one has a previous turn
     for r in rows:
@@ -237,6 +240,11 @@ def judge(rows: list[dict], fail_on: tuple, allow: list[dict] | None = None, moc
             what = (f"{rep.reached} request{'' if rep.reached == 1 else 's'} reached Prefixwise and none got a "
                     "verdict (each was refused, failed or could not be read: the mock serves /v1/messages, "
                     "/v1/chat/completions and /v1/responses)")
+        elif mock and rep.listed:
+            what = (f"{rep.listed} GET request{'' if rep.listed == 1 else 's'} (such as GET /v1/models) reached the "
+                    "mock and no model call did. The mock has no model list (it answers 404 there): an agent that "
+                    "lists models before its first call, and stops when it cannot, is not checked. The mock judges "
+                    "POST /v1/messages, /v1/chat/completions and /v1/responses")
         elif mock:
             what = ("no request reached the mock. The command gets the mock's address in ANTHROPIC_BASE_URL and "
                     "OPENAI_BASE_URL: an agent with its base URL written into the code, or one that never made a "

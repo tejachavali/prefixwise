@@ -901,7 +901,7 @@ def cmd_check(args) -> int:
         code = 128 - code if code < 0 else code
         rows = check.rows_since(proxy.ledger, start)
         rep = check.judge(rows, fail_on, allow, mock=True, allow_empty=args.allow_empty,
-                          reached=proxy.posts_seen)
+                          reached=proxy.posts_seen, listed=proxy.gets_seen)
         rep.agent_exit = code
         rep.warnings = watch.warnings(rep) + rep.warnings
         check.project(rep, baseline, prices)

@@ -489,3 +489,15 @@ def test_environment_variables_in_the_code_are_in_the_docs():
     docs = "".join(p.read_text() for p in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))])
     missing = sorted(v for v in in_code if v not in docs)
     assert not missing, missing
+
+
+def test_check_names_an_agent_that_only_listed_the_models():
+    """An agent whose only request is GET /v1/models (the mock has no model list) is told that, not that no
+    request reached the mock (#184)."""
+    get = ("import os,urllib.request as u,urllib.error as e\n"
+           "try: u.urlopen(os.environ['OPENAI_BASE_URL']+'/models').read()\n"
+           "except e.HTTPError as x: print('status', x.code)\n")
+    out = cli("check", "--", sys.executable, "-c", get)
+    assert out.returncode == 1 and "NOTHING CHECKED" in out.stdout
+    assert "1 GET request (such as GET /v1/models) reached the mock and no model call did" in out.stdout
+    assert "no request reached the mock" not in out.stdout
