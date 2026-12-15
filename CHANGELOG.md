@@ -14,6 +14,7 @@
 **Fixed:**
 
 - **`thinking_stripped` names a known cause.** Claude Code before 2.1.346 removed earlier thinking, and so lost the cache, when resuming a conversation behind a gateway with its own model names (its changelog, 2.1.346). The detail's evidence now says: if this is that case, upgrade Claude Code.
+- **A server-side fallback no longer teaches a wrong cache lifetime** (#270). When a turn's unchanged prompt read cold after a gap and a fallback model wrote the response without naming itself, the turn was rightly called `model_switch`, but its cold read was still counted as an expiry at that gap. That shrank the learned lifetime, so later real misses at similar gaps could read as `ttl_expired` and hide waste. The cold read is the fallback model's cache, so such a turn now gives no lifetime evidence, as a provider switch and a changed cache key already did.
 
 ## 0.17.0: 2026-12-13
 
