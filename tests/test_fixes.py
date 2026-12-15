@@ -119,3 +119,67 @@ def test_canonical_tools_is_proven_with_evidence(tmp_path, capsys):
     main(["fixes", "--ledger", path, "--json"])
     rec = json.loads(capsys.readouterr().out)["recommendations"][0]
     assert rec["status"] == "proven" and "experiments/e4/runs/" in rec["evidence"]
+
+
+# -- canonical_tools and Anthropic's thinking check (#231) ---------------------------------------------------
+
+_TOOLS = [{"name": "write_file", "description": "w", "input_schema": {"type": "object", "properties": {}}},
+          {"name": "read_file", "description": "r", "input_schema": {"type": "object", "properties": {}}}]
+_THINK = {"role": "assistant", "content": [{"type": "thinking", "thinking": "Read it first.", "signature": "sig"},
+                                          {"type": "text", "text": "Reading."}]}
+
+
+def _claude(turns: int, marker_last: bool = True) -> dict:
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "fix the bug"}]}]
+    for i in range(turns):
+        msgs += [_THINK, {"role": "user", "content": [{"type": "text", "text": f"go on {i}"}]}]
+    if marker_last:  # (a client's moving marker: on the newest message)
+        msgs[-1] = {**msgs[-1], "content": [{**msgs[-1]["content"][0], "cache_control": {"type": "ephemeral"}}]}
+    return {"model": "claude-fable-5-2", "max_tokens": 8, "system": "You are careful.",
+            "thinking": {"type": "enabled", "budget_tokens": 1024}, "tools": [dict(t) for t in _TOOLS],
+            "messages": msgs}
+
+
+def _names(ctx) -> list:
+    return [t["name"] for t in ctx["forward_body"]["tools"]]
+
+
+def test_canonical_tools_sorts_an_anthropic_conversation_it_saw_from_its_first_request():
+    p = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])
+    h = {"x-prefixwise-session-id": "s"}
+    assert [_names(p.prepare("anthropic", _claude(n), h)) for n in range(3)] == [["read_file", "write_file"]] * 3
+
+
+def test_canonical_tools_leaves_alone_an_anthropic_conversation_already_under_way(capsys):
+    """Turned on (or the edge restarted) partway through a conversation that holds thinking blocks, sorting its
+    tools would change them under those blocks, which Claude Fable 5.2 and Mythos 5.2 refuse with a 400. The
+    conversation is left as sent, said once; a new conversation in the same session is sorted from its start."""
+    p = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])
+    h = {"x-prefixwise-session-id": "s"}
+    ctx = p.prepare("anthropic", _claude(2), h)
+    assert _names(ctx) == ["write_file", "read_file"] and "canonical_tools" not in ctx.get("fixes_applied", [])
+    assert _names(p.prepare("anthropic", _claude(3), h)) == ["write_file", "read_file"]  # and stays so
+    assert capsys.readouterr().err.count("canonical_tools is left off") == 1
+    other = _claude(0)
+    other["messages"][0]["content"][0]["text"] = "another task"
+    assert _names(p.prepare("anthropic", other, h)) == ["read_file", "write_file"]
+    other["messages"] += [_THINK, {"role": "user", "content": "go on"}]
+    assert _names(p.prepare("anthropic", other, h)) == ["read_file", "write_file"]
+
+
+def test_a_first_request_with_an_assistant_prefill_is_a_first_request():
+    p = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])
+    body = _claude(0, marker_last=False)
+    body["messages"].append({"role": "assistant", "content": "{"})
+    assert _names(p.prepare("anthropic", body, {"x-prefixwise-session-id": "s"})) == ["read_file", "write_file"]
+
+
+def test_other_providers_are_sorted_mid_conversation_as_before():
+    p = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])
+    tools = [{"type": "function", "function": {"name": n, "parameters": {"type": "object"}}}
+             for n in ("write_file", "read_file")]
+    body = {"model": "gpt-5.6", "tools": tools, "messages": [{"role": "user", "content": "fix"},
+                                                             {"role": "assistant", "content": "ok"},
+                                                             {"role": "user", "content": "go on"}]}
+    ctx = p.prepare("openai", body, {"x-prefixwise-session-id": "s"})
+    assert [t["function"]["name"] for t in ctx["forward_body"]["tools"]] == ["read_file", "write_file"]

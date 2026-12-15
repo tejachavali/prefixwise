@@ -1111,6 +1111,42 @@ class PrefixwiseProxy:
         # assistant messages get a rendered hash, so a reply the edge rebuilt and the client's copy of
         # it can be compared. Every other conversation is hashed as it always was.
         self._thread_conversations: dict[tuple, float] = _SessionMap(MAX_SESSIONS)
+        # Anthropic conversations (session, model, opening message) seen from their first request while
+        # canonical_tools was on: only these get the fix (#231, _sorts_tools).
+        self._sorted_conversations: dict[tuple, bool] = _SessionMap(MAX_SESSIONS)
+        self._unsorted_warned = False
+
+    def _sorts_tools(self, state_session: str, body: dict, forward_body: dict) -> bool:
+        """Whether canonical_tools may reorder this Anthropic request's tools (#231). Only in a conversation it
+        was on for from the first request: Anthropic checks that `system`, `tools` and earlier messages did not
+        change since a thinking block was produced, and Claude Fable 5.2 and Mythos 5.2 answer a change with a
+        400. Sorted from the start, every request of the conversation has the same order; sorting begun
+        partway (the fix turned on, or this edge restarted, mid-conversation) would change `tools` under the
+        thinking blocks already sent. Such a conversation is left as the client sends it, said once."""
+        messages = forward_body.get("messages")
+        if not isinstance(messages, list):
+            return True
+        opening = [b for b in extract_blocks(forward_body, "anthropic") if b[0] in _CONVERSATION][:1]
+        if not opening:
+            return True
+        key = (state_session, _storable(str(body.get("model", "unknown"))),
+               self.fingerprinter.fingerprint_blocks(opening)[0].raw)
+        # (a first request may end with an assistant prefill: only an assistant message before the last counts)
+        first = not any(isinstance(m, dict) and m.get("role") == "assistant" for m in messages[:-1])
+        with self._lock:
+            if first:
+                self._sorted_conversations[key] = True
+                return True
+            if self._sorted_conversations.get(key):
+                self._sorted_conversations[key] = True  # (refreshed: a live conversation is not evicted)
+                return True
+            warn, self._unsorted_warned = not self._unsorted_warned, True
+        if warn:
+            print("prefixwise: canonical_tools is left off for Anthropic conversations already under way when it "
+                  "was turned on (or when this edge started): reordering their tools could change them under "
+                  "earlier thinking blocks, which Claude Fable 5.2 and Mythos 5.2 refuse with a 400. Their new "
+                  "conversations get it from the first request", file=sys.stderr)
+        return False
 
     def _row_time(self, ctx: dict) -> dict:
         """The row's time, as the collector's `at`: the response's own end on a replay's clock; nothing (now)
@@ -1535,8 +1571,12 @@ class PrefixwiseProxy:
         # Responses API only (it does not exist on /v1/chat/completions). A
         # client that sets its own comparison id keeps it.
         # (No fix on a thread request, for the reasons above.)
+        fixes = self.fixes
+        if "canonical_tools" in fixes and provider == "anthropic" and thread is None and not as_received \
+                and not self._sorts_tools(state_session, body, forward_body):
+            fixes = tuple(f for f in fixes if f != "canonical_tools")
         forward_body, fixes_applied = ((forward_body, []) if thread is not None or as_received
-                                       else apply_fixes(forward_body, self.fixes))
+                                       else apply_fixes(forward_body, fixes))
         compaction = bool(body.get("prefixwise_compaction_event", False)) \
             or headers.get("x-prefixwise-compaction-event") in ("1", "true")
         lane = (state_session, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
