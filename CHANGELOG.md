@@ -14,6 +14,7 @@
 **Fixed:**
 
 - **`thinking_stripped` names a known cause.** Claude Code before 2.1.346 removed earlier thinking, and so lost the cache, when resuming a conversation behind a gateway with its own model names (its changelog, 2.1.346). The detail's evidence now says: if this is that case, upgrade Claude Code.
+- **A thread continue never seen here no longer disturbs another conversation** (#203, first item). A continue request whose thread this edge never saw (another process, a restart, an evicted thread) is judged as sent, so its first new message stands as its opening. It still marked that "conversation" as using a thread, and when the message equalled another conversation's opening in the same session and model, that conversation's messages were hashed as rendered for a turn and lost their detail and cause (`lookback_exceeded` became `routing_miss`). Only a create, or a continue whose thread was seen, marks its conversation now.
 
 ## 0.17.0: 2026-12-13
 
