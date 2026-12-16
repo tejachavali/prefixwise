@@ -345,3 +345,46 @@ def test_a_re_indented_tool_result_gets_the_whitespace_only_detail():
     assert hd["x-prefixwise-cause"] == "tool_result_mutation"
     assert mw.proxy.ledger.recent(1)[0]["detail"] == "whitespace_only"
     mw.proxy.close()
+
+
+def test_a_shared_collector_never_infers_an_eviction(tmp_path):
+    """Pods behind a load balancer, each with the middleware watching only its own vLLM's KV events,
+    all reporting to one collector: a turn that lands on the other pod finds no block of its session
+    there. With one cache that reads as an eviction; with a shared collector it must not, because the
+    session may have been served by another pod's cache (measured: 3 of 3 wrong `evicted` before)."""
+    def build(collector):
+        env = {"PREFIXWISE_LEDGER": str(tmp_path / "l.db"), "PREFIXWISE_ENGINE": "vllm"}
+        if collector:
+            env["PREFIXWISE_COLLECTOR"] = "http://collector:8081"
+        eng = FakeEngine([])
+        eng.state.engine_client = types.SimpleNamespace(get_kv_event_sources=lambda: {
+            "0": {"enable_kv_cache_events": True, "publisher": "zmq", "endpoint": "tcp://*:15599"}})
+        mw = PrefixwiseMiddleware(eng, env=env, argv=["vllm", "serve", "m"])
+        mw._ensure_kv({"app": eng})
+        return mw
+
+    alone, shared = build(collector=False), build(collector=True)
+    try:
+        assert alone.proxy.engine_events is not None and shared.proxy.engine_events is not None
+        assert alone.proxy.engine_caches == 1  # one pod, its own ledger: an eviction can still be inferred
+        assert shared.proxy.engine_caches >= 2
+        assert any("collector" in n and "evict" in n for n in shared.notes)
+    finally:
+        for mw in (alone, shared):
+            mw.proxy.engine_events.stop()
+            mw.proxy.close()
+
+
+def test_dns_kv_events_from_the_environment(tmp_path):
+    """PREFIXWISE_KV_EVENTS=dns+tcp://NAME:PORT inside vLLM: every replica behind a headless Service,
+    as `prefixwise serve --kv-events dns+tcp://` does (docs/ENGINES.md)."""
+    env = {"PREFIXWISE_LEDGER": str(tmp_path / "l.db"), "PREFIXWISE_ENGINE": "vllm",
+           "PREFIXWISE_KV_EVENTS": "dns+tcp://localhost:15597", "PREFIXWISE_KV_DNS_SECONDS": "60"}
+    mw = PrefixwiseMiddleware(FakeEngine([]), env=env, argv=["vllm", "serve", "m"])
+    try:
+        fleet = mw.proxy.engine_events
+        assert fleet is not None and fleet.snapshot()["joins"] >= 1
+        assert mw.proxy.engine_caches >= 2
+    finally:
+        mw.proxy.engine_events.stop()
+        mw.proxy.close()

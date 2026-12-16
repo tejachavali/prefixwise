@@ -257,6 +257,11 @@ prefixwise serve --upstream http://router:8080 --engine vllm \
   engine: a turn sent to an unwatched replica comes out as still resident (the prefix changed), not as a
   routing miss. With two or more listed, a replica left out only costs claims: its turns, and the turn
   after, get none (`tests/test_engine_fleet.py`).
+- **A Prefixwise in every pod** (the vLLM middleware, or a sidecar `serve`) sending to one shared collector:
+  give each pod all replicas' events (`PREFIXWISE_KV_EVENTS=dns+tcp://...`), so a turn that lands on another
+  pod is a confirmed routing miss (5 of 5 in a two-pod test). A pod watching only its
+  own engine cannot see the cache that served the turn before; since any edge with a collector is judged as
+  several caches, such a turn is `unknown`, not an inferred eviction.
 - One subscriber thread per cache; `/metrics` sums their counters, and `GET /engine` lists each
   cache. A hit adds no wait; otherwise all streams share one catch-up deadline.
 

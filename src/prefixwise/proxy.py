@@ -1029,6 +1029,14 @@ class PrefixwiseProxy:
         self._mock_calls: OrderedDict = OrderedDict()  # (session, model) -> was the last mock answer a tool call
         self.mock_first_turn_delay = 0.0
         self.engine_notes: list[str] = []  # what the engine check found; printed by serve()
+        if url and collector is None and self.engine in ("vllm", "sglang"):
+            # Several edges (pods, sidecars, API-server processes) may share this collector, each seeing
+            # only its own engine's KV events: a turn served by another pod finds nothing here, which
+            # with one cache would read as an eviction. Judge as several caches: never infer one.
+            self.engine_caches = 2
+            self.engine_notes.append("a shared collector: turns may be served by other pods' KV caches, so "
+                                     "evictions are never inferred (confirmed ones still are). To also catch "
+                                     "routing misses, give every pod all replicas' events: --kv-events dns+tcp://")
         # Fields Prefixwise adds to requests that an upstream rejected, by provider: they are
         # not sent again (a gateway or compatible server that rejects unknown fields).
         self.rejected_fields: set[tuple[str, str]] = set()
@@ -1169,7 +1177,7 @@ class PrefixwiseProxy:
         for source, rank in zip(_sources_of(events), ranks or []):
             source.rank = rank  # each batch must carry this rank: a crossed endpoint is caught
         self.engine_events = events
-        self.engine_caches = len(sources)
+        self.engine_caches = max(self.engine_caches, len(sources))
         events.start()
 
     def _start_dns(self, endpoints: list[str], names: list[tuple[str, int]]) -> None:

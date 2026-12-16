@@ -22,6 +22,7 @@
 
 **Fixed:**
 
+- **A shared collector no longer infers evictions.** With several pods, each running Prefixwise (the vLLM middleware or a sidecar `serve`) and watching only its own engine's KV events, and all sending to one collector, a turn that landed on another pod read as an inferred `evicted`: 3 of 3 in a two-pod test. A self-hosted vLLM or SGLang edge with `--collector` / `PREFIXWISE_COLLECTOR` is now judged as several caches: such a turn is `unknown`, and confirmed evictions are still named. To name it a confirmed `routing_miss`, give every pod all replicas' events (`dns+tcp://`; docs/ENGINES.md). One pod with a collector loses inferred evictions too.
 - **`thinking_stripped` names a known cause.** Claude Code before 2.1.346 removed earlier thinking, and so lost the cache, when resuming a conversation behind a gateway with its own model names (its changelog, 2.1.346). The detail's evidence now says: if this is that case, upgrade Claude Code.
 
 ## 0.17.0: 2026-12-13
