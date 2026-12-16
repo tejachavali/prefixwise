@@ -812,7 +812,8 @@ class StreamAccumulator:
 
 def _sources_of(events) -> list:
     """The per-cache event readers: a fleet's sources, or the one reader."""
-    return list(getattr(events, "sources", None) or [events])
+    sources = getattr(events, "sources", None)
+    return list(sources) if sources is not None else [events]  # a dynamic fleet may hold none
 
 
 def _endpoint_label(endpoint: str) -> str:

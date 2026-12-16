@@ -321,3 +321,80 @@ def test_one_watched_cache_with_an_unwatched_replica_beside_it_makes_a_wrong_cla
     one.request_done(token, 0)
     token = one.request_sent("s")  # the unwatched replica serves it: no events here
     assert one.request_done(token, 0, 4000) == (0, 4)
+
+
+# -- a fleet whose replicas come and go (autoscaling: --kv-events dns+tcp://) ------------------------
+
+
+def dynamic(*labels):
+    f = EngineFleet([(label, f"tcp://127.0.0.1:{6100 + i}") for i, label in enumerate(labels)], dynamic=True)
+    return f
+
+
+def src(f, label):
+    return f.sources[f.labels.index(label)]
+
+
+def test_a_dynamic_fleet_may_start_with_no_cache_or_one():
+    empty = dynamic()
+    assert empty.request_done(empty.request_sent("s"), 0, 4000) == NOTHING
+    f = dynamic("a")
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    f.sources[0].handle(decoded(BlockRemoved(block_hashes=[1], medium="GPU")))
+    assert turn(f, "s", 0, 0, stored([1, 2, 3, 4, 5], "s")) == (1, 0)  # it reported the request: its own verdict
+    assert turn(f, "s", 0, 0) == NOTHING  # no watched cache reported it: never a one-engine guess
+
+
+def test_a_replica_that_joins_is_judged_from_the_next_request():
+    f = dynamic("a", "b")
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    f.add("c", "tcp://127.0.0.1:6199")
+    assert turn(f, "s", 0, f.labels.index("c"), stored([1, 2, 3, 4, 5], "s")) == (None, None, ("a", "c", 4))
+
+
+def test_a_request_in_flight_when_a_replica_joins_or_leaves_gets_no_claim():
+    f = dynamic("a", "b")
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    token = f.request_sent("s")
+    f.add("c", "tcp://127.0.0.1:6199")
+    src(f, "c").handle(decoded(stored([1, 2, 3, 4, 5], "s")))
+    assert f.request_done(token, 0) == NOTHING
+    g = dynamic("a", "b", "c")
+    turn(g, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    token = g.request_sent("s")
+    src(g, "b").handle(decoded(stored([1, 2, 3, 4, 5], "s")))
+    g.remove("c")
+    assert g.request_done(token, 0) == NOTHING
+
+
+def test_a_replica_that_leaves_and_comes_back_starts_empty():
+    f = dynamic("a", "b")
+    turn(f, "s", 0, f.labels.index("b"), stored([1, 2, 3, 4], "s"))
+    f.remove("b")
+    f.add("b", "tcp://127.0.0.1:6101")  # a pod IP reused by a new replica
+    assert turn(f, "s", 0, f.labels.index("a"), stored([1, 2, 3, 4, 5], "s")) == NOTHING
+
+
+def test_a_joining_replica_counts_only_once_connected():
+    f = dynamic("a")
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    f.add("c", "tcp://127.0.0.1:6199")
+    c = src(f, "c")
+    c._thread, c._connected = threading.Thread(target=lambda: None), False  # subscribing, not connected yet
+    c._drained_at = f.sources[0]._drained_at = time.time() + 60
+    assert turn(f, "s", 0, f.labels.index("c"), stored([1, 2, 3, 4, 5], "s")) == NOTHING
+    c._connected = True
+    turn(f, "t", 0, 0, stored([11, 12, 13], "t"))
+    assert turn(f, "t", 0, f.labels.index("c"), stored([11, 12, 13, 14], "t")) == (None, None, ("a", "c", 3))
+
+
+def test_a_static_fleet_still_needs_two_caches_and_add_and_remove_are_counted():
+    with pytest.raises(ValueError):
+        EngineFleet([("a", "tcp://127.0.0.1:1")])
+    f = dynamic("a", "b")
+    f.add("c", "tcp://127.0.0.1:6199")
+    f.add("c", "tcp://127.0.0.1:6199")  # already watched: no-op
+    f.remove("a")
+    f.remove("zz")  # unknown: no-op
+    snap = f.snapshot()
+    assert [c["label"] for c in snap["caches"]] == ["b", "c"] and (snap["joins"], snap["leaves"], snap["joining"]) == (1, 1, 0)

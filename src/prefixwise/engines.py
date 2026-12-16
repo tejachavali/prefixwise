@@ -458,18 +458,58 @@ class EngineFleet:
       (None, None, (previous cache, serving cache, blocks still resident there));
     - anything else (a cache that cannot be told, a stream behind, lost messages, concurrent
       requests of the session): nothing, and the classifier makes no engine claim.
+
+    `dynamic=True`: caches join (`add`) and leave (`remove`) while it runs, and it may hold none
+    or one. A request is judged only if no cache joined or left while it was in flight, and no
+    joining cache was still unconnected when it was sent (its stream may have missed events).
     """
 
-    def __init__(self, sources: list[tuple[str, str]], max_sessions: int = 1000, make=None, **kw):
-        if len(sources) < 2:
+    def __init__(self, sources: list[tuple[str, str]], max_sessions: int = 1000, make=None,
+                 dynamic: bool = False, **kw):
+        if len(sources) < 2 and not dynamic:
             raise ValueError("EngineFleet needs at least two KV-event sources")
+        self.dynamic = dynamic
+        self._make = make or (lambda endpoint: EngineEvents(endpoint, max_sessions=max_sessions, **kw))
+        # Replaced, never changed in place: a reader holding the old lists stays consistent.
         self.labels = [label for label, _ in sources]
-        make = make or (lambda endpoint: EngineEvents(endpoint, max_sessions=max_sessions, **kw))
-        self.sources = [make(endpoint) for _, endpoint in sources]
+        self.sources = [self._make(endpoint) for _, endpoint in sources]
         self.max_sessions = max_sessions
         self._lock = threading.Lock()
-        self._checks: OrderedDict = OrderedDict()  # token -> (session, per-source tokens)
+        self._checks: OrderedDict = OrderedDict()  # token -> (session, per-source tokens, sources, judgeable)
         self._tokens = itertools.count(1)
+        self._started = False
+        self._joining: set = set()  # sources added while running, not yet seen connected
+        self.joins = self.leaves = 0
+
+    def add(self, label: str, endpoint: str) -> None:
+        """A cache joins (dynamic fleets). A label already watched is left as it is."""
+        with self._lock:
+            if label in self.labels:
+                return
+            source = self._make(endpoint)
+            source.hybrid = self.hybrid  # sliding-window layers seen on one replica hold for all
+            self.labels, self.sources = [*self.labels, label], [*self.sources, source]
+            self._joining.add(source)
+            self.joins += 1
+            started = self._started
+        if started:
+            source.start()
+
+    def _still_joining(self) -> set:
+        """Joined caches whose stream is not connected yet (started, or about to be). Under the lock."""
+        return {s for s in self._joining if not s._connected and (self._started or s._thread is not None)}
+
+    def remove(self, label: str) -> None:
+        """A cache leaves (dynamic fleets): its reader stops and what it knew is dropped. Unknown: no-op."""
+        with self._lock:
+            if label not in self.labels:
+                return
+            i = self.labels.index(label)
+            source = self.sources[i]
+            self.labels, self.sources = self.labels[:i] + self.labels[i + 1:], self.sources[:i] + self.sources[i + 1:]
+            self._joining.discard(source)
+            self.leaves += 1
+        source.stop()
 
     @property
     def hybrid(self) -> bool:
@@ -488,7 +528,10 @@ class EngineFleet:
         return sizes.pop() if len(sizes) == 1 else None
 
     def start(self) -> "EngineFleet":
-        for s in self.sources:
+        with self._lock:
+            self._started = True
+            sources = self.sources
+        for s in sources:
             s.start()
         return self
 
@@ -497,13 +540,17 @@ class EngineFleet:
             s.stop()
 
     def request_sent(self, session_id: str) -> int:
-        tokens = [s.request_sent(session_id) for s in self.sources]
+        with self._lock:
+            sources = self.sources
+            self._joining = self._still_joining()
+            judgeable = not self._joining
+        tokens = [s.request_sent(session_id) for s in sources]
         with self._lock:
             token = next(self._tokens)
-            self._checks[token] = (session_id, tokens)
+            self._checks[token] = (session_id, tokens, sources, judgeable)
             while len(self._checks) > self.max_sessions:
-                _, (_, stale) = self._checks.popitem(last=False)
-                for s, t in zip(self.sources, stale):
+                _, (_, stale, old, _) = self._checks.popitem(last=False)
+                for s, t in zip(old, stale):
                     s.discard(t)
             return token
 
@@ -513,7 +560,7 @@ class EngineFleet:
         with self._lock:
             entry = self._checks.pop(token, None)
         if entry is not None:
-            for s, t in zip(self.sources, entry[1]):
+            for s, t in zip(entry[2], entry[1]):
                 s.discard(t)
 
     def request_done(self, token: int, cached_tokens: int | None, prompt_tokens: int | None = None) -> tuple:
@@ -521,47 +568,57 @@ class EngineFleet:
             entry = self._checks.pop(token, None)
         if entry is None:
             return NOTHING
-        session, tokens = entry
+        session, tokens, sources, judgeable = entry
+        labels = self.labels
+        if not judgeable or sources is not self.sources:  # a cache joined or left meanwhile
+            for s, t in zip(sources, tokens):
+                s.discard(t)
+            return NOTHING
         verdict = NOTHING
         hit = cached_tokens is None or bool(prompt_tokens and cached_tokens >= prompt_tokens * 0.5)
         # Every stream caught up with now (one deadline for all), so this request's own reports
         # have arrived. A hit, or no cached_tokens, is never examined: no wait.
         stop = max(0, cached_tokens or 0)
         # Which cache served the previous turn is fixed at the send (chains are frozen then).
-        before = [i for i, (s, t) in enumerate(zip(self.sources, tokens)) if s._served_previous(t)]
-        if not hit and len(before) == 1 and all(s._thread is not None for s in self.sources):
+        before = [i for i, (s, t) in enumerate(zip(sources, tokens)) if s._served_previous(t)]
+        if not hit and len(before) == 1 and all(s._thread is not None for s in sources):
             # SGLang publishes a request's store after its first output: wait for one, but only
             # when a claim is possible at all (one cache served the previous turn).
-            wait = time.time() + max(getattr(s, "barrier_seconds", 0.0) for s in self.sources)
-            while time.time() < wait and not any(s._stored_at(t, stop) for s, t in zip(self.sources, tokens)):
+            wait = time.time() + max(getattr(s, "barrier_seconds", 0.0) for s in sources)
+            while time.time() < wait and not any(s._stored_at(t, stop) for s, t in zip(sources, tokens)):
                 time.sleep(0.002)
         asked = time.time()
-        end = asked + max(s.settle_seconds for s in self.sources)
-        if not hit and len(before) <= 1 and all(s._settle(asked, end) for s in self.sources):
-            now = [i for i, (s, t) in enumerate(zip(self.sources, tokens)) if s._stored_at(t, stop)]
+        end = asked + max((s.settle_seconds for s in sources), default=0.0)
+        if not hit and len(before) <= 1 and all(s._settle(asked, end) for s in sources):
+            now = [i for i, (s, t) in enumerate(zip(sources, tokens)) if s._stored_at(t, stop)]
             if len(now) == 1:
                 c = now[0]
                 if not before or before[0] == c:
-                    verdict = self.sources[c].request_done(tokens[c], cached_tokens, prompt_tokens)
+                    verdict = sources[c].request_done(tokens[c], cached_tokens, prompt_tokens)
                 else:
                     p = before[0]
-                    needed = self.sources[c]._reported(tokens[c], cached_tokens)
-                    held = self.sources[p].held_here(tokens[p], cached_tokens, prompt_tokens, needed)
+                    needed = sources[c]._reported(tokens[c], cached_tokens)
+                    held = sources[p].held_here(tokens[p], cached_tokens, prompt_tokens, needed)
                     if held:
-                        verdict = (None, None, (self.labels[p], self.labels[c], held))
-        for s, t in zip(self.sources, tokens):
+                        verdict = (None, None, (labels[p], labels[c], held))
+        for s, t in zip(sources, tokens):
             s.discard(t)  # no-op for the token already judged
         return verdict
 
     def snapshot(self) -> dict:
-        snaps = [s.snapshot() for s in self.sources]
+        labels, sources = self.labels, self.sources
+        snaps = [s.snapshot() for s in sources]
         total = {k: sum(int(x.get(k) or 0) for x in snaps)
                  for k in ("batches", "stored", "removed", "cleared", "engine_restarts", "dropped_messages",
                            "decode_errors", "overflows", "disconnects", "wrong_rank", "gpu_blocks_tracked",
                            "requests_in_flight")}
-        return {"endpoint": ", ".join(str(x["endpoint"]) for x in snaps),
-                "connected": all(x["connected"] for x in snaps), **total, "hybrid_model": self.hybrid,
-                "caches": [{"label": label, **x} for label, x in zip(self.labels, snaps)]}
+        out = {"endpoint": ", ".join(str(x["endpoint"]) for x in snaps),
+               "connected": all(x["connected"] for x in snaps), **total, "hybrid_model": self.hybrid,
+               "caches": [{"label": label, **x} for label, x in zip(labels, snaps)]}
+        if self.dynamic:
+            with self._lock:  # joining: caches not connected yet; no claims until they are
+                out.update(joins=self.joins, leaves=self.leaves, joining=len(self._still_joining()))
+        return out
 
 
 # Azure OpenAI and Microsoft Foundry resources: <resource>.openai.azure.com, <resource>.services.ai.azure.com,
