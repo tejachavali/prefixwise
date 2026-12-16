@@ -523,3 +523,51 @@ def test_metrics_show_stalled_replicas():
     out = Metrics().render("vllm", {"connected": False, "joins": 2, "leaves": 0, "joining": 0, "stalled": 1,
                                     "lookup_failures": 0})
     assert "prefixwise_kv_events_stalled 1" in out
+
+
+def test_the_warning_is_for_a_stream_that_never_connected(monkeypatch, capsys):
+    """Said once, then once more when it connects; a stream that connected and later drops (a pod restart)
+    gets no never-connected advice."""
+    from prefixwise.engines import EngineEvents
+    monkeypatch.setattr(EngineEvents, "WARN_AFTER", 30.0)
+    ev = EngineEvents("tcp://127.0.0.1:6197")
+    ev._watchdog(31)
+    ev._watchdog(60)
+    assert capsys.readouterr().err.count("not connected after 30 s") == 1
+    ev._connected = True
+    ev._watchdog(61)
+    ev._watchdog(62)
+    assert capsys.readouterr().err.count("connected") == 1
+    ev._connected = False  # dropped later
+    ev._watchdog(500)
+    assert capsys.readouterr().err == ""
+    up = EngineEvents("tcp://127.0.0.1:6196")
+    up._connected = True
+    up._watchdog(1)
+    up._connected = False
+    up._watchdog(500)
+    assert capsys.readouterr().err == ""
+
+
+def test_a_replica_found_before_start_gets_the_whole_limit_from_start():
+    """DNS resolves before the fleet starts: the time limit counts from start, not from that lookup."""
+    f = dynamic("a", "b")
+    f.add("c", "tcp://127.0.0.1:6199")
+    c = src(f, "c")
+    c._joined_at -= 100  # found long before the fleet started
+    c._thread, c._connected = threading.Thread(target=lambda: None), False
+    f._started, f._started_at = True, time.monotonic()
+    assert f.snapshot()["joining"] == 1 and f.snapshot()["stalled"] == 0
+
+
+def test_the_turn_after_a_stalled_replica_gets_no_claim(monkeypatch):
+    f = dynamic("a", "b")
+    f.add("c", "tcp://127.0.0.1:6199")
+    c = src(f, "c")
+    c._thread, c._connected = threading.Thread(target=lambda: None), False
+    for s in f.sources:
+        s._drained_at = time.time() + 60
+    monkeypatch.setattr(EngineFleet, "JOIN_LIMIT", 0.0)
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    assert turn(f, "s", 0, f.labels.index("c")) == NOTHING  # on the stalled pod: nothing reported
+    assert turn(f, "s", 0, 1, stored([1, 2, 3, 4, 5, 6], "s")) == NOTHING  # where was the previous turn? unknown

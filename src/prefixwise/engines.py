@@ -398,6 +398,23 @@ class EngineEvents:
         if self._thread:
             self._thread.join(2)
 
+    def _watchdog(self, elapsed: float) -> None:
+        """A stream that never connected is named once, after WARN_AFTER seconds, and once more when it
+        connects. One that connected and later drops (an engine restart) is not: `disconnects` counts it."""
+        state = getattr(self, "_watch_state", "waiting")
+        if state == "waiting" and self._connected:
+            self._watch_state = "done"
+        elif state == "waiting" and elapsed > self.WARN_AFTER:
+            self._watch_state = "warned"
+            _warn(f"KV events from {self.endpoint} not connected after {self.WARN_AFTER:g} s: no cause is "
+                  "confirmed from this engine. Check that it publishes there. vLLM binds only a wildcard "
+                  "endpoint (\"endpoint\": \"tcp://*:5557\") and connects to any other address; the port "
+                  "must be open from here (a firewall or NetworkPolicy); vLLM adds the data-parallel rank "
+                  "to the port")
+        elif state == "warned" and self._connected:
+            self._watch_state = "done"
+            _warn(f"KV events from {self.endpoint} connected")
+
     def _run(self, ready: threading.Event) -> None:
         import msgspec
         import zmq
@@ -417,19 +434,11 @@ class EngineEvents:
         poller.register(monitor, zmq.POLLIN)
         sock.connect(self.endpoint)
         ready.set()
-        began, warned = time.monotonic(), False
+        began = time.monotonic()
+        self._watch_state = "waiting"
         try:
             while not self._stop.is_set():
-                if not warned and not self._connected and time.monotonic() - began > self.WARN_AFTER:
-                    warned = True
-                    _warn(f"KV events from {self.endpoint} not connected after {self.WARN_AFTER:g} s: no cause is "
-                          "confirmed from this engine. Check that it publishes there. vLLM binds only a wildcard "
-                          "endpoint (\"endpoint\": \"tcp://*:5557\") and connects to any other address; the port "
-                          "must be open from here (a firewall or NetworkPolicy); vLLM adds the data-parallel rank "
-                          "to the port")
-                elif warned and self._connected:
-                    warned = None  # said once more, then quiet
-                    _warn(f"KV events from {self.endpoint} connected")
+                self._watchdog(time.monotonic() - began)
                 ready_socks = dict(poller.poll(10))
                 if monitor in ready_socks:
                     event = recv_monitor_message(monitor)["event"]
