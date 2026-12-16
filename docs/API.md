@@ -257,3 +257,48 @@ count. So a valid key cannot hold connections by sending bodies slowly. A TLS ha
 
 `prefixwise export [--format jsonl|csv] [--since 7d] [--where session=s1] [-o FILE]` writes
 every row, oldest first, for spreadsheets, notebooks or a warehouse.
+
+## Python helpers
+
+For tools that read a Prefixwise ledger or reuse its price table, without its private helpers.
+
+**One price rate.** `PriceTable.load().rate(model, kind, prompt_tokens=0, lifetime=None)` gives the USD per 1M
+tokens `model` is billed for one kind of token, by the rules a request's cost uses: an endpoint's or zone's premium
+(`us.anthropic.claude-sonnet-5-5` is 1.1x the global rate), the long-prompt tier when `prompt_tokens`, the whole
+prompt, is above the row's `above_prompt_tokens`, and a rate written as `"input"` read as the input rate. `None` when
+the model or that rate is not known.
+
+```python
+from prefixwise.pricing import PriceTable
+
+prices = PriceTable.load()                                        # built-in rates, then PREFIXWISE_PRICES
+prices.rate("claude-sonnet-5-5", "cache_write", lifetime="1h")    # 4.0
+prices.rate("gpt-5.6-terra", "cache_write", 300_000, "12h")       # 10.0 (above 272K)
+prices.rate("gpt-5.6-terra", "cache_read")                        # 0.2
+```
+
+- `kind`: `"input"`, `"output"`, `"cache_read"` or `"cache_write"`.
+- `lifetime` (`cache_write` only):
+  - `"5m"` or `"1h"`: Anthropic's;
+  - `"30m"` or `"12h"`: OpenAI's (a row without a 12-hour rate gives its 30-minute one);
+  - `None`: a write count whose lifetime the usage doesn't give. It's priced at the row's single write rate, else its 5-minute rate, as through an OpenAI-compatible gateway.
+- **A rate the row doesn't have:** you get `None` (`"30m"` on a Claude row, `"1h"` on an OpenAI one).
+- **Errors:** another kind or lifetime raises `ValueError`.
+
+**Learned cache lifetime from a ledger path.** `prefixwise.lifetime.from_ledger(ledger, since=None, until=None)`
+gives, per `(provider, model)`, the cache lifetime this ledger has seen (`Observed`: `alive_up_to`, `cold_from`, and
+the evidence counts), for models with enough evidence. These are the same figures the collector judges expiries by
+when no TTL is stated.
+
+- **What `ledger` can be:** an open `Ledger`, or a ledger file's path (`str` or `os.PathLike`).
+- **A path is opened read-only.** No file is created and nothing is migrated, so it's safe beside a running collector. SQLite may leave a WAL database's `-wal` and `-shm` files.
+- **Bad path:** a path with no file raises `FileNotFoundError`.
+- **Old ledger:** a ledger older than schema 8 (no `lifetime_evidence` column) raises `sqlite3.OperationalError`.
+- **Time bounds:** `since` and `until` bound `recorded_at`, in Unix seconds.
+
+```python
+from prefixwise import lifetime
+
+for (provider, model), seen in lifetime.from_ledger("prefixwise.db").items():
+    print(provider, model, seen.alive_up_to, seen.cold_from)
+```
