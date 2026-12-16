@@ -7,7 +7,7 @@ Thanks for trying Prefixwise. Bug reports with a reproduction are the most usefu
 ```bash
 git clone https://github.com/tejachavali/prefixwise && cd prefixwise
 python -m pip install -e ".[dev]"
-python -m pytest tests -q            # the whole suite: about 3 minutes, no network
+python -m pytest tests -q            # the whole suite: about 10 minutes, no network
 python experiments/e1_open/e1_open.py --mock
 ```
 
@@ -32,7 +32,11 @@ In the pull request, write `Closes #<issue>` and paste the test output. Leave "A
 
 ## How changes are made
 
-- **One PR per change**, with tests. CI runs the suite on Python 3.10 to 3.13, plus the E1 mock and a Docker build.
+- **One PR per change**, with tests. CI runs the suite on Python 3.10 to 3.13, plus the E1 mock, a Docker build, and
+  both Rust crates in `rust/` (`cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`).
+- **A change to what an edge records** (a block, a hash, a fact, a parameter) regenerates the conformance fixtures
+  (`python tools/edge_fixtures.py`) and makes the same change in `rust/prefixwise-edge`, in the same PR: CI fails
+  until the fixtures match the Python edge and the Rust edge matches the fixtures.
 - **A classifier change needs a test with the exact request shapes that motivated it.** Shapes observed from real providers go in tests verbatim, with the date.
 - **Experiments are evidence, not targets.** Never change code to make an E1 or E4 run pass. A failed run is a finding: record it under `experiments/<name>/runs/` and fix the cause. "Adjusted until green" proves nothing.
 - **Read [`docs/WORKLOG.md`](docs/WORKLOG.md)** for what is in flight and why, and add an entry when you start something. Run records under `experiments/*/runs/` and the CHANGELOG record outcomes.
