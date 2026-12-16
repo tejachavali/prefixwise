@@ -243,8 +243,9 @@ prefixwise serve --upstream http://router:8080 --engine vllm \
   over the vLLM pods gives one address per ready pod. Fixed `tcp://` entries may sit beside it and
   are never removed. Rules: a request in flight while a replica joins or leaves gets no claim; a
   replica that appeared counts once its stream connects, and until then no request is judged from
-  events (`/engine` `joining` above 0: a listed pod whose events port never answers keeps it there,
-  so check the port is open); a failed lookup keeps what was found; a pod IP reused by a new pod
+  events (`/engine` `joining` above 0), for at most 30 seconds: a pod whose events port never answers
+  (blocked, or the wrong port) then moves to `stalled`, and the others are judged without it (its own
+  turns, and the turn after, get no claim); a failed lookup keeps what was found; a pod IP reused by a new pod
   starts empty. With a DNS name the upstream is always judged as several caches, even while one
   replica is up. vLLM only, one stream per pod (data-parallel ranks inside a pod are not followed).
   Each pod's vLLM must bind its events on a wildcard (`"endpoint": "tcp://*:5557"`): vLLM binds only

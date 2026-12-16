@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import itertools
 import socket
+import sys
 import threading
 import time
 from array import array
@@ -100,6 +101,8 @@ class _Window:
 
 
 class EngineEvents:
+    WARN_AFTER = 30.0  # seconds: a stream not connected by then is named on stderr
+
     def __init__(self, endpoint: str | None = None, max_sessions: int = 1000, max_chain: int = 4096,
                  max_alive: int = 1_000_000, settle_seconds: float = 0.05):
         self.endpoint = endpoint
@@ -414,8 +417,19 @@ class EngineEvents:
         poller.register(monitor, zmq.POLLIN)
         sock.connect(self.endpoint)
         ready.set()
+        began, warned = time.monotonic(), False
         try:
             while not self._stop.is_set():
+                if not warned and not self._connected and time.monotonic() - began > self.WARN_AFTER:
+                    warned = True
+                    _warn(f"KV events from {self.endpoint} not connected after {self.WARN_AFTER:g} s: no cause is "
+                          "confirmed from this engine. Check that it publishes there. vLLM binds only a wildcard "
+                          "endpoint (\"endpoint\": \"tcp://*:5557\") and connects to any other address; the port "
+                          "must be open from here (a firewall or NetworkPolicy); vLLM adds the data-parallel rank "
+                          "to the port")
+                elif warned and self._connected:
+                    warned = None  # said once more, then quiet
+                    _warn(f"KV events from {self.endpoint} connected")
                 ready_socks = dict(poller.poll(10))
                 if monitor in ready_socks:
                     event = recv_monitor_message(monitor)["event"]
@@ -440,6 +454,10 @@ class EngineEvents:
             sock.disable_monitor()
             monitor.close(0)
             sock.close(0)
+
+
+def _warn(text: str) -> None:
+    print(f"prefixwise: {text}", file=sys.stderr, flush=True)
 
 
 def _lookup(host: str, port: int) -> set:
@@ -474,6 +492,8 @@ class EngineFleet:
     joining cache was still unconnected when it was sent (its stream may have missed events).
     """
 
+    JOIN_LIMIT = 30.0  # seconds a joining cache may stay unconnected before claims resume without it
+
     def __init__(self, sources: list[tuple[str, str]], max_sessions: int = 1000, make=None,
                  dynamic: bool = False, **kw):
         if len(sources) < 2 and not dynamic:
@@ -488,6 +508,7 @@ class EngineFleet:
         self._checks: OrderedDict = OrderedDict()  # token -> (session, per-source tokens, sources, judgeable)
         self._tokens = itertools.count(1)
         self._started = False
+        self._started_at = 0.0  # monotonic
         self._joining: set = set()  # sources added while running, not yet seen connected
         self.joins = self.leaves = self.lookup_failures = 0
         self._fixed = set(self.labels)  # given at start: DNS never removes them
@@ -538,15 +559,31 @@ class EngineFleet:
             source = self._make(endpoint)
             source.hybrid = self.hybrid  # sliding-window layers seen on one replica hold for all
             self.labels, self.sources = [*self.labels, label], [*self.sources, source]
+            source._joined_at = time.monotonic()
             self._joining.add(source)
             self.joins += 1
             started = self._started
         if started:
             source.start()
 
+    def _unconnected(self, sources) -> set:
+        """Of these joined caches, those whose stream is not connected yet (started, or about to be)."""
+        return {s for s in sources if not s._connected and (self._started or s._thread is not None)}
+
+    def _late(self, s) -> bool:
+        """Joined more than JOIN_LIMIT seconds ago (counted from start, for caches joined before it)."""
+        return time.monotonic() - max(getattr(s, "_joined_at", 0.0), self._started_at) > self.JOIN_LIMIT
+
     def _still_joining(self) -> set:
-        """Joined caches whose stream is not connected yet (started, or about to be). Under the lock."""
-        return {s for s in self._joining if not s._connected and (self._started or s._thread is not None)}
+        """Joined caches not connected yet, within the time limit: no claims while any is. Under the lock.
+        One that never connects (a blocked port) stops counting after JOIN_LIMIT: its own turns and
+        the turn after still get no claim, as for any unwatched replica, but the rest are judged."""
+        return {s for s in self._unconnected(self._joining) if not self._late(s)}
+
+    def _stalled(self) -> list:
+        """Joined caches still not connected after the time limit. Under the lock."""
+        joined = [s for s in self.sources if hasattr(s, "_joined_at")]
+        return [s for s in self._unconnected(joined) if self._late(s)]
 
     def remove(self, label: str) -> None:
         """A cache leaves (dynamic fleets): its reader stops and what it knew is dropped. Unknown: no-op."""
@@ -578,7 +615,7 @@ class EngineFleet:
 
     def start(self) -> "EngineFleet":
         with self._lock:
-            self._started = True
+            self._started, self._started_at = True, time.monotonic()
             sources = self.sources
         for s in sources:
             s.start()
@@ -670,6 +707,7 @@ class EngineFleet:
         if self.dynamic:
             with self._lock:  # joining: caches not connected yet; no claims until they are
                 out.update(joins=self.joins, leaves=self.leaves, joining=len(self._still_joining()),
+                           stalled=len(self._stalled()),
                            lookup_failures=self.lookup_failures)
         return out
 

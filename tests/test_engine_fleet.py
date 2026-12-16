@@ -479,3 +479,47 @@ def test_metrics_show_joins_leaves_and_joining():
     out = Metrics().render("vllm", {"connected": True, "joins": 3, "leaves": 1, "joining": 1, "lookup_failures": 2})
     assert "prefixwise_kv_events_joins_total 3" in out and "prefixwise_kv_events_leaves_total 1" in out
     assert "prefixwise_kv_events_joining 1" in out and "prefixwise_kv_events_lookup_failures_total 2" in out
+
+
+def test_a_replica_that_never_connects_stops_blocking_claims_after_the_time_limit(monkeypatch):
+    """One pod whose events port is blocked (a NetworkPolicy, a wrong port) must not turn off every
+    claim for good: after JOIN_LIMIT seconds it stops counting as joining, and is counted as stalled.
+    Its own turns still get no claim (it reports nothing)."""
+    f = dynamic("a", "b")
+    f.add("c", "tcp://127.0.0.1:6199")
+    c = src(f, "c")
+    c._thread, c._connected = threading.Thread(target=lambda: None), False
+    for s in f.sources:
+        s._drained_at = time.time() + 60
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    assert turn(f, "s", 0, 1, stored([1, 2, 3, 4, 5], "s")) == NOTHING  # c still joining: no claims anywhere
+    assert f.snapshot()["joining"] == 1 and f.snapshot()["stalled"] == 0
+    monkeypatch.setattr(EngineFleet, "JOIN_LIMIT", 0.0)
+    turn(f, "t", 0, 0, stored([11, 12, 13], "t"))
+    assert turn(f, "t", 0, 1, stored([11, 12, 13, 14], "t")) == (None, None, ("a", "b", 3))
+    assert f.snapshot()["joining"] == 0 and f.snapshot()["stalled"] == 1
+    assert turn(f, "t", 0, f.labels.index("c")) == NOTHING  # served by the stalled pod: nothing reported, no claim
+    c._connected = True  # it comes up after all: no longer stalled
+    assert f.snapshot()["stalled"] == 0
+
+
+def test_a_stream_that_never_connects_says_so_on_stderr(monkeypatch, capsys):
+    """The first GPU run's failure: vLLM connected instead of binding, no event ever arrived, and every
+    verdict was quietly unknown. Now the endpoint is named, with the usual causes."""
+    from prefixwise.engines import EngineEvents
+    monkeypatch.setattr(EngineEvents, "WARN_AFTER", 0.2)
+    ev = EngineEvents("tcp://127.0.0.1:6198").start()  # nobody publishes there
+    err = []
+    try:
+        assert wait_for(lambda: err.append(capsys.readouterr().err) or "not connected" in "".join(err), timeout=3)
+    finally:
+        ev.stop()
+    text = "".join(err)
+    assert "tcp://127.0.0.1:6198" in text and "tcp://*:" in text  # names the endpoint and the usual fix
+
+
+def test_metrics_show_stalled_replicas():
+    from prefixwise.prom import Metrics
+    out = Metrics().render("vllm", {"connected": False, "joins": 2, "leaves": 0, "joining": 0, "stalled": 1,
+                                    "lookup_failures": 0})
+    assert "prefixwise_kv_events_stalled 1" in out

@@ -22,6 +22,9 @@
 
 **Fixed:**
 
+- **A KV-event stream that never connects says so.** After 30 seconds without a connection, Prefixwise names the endpoint on stderr with the usual causes: vLLM given a non-wildcard address (it then connects instead of binding), a blocked port, or the wrong port. Before, every verdict was quietly `unknown`.
+- **One unreachable replica no longer stops every claim.** With `dns+tcp://`, a replica whose events port never answers counted as joining forever, and no request was judged from events. After 30 seconds it is counted as stalled (`/engine` `stalled`, `prefixwise_kv_events_stalled`) and the other replicas are judged without it.
+- **`serve` starts with one KV stream and a collector.** A sidecar `prefixwise serve --kv-events tcp://127.0.0.1:5557 --collector URL` crashed at startup.
 - **A shared collector no longer infers evictions.** With several pods, each running Prefixwise (the vLLM middleware or a sidecar `serve`) and watching only its own engine's KV events, and all sending to one collector, a turn that landed on another pod read as an inferred `evicted`: 3 of 3 in a two-pod test. A self-hosted vLLM or SGLang edge with `--collector` / `PREFIXWISE_COLLECTOR` is now judged as several caches: such a turn is `unknown`, and confirmed evictions are still named. To name it a confirmed `routing_miss`, give every pod all replicas' events (`dns+tcp://`; docs/ENGINES.md). One pod with a collector loses inferred evictions too.
 - **`thinking_stripped` names a known cause.** Claude Code before 2.1.346 removed earlier thinking, and so lost the cache, when resuming a conversation behind a gateway with its own model names (its changelog, 2.1.346). The detail's evidence now says: if this is that case, upgrade Claude Code.
 

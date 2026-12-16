@@ -156,5 +156,9 @@ class Metrics:
                 out += ["# HELP prefixwise_kv_events_joining Replicas whose KV-event stream is not connected yet: "
                         "no cause is claimed from events while above 0.",
                         "# TYPE prefixwise_kv_events_joining gauge",
-                        f"prefixwise_kv_events_joining {int(kv_events.get('joining') or 0)}"]
+                        f"prefixwise_kv_events_joining {int(kv_events.get('joining') or 0)}",
+                        "# HELP prefixwise_kv_events_stalled Replicas in DNS whose KV-event stream never connected "
+                        "within 30 s (a blocked or wrong port): causes are claimed without them.",
+                        "# TYPE prefixwise_kv_events_stalled gauge",
+                        f"prefixwise_kv_events_stalled {int(kv_events.get('stalled') or 0)}"]
         return "\n".join(out) + "\n"
