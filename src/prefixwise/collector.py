@@ -247,6 +247,35 @@ def _age(started: float, parent, parent_done: float | None) -> float | None:
 _WALKED = ("messages", "tool_results")  # the conversation, in the order it was sent
 
 
+def _gateway_1h(provider: str, all_1h: bool, rates: dict | None) -> bool:
+    """Whether a single write count is 1-hour writes: Claude behind an OpenAI-compatible gateway (a Claude row with
+    a 1-hour rate, usage in OpenAI's shape), and every cache_control marker the request sent asked for 1 hour."""
+    return (provider == "openai" and all_1h and bool(rates) and rates.get("provider") == "anthropic"
+            and rates.get("cache_write_1h") is not None)
+
+
+def _claude_1h_writes(provider: str, usage: dict, all_1h: bool, rates: dict | None) -> tuple[str, dict]:
+    """(provider, usage) to price a request by. Claude behind an OpenAI-compatible gateway (OpenRouter) reports its
+    cache writes as one count, without their lifetime, which pricing takes for 5-minute writes (#244). When every
+    cache_control marker the request sent asked for "ttl": "1h" (Facts.all_1h), the writes are 1-hour ones, as the
+    LiteLLM callback already reads them: the usage is then priced in Anthropic's shape, with that count as 1-hour
+    writes. Only a Claude row with a 1-hour rate, and only a single count: a usage that splits its writes by
+    lifetime, or reports none, is priced as it is. Mixed markers stay at the 5-minute rate, a lower bound (#247)."""
+    if not isinstance(usage, dict) or not _gateway_1h(provider, all_1h, rates):
+        return provider, usage
+    details = (usage.get("input_tokens_details") if "prompt_tokens" not in usage and "input_tokens" in usage
+               else usage.get("prompt_tokens_details"))
+    if isinstance(details, dict) and isinstance(details.get("cache_write_tokens_details"), dict):
+        return provider, usage  # (split by lifetime: OpenAI's own retention)
+    b = breakdown(provider, usage)
+    if not b.cache_write or b.cache_write_12h:
+        return provider, usage
+    return "anthropic", {"input_tokens": b.uncached_input, "cache_read_input_tokens": b.cache_read,
+                         "cache_creation_input_tokens": b.cache_write,
+                         "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": b.cache_write},
+                         "output_tokens": b.output}
+
+
 def _declined_attempts(usage: dict) -> list[tuple[str, dict]]:
     """(model, its counts) for each attempt in `usage.iterations` that declined after producing output."""
     iterations = usage.get("iterations") if isinstance(usage, dict) else None
@@ -595,7 +624,7 @@ class Collector:
         return head + carried + old_msgs + new_msgs, prior
 
     def _instructions_uncached(self, entry: LedgerEntry, rec: TurnRecord, prev: RequestSnapshot | None,
-                               curr: RequestSnapshot, priced_model: str, usage: dict) -> str:
+                               curr: RequestSnapshot, priced_model: str, provider: str, usage: dict) -> str:
         """The instructions_uncached finding, beside the verdict (never a cause): fills the entry's
         instructions_uncached_tokens and _cost and returns the evidence note, or "" when it does not apply.
 
@@ -619,14 +648,14 @@ class Collector:
             return ""
         entry.instructions_uncached_tokens = tokens
         entry.instructions_uncached_cost = self.prices.avoidable_cost(priced_model, tokens, curr.prompt_tokens,
-                                                                      rec.provider, usage)
+                                                                      provider, usage)
         return (f"also (instructions_uncached): the top-level instructions, which {model} appends after input, "
                 f"were billed uncached: about {tokens:,} tokens (an estimate: their share of the request's bytes "
                 "times its prompt tokens). They are the previous turn's, so as a leading developer message in "
                 "input they would have been read from the cache")
 
     def _rebuild(self, entry: LedgerEntry, result: Classification, prev: RequestSnapshot | None,
-                 curr: RequestSnapshot, priced_model: str, usage: dict) -> str:
+                 curr: RequestSnapshot, priced_model: str, provider: str, usage: dict) -> str:
         """What a history edit cost (prefixwise.compaction): fills the entry's rebuild columns and returns
         the evidence note, or "" when the turn is no edit or no figure would be true. The premium is what
         writing the rebuilt tokens cost above reading them, at what this request wrote (`missed_cost`)."""
@@ -645,7 +674,7 @@ class Collector:
         entry.compaction_shrink_tokens = found.shrink_tokens
         if rebuild is not None:
             entry.rebuild_cost = self.prices.missed_cost(priced_model, rebuild, curr.prompt_tokens,
-                                                         curr.provider, usage)
+                                                         provider, usage)
             if waste and entry.rebuild_cost is not None and entry.avoidable_cost is not None:
                 entry.rebuild_cost = min(entry.rebuild_cost, entry.avoidable_cost)  # (and so is its cost)
             entry.compaction_saving_cost = self.prices.read_cost(priced_model, found.shrink_tokens,
@@ -977,6 +1006,9 @@ class Collector:
                       file=sys.stderr)
         else:
             priced_model = str(priced_as(rec.model, rec.response_model, rec.vertex_location) or rec.model)
+        # (what pricing reads: a gateway Claude request's single write count as 1-hour writes, when its markers asked)
+        cost_provider, cost_usage = _claude_1h_writes(provider, usage, rec.facts.all_1h,
+                                                      self.prices.rates_for(priced_model))
         held = held_for_turn(prev, result.cause.value, cached)
         entry = LedgerEntry(
             session_id=rec.session_id, agent_id=rec.agent_id,
@@ -985,7 +1017,7 @@ class Collector:
             avoidable_tokens=avoidable_for_turn(result.legit, prompt_tokens, cached,
                                                 prev.prompt_tokens if prev else None, held),
             avoidable_cost=None, legit=result.legit, native_reason=native_reason,
-            **self.prices.cost_fields(priced_model, provider, usage),
+            **self.prices.cost_fields(priced_model, cost_provider, cost_usage),
             task_id=rec.task_id, request_id=rec.request_id,
             completion_tokens=completion_tokens_of(provider, usage),
             fixes=",".join(rec.fixes_applied) or None,
@@ -1020,7 +1052,7 @@ class Collector:
                 for name in ("cost", "cost_cache_read", "cost_input", "cost_cache_write", "cost_output"):
                     setattr(entry, name, round((getattr(entry, name) or 0.0) + extra[name], 8))
         entry.avoidable_cost = self.prices.avoidable_cost(priced_model, entry.avoidable_tokens, prompt_tokens,
-                                                          provider, usage)
+                                                          cost_provider, cost_usage)
         # What an expiry sent again: only for a prompt the classifier judged unchanged, a previous
         # turn whose usage reports what it wrote (so what it left is known, zero included), and a
         # request whose own usage does too (so what its markers cover is known).
@@ -1033,11 +1065,13 @@ class Collector:
                                               marker_shared=last_marker_shared(prev_facts, rec.facts))
         if entry.missed_tokens is not None:
             entry.missed_cost = self.prices.missed_cost(priced_model, entry.missed_tokens, prompt_tokens,
-                                                        provider, usage)
-        note = "" if undetailed else self._instructions_uncached(entry, rec, prev, curr, priced_model, usage)
+                                                        cost_provider, cost_usage)
+        note = "" if undetailed else self._instructions_uncached(entry, rec, prev, curr, priced_model,
+                                                                                cost_provider, cost_usage)
         if note:  # (a finding beside the verdict, which stays as it is)
             result.evidence = entry.evidence = f"{entry.evidence}; {note}"
-        note = "" if undetailed else self._rebuild(entry, result, prev, curr, priced_model, usage)
+        note = "" if undetailed else self._rebuild(entry, result, prev, curr, priced_model, cost_provider,
+                                                                  cost_usage)
         if note:  # (what the edit cost, beside the verdict)
             result.evidence = entry.evidence = f"{entry.evidence}; {note}"
         if entry.cost is None:  # no rates, or no usage: nothing about this request has a dollar figure
@@ -1054,6 +1088,8 @@ class Collector:
         if own and prev_facts is not None and prev is not None and prompt_tokens > 0:
             w5, w1, cw, w12 = unread_write(result.cause.value, cached, prev_facts.write_5m, prev_facts.write_1h,
                                            prev_facts.cache_write, prev.cached_tokens, prev.cache_written_12h)
+            if cw and not w12 and _gateway_1h(provider, prev_facts.all_1h, self.prices.rates_for(priced_model)):
+                w1, cw = w1 + cw, 0  # (the previous turn's markers asked for 1 hour: its writes were 1-hour ones)
             if w5 or w1 or cw or w12:
                 entry.unread_write_tokens = w5 + w1 + cw + w12
                 entry.unread_write_cost = self.prices.write_surcharge(priced_model, prev.prompt_tokens, w5, w1, cw,
