@@ -247,6 +247,9 @@ prefixwise serve --upstream http://router:8080 --engine vllm \
   so check the port is open); a failed lookup keeps what was found; a pod IP reused by a new pod
   starts empty. With a DNS name the upstream is always judged as several caches, even while one
   replica is up. vLLM only, one stream per pod (data-parallel ranks inside a pod are not followed).
+  Each pod's vLLM must bind its events on a wildcard (`"endpoint": "tcp://*:5557"`): vLLM binds only
+  endpoints with `*` (or `::`, `ipc://`, `inproc://`) and *connects* to any other address, so a pod
+  given its own IP there publishes to nobody, and `/engine` shows it never connected.
 - **A replica that goes away** (crashed, replaced, scaled down): the subscriber sees its
   connection drop, forgets what that replica held, and claims nothing across the gap, so a
   failover is never reported as a routing miss.
