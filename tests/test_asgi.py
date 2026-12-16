@@ -388,3 +388,19 @@ def test_dns_kv_events_from_the_environment(tmp_path):
     finally:
         mw.proxy.engine_events.stop()
         mw.proxy.close()
+
+
+def test_serve_starts_with_one_kv_stream_and_a_collector(capsys):
+    """A sidecar `prefixwise serve --kv-events tcp://127.0.0.1:5557 --collector URL` (one stream, judged as
+    several caches): its banner must not assume a fleet. It crashed at startup in a Kubernetes test."""
+    from prefixwise.proxy import serve
+
+    import threading
+
+    def ready(port):  # the banner prints after ready: stop the server once it is up
+        threading.Timer(0.3, lambda: __import__("_thread").interrupt_main()).start()
+
+    serve(port=0, upstream_url="http://127.0.0.1:9", engine="vllm", kv_events="tcp://127.0.0.1:15596",
+          collector_url="http://127.0.0.1:9", ready=ready)
+    out = capsys.readouterr().out
+    assert "2 KV caches" in out and "tcp://127.0.0.1:15596" in out

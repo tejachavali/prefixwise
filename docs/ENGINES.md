@@ -262,6 +262,10 @@ prefixwise serve --upstream http://router:8080 --engine vllm \
   pod is a confirmed routing miss (5 of 5 in a two-pod test). A pod watching only its
   own engine cannot see the cache that served the turn before; since any edge with a collector is judged as
   several caches, such a turn is `unknown`, not an inferred eviction.
+  A pod that scales up starts its Prefixwise with no history: a session whose previous turn was served
+  before that pod existed comes out `unknown` there, not `routing_miss`. One Prefixwise in front of the
+  engine Service has no such gap (Kubernetes test: 9 of 9 routing misses confirmed in front, 3 of 10 by
+  sidecars, the other 7 `unknown`, none wrong).
 - One subscriber thread per cache; `/metrics` sums their counters, and `GET /engine` lists each
   cache. A hit adds no wait; otherwise all streams share one catch-up deadline.
 

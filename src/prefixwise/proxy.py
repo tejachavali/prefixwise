@@ -4065,7 +4065,7 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
         if proxy.engine:
             if proxy.engine_events is None:
                 ev = "none (evictions are inferred)"
-            elif proxy.engine_caches > 1:
+            elif hasattr(proxy.engine_events, "labels"):  # a fleet (one stream can still count as several caches)
                 ev = ", ".join(f"{label} {s.endpoint}" for label, s in
                                zip(proxy.engine_events.labels, proxy.engine_events.sources))
             else:
