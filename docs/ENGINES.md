@@ -240,6 +240,10 @@ prefixwise serve --upstream http://router:8080 --engine vllm \
 - **A replica that goes away** (crashed, replaced, scaled down): the subscriber sees its
   connection drop, forgets what that replica held, and claims nothing across the gap, so a
   failover is never reported as a routing miss.
+- **List every replica.** One `--kv-events` stream behind a router with more replicas is judged as one
+  engine: a turn sent to an unwatched replica comes out as still resident (the prefix changed), not as a
+  routing miss. With two or more listed, a replica left out only costs claims: its turns, and the turn
+  after, get none (`tests/test_engine_fleet.py`).
 - One subscriber thread per cache; `/metrics` sums their counters, and `GET /engine` lists each
   cache. A hit adds no wait; otherwise all streams share one catch-up deadline.
 

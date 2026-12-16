@@ -283,3 +283,41 @@ def test_ipv6_endpoints_are_bracketed():
     assert _reachable("tcp://*:5558", "::1") == "tcp://[::1]:5558"
     assert _reachable("tcp://*:5558", "10.0.0.5") == "tcp://10.0.0.5:5558"
     assert _reachable("tcp://10.0.0.9:5557", "10.0.0.5") == "tcp://10.0.0.9:5557"
+
+
+# -- a replica the fleet does not watch (autoscaled in later, or left out of --kv-events) -----------
+# Its turns arrive as requests no watched cache reports. Nothing may be claimed on them, nor on the
+# turn after, whichever cache serves it.
+
+
+def test_a_turn_on_an_unwatched_replica_gets_no_claim():
+    f = fleet()
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    assert turn(f, "s", 0, 0) == NOTHING  # served by the unwatched replica: no watched cache reported it
+
+
+def test_the_turn_back_from_an_unwatched_replica_gets_no_claim():
+    for back_on in (0, 1):  # the cache that served turn 1, or the other watched one
+        f = fleet()
+        turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+        turn(f, "s", 0, 0)  # unwatched replica
+        assert turn(f, "s", 0, back_on, stored([1, 2, 3, 4, 5], "s")) == NOTHING
+
+
+def test_a_session_that_starts_on_an_unwatched_replica_gets_no_claim():
+    f = fleet()
+    turn(f, "s", 0, 0)  # unwatched replica
+    assert turn(f, "s", 0, 1, stored([1, 2, 3, 4], "s")) == NOTHING
+
+
+def test_one_watched_cache_with_an_unwatched_replica_beside_it_makes_a_wrong_claim():
+    """Misuse, pinned so it is not mistaken for safe: one --kv-events stream behind a router with
+    more replicas is judged as one engine. A turn sent to the unwatched replica comes out as
+    'still resident' (the prefix changed) although it was a routing miss. List every replica."""
+    from prefixwise.engines import EngineEvents
+    one = EngineEvents("tcp://127.0.0.1:5557")
+    token = one.request_sent("s")
+    one.handle(decoded(stored([1, 2, 3, 4], "s")))
+    one.request_done(token, 0)
+    token = one.request_sent("s")  # the unwatched replica serves it: no events here
+    assert one.request_done(token, 0, 4000) == (0, 4)
