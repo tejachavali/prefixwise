@@ -14,8 +14,9 @@ Prefixwise's cost beside Jetty's estimate and the difference.
 
 Agents. Prefixwise reads Claude Code's and Codex's logs. An arm whose agent it cannot read (opencode;
 `telemetry_only` in arms.json) has Jetty's telemetry only: hit rate and cost, no causes, and the
-table says so. A run where Jetty ran another agent than its arm asked for (an override that did not
-take) is left out, with the reason.
+table says so. A run where Jetty ran another agent or model than its arm asked for (an override that
+did not take) is left out, with the reason. A run of an arm that overrides the agent whose record names
+no agent is counted, and flagged as unconfirmed.
 
 Two comparisons, when the arms are there:
   the fixes        A_observe (the image and the proxy, fixes off) against B (the same, fixes on):
@@ -270,7 +271,7 @@ def load_runs(root: Path, trust_hosted: bool = False) -> list[dict]:
                "passed": False, "pw": None, "pw_source": None, "cost": None, "cost_source": None,
                "jetty_cost": None, "jetty_tokens": None, "evidence": None, "evidence_note": None,
                "report_errors": 0, "unpriced": [], "runtime": {}, "want": want, "check_error": None,
-               "telemetry_only": telemetry_only(cfg, want.get("agent"))}
+               "telemetry_only": telemetry_only(cfg, want.get("agent")), "unconfirmed": None}
         if state == "finished":
             runtime = run_runtime(d, rec)
             tonly = telemetry_only(cfg, runtime.get("agent") or want.get("agent"))
@@ -282,9 +283,18 @@ def load_runs(root: Path, trust_hosted: bool = False) -> list[dict]:
             cost = (pw or {}).get("cost_usd")
             cost = cost if isinstance(cost, (int, float)) else None
             ev, note = proxy_evidence(d, pw, cfg, trust_hosted)
+            asked = (cfg.get("init_params") or {}) if isinstance(cfg, dict) else {}
+            unconfirmed = None
             if runtime.get("agent") and want.get("agent") and runtime["agent"] != want["agent"]:
                 ev, note = False, (f"Jetty ran {runtime['agent']}, not {want['agent']} (the arm's agent override "
                                    "did not take)")
+            elif (runtime.get("model") and want.get("model")
+                  and _model_name(runtime["model"]) != _model_name(want["model"])):
+                ev, note = False, (f"Jetty ran {runtime['model']}, not {want['model']} (the arm's model "
+                                   "override did not take)")
+            elif asked.get("agent") and not runtime.get("agent"):
+                unconfirmed = (f"its record names no agent, so whether Jetty ran {asked['agent']} (the arm's "
+                               "override) is not known")
             run.update(pw=pw, pw_source=source, tests_pass=tp, passed=tp == "pass", jetty_cost=jetty_cost,
                        jetty_tokens=jetty_tokens(rec), runtime=runtime, telemetry_only=tonly,
                        cost=cost if cost is not None else jetty_cost,
@@ -292,9 +302,15 @@ def load_runs(root: Path, trust_hosted: bool = False) -> list[dict]:
                        evidence=ev, evidence_note=note, report_errors=(pw or {}).get("errors") or 0,
                        unpriced=(pw or {}).get("unpriced_models") or [],
                        check_error=(check.get("error") or check.get("first_error") or "no numbers")
-                       if check and not check.get("prompt_tokens") else None)
+                       if check and not check.get("prompt_tokens") else None, unconfirmed=unconfirmed)
         runs.append(run)
     return runs
+
+
+def _model_name(model: str) -> str:
+    """A model id without its router's vendor prefix, lowercased: openai/gpt-5.6-luna and gpt-5.6-luna are one
+    model, as Jetty may name it either way."""
+    return model.rsplit("/", 1)[-1].lower()
 
 
 def _mean(xs):
@@ -342,6 +358,7 @@ def arm_stats(runs: list[dict]) -> dict:
         "jetty_read_per_run": _mean([t["cache_read_tokens"] for t in jt]),
         "jetty_write_per_run": _mean([t["cache_write_tokens"] for t in jt]),
         "check_errors": [r for r in done if r["check_error"]],
+        "unconfirmed": [r for r in counted if r.get("unconfirmed")],
         "runs": len(counted), "excluded": excluded, "states": states, "passed": passed,
         "verdict_pass": sum(r["verdict"] == "pass" for r in done),
         "no_tests_result": sum(r["tests_pass"] is None for r in done),
@@ -451,7 +468,8 @@ def render(root: Path, runs: list[dict], baseline: str | None, treatment: str | 
         + (" (mixed)" if s["cost_sources"]["prefixwise"] and s["cost_sources"]["jetty"] else ""))
     row("cost per run at list price, mean (min to max)",
         lambda s: (f"{usd(s['cost_mean'])} ({usd(s['cost_min'])} to {usd(s['cost_max'])})"
-                   + (" mixed sources" if s["cost_sources"]["prefixwise"] and s["cost_sources"]["jetty"] else ""))
+                   + (" mixed sources" if s["cost_sources"]["prefixwise"] and s["cost_sources"]["jetty"] else
+                      " (Jetty's estimate, not list price)" if s["cost_sources"]["jetty"] else ""))
         if s["cost_mean"] is not None else "n/a")
     row("Jetty's estimated cost per run", lambda s: usd(s["jetty_cost_mean"]))
     pw_row("avoidable tokens per run", lambda s: num(s["avoidable_tokens_mean"]))
@@ -489,6 +507,8 @@ def render(root: Path, runs: list[dict], baseline: str | None, treatment: str | 
             lines.append(f"- {a} #{r['index']} ({r['trajectory_id']}) left out: {r['evidence_note']}.")
         if s["unverified"]:
             lines.append(f"- {a}: {s['unverified']} run(s) counted as going through a hosted proxy, unverified.")
+        for r in s["unconfirmed"]:
+            lines.append(f"- {a} #{r['index']} ({r['trajectory_id']}) counted, unconfirmed: {r['unconfirmed']}.")
         for r in s["report_errors"]:
             lines.append(f"- {a} #{r['index']}: its Prefixwise report has {r['report_errors']} error(s) "
                          "(files/prefixwise/meta.json): its numbers may be partial.")

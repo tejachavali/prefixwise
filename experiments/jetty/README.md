@@ -497,7 +497,9 @@ counter, then the file's sandbox path with `--` for `/`:
 The kit downloads a file only when the name starts with the run's own id and its path is
 `/app/results/prefixwise/<file>` or one of the four reports in `/app/results`; nothing from the
 agent's project, the attachment or the agent's own logs. (Paths with a `results/` folder, or the
-run's id as a folder, are still read as before.) **That first run's report files were not
+run's id as a folder, are still read as before, but only when one of the path's folders is the run's
+own id.) When two flat names are the same file (written twice during the run), the one with the
+higher counter, the later write, is saved, and `run.json` lists the other under `superseded_paths`. **That first run's report files were not
 downloaded:** the agent did run Step 10 (Jetty listed `app--results--prefixwise--summary.json`,
 `meta.json`, `report.json`, `share.txt`, `import.json`, `claude-code.db` and `price-aliases.json`
 among its results), but the filter looked only for a `results/` folder or the run's id as a path
@@ -549,8 +551,12 @@ free plan, the trial's), the runbook's `timeout_sec: 900`, and Jetty's monthly r
 `analyze.py` prints one column per arm, every run of the manifest counted:
 
 - **agent, model (provider)**, and **measured by**: Prefixwise from the agent's own log (A, C), or
-  Jetty's telemetry only (O). If Jetty ran another agent than the arm asked for, the cell says so
-  and those runs are left out, with the reason below the table.
+  Jetty's telemetry only (O). If Jetty ran another agent or model than the arm asked for, the cell
+  says so and those runs are left out, with the reason below the table (a router's vendor prefix
+  doesn't count: `openai/gpt-5.6-luna` is `gpt-5.6-luna`). A run of an arm that overrides the agent
+  (C, O) whose record names no agent is counted, and flagged below the table as unconfirmed.
+- **cost per run at list price**: for an arm with only Jetty's telemetry (O), Jetty's own estimate,
+  and the cell says so.
 - **runs: finished / running / failed to finish / missing**. Running: not finished when last polled
   (`fetch` collects it). Failed to finish: no verdict (`failed`, `cancelled`, a refused launch).
   Missing: a launch with no answer, or a finished run whose results were not downloaded. All but the

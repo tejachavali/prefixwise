@@ -775,7 +775,7 @@ def _safe_part(p: str) -> bool:
 # The storage layout seen on the first live run (2026-12-01): flat, the file's sandbox path with each
 # "/" written as "--", after the run's id, the step's activity and a counter:
 #   prefixwise/prefixwise-cache-bench/0000/5cb9c3c9.runbook.0023.app--results--prefixwise--summary.json
-_FLAT = re.compile(r"(?P<tid>[A-Za-z0-9][A-Za-z0-9_-]{0,63})\.[a-z_]{1,32}\.\d{1,6}\.(?P<rest>.+)")
+_FLAT = re.compile(r"(?P<tid>[A-Za-z0-9][A-Za-z0-9_-]{0,63})\.[a-z_]{1,32}\.(?P<n>\d{1,6})\.(?P<rest>.+)")
 
 
 def local_name(storage_path: str, trajectory_id: str | None = None) -> list[str] | None:
@@ -783,14 +783,17 @@ def local_name(storage_path: str, trajectory_id: str | None = None) -> list[str]
     run's own result layout, never from the workspace or task name: in Jetty's flat layout, a file
     of this run (its id first) whose sandbox path is /app/results/...; else the parts after the last
     `results` segment, else after the run's id. prefixwise/<file> keeps its folder; a few other
-    files by name; nothing else (not the agent's project, the attachment or the agent's logs)."""
+    files by name; nothing else (not the agent's project, the attachment or the agent's logs). Given the
+    run's id, a path that is not flat must name it as one of its folders: another run's file is never saved."""
     parts = storage_path.split("/")
     flat = _FLAT.fullmatch(parts[-1])
     if flat and (trajectory_id is None or flat.group("tid") == trajectory_id):
         seg = flat.group("rest").split("--")
-        if seg[:2] != ["app", "results"]:
+        if seg[:2] != ["app", "results"]:  # only the run's /app/results (#241: pinned by a test)
             return None
         rel = seg[2:]
+    elif trajectory_id is not None and trajectory_id not in parts[:-1]:
+        return None
     elif "results" in parts:
         rel = parts[len(parts) - 1 - parts[::-1].index("results") + 1:]
     elif trajectory_id and trajectory_id in parts:
@@ -802,6 +805,13 @@ def local_name(storage_path: str, trajectory_id: str | None = None) -> list[str]
     if len(rel) == 1 and rel[0] in WANTED_FILES:
         return rel
     return None
+
+
+def flat_counter(storage_path: str) -> int:
+    """The counter of a file in Jetty's flat layout (<id>.<activity>.<counter>.<path>), -1 for any other: of two
+    names for the same local file, the higher counter is the later write."""
+    flat = _FLAT.fullmatch(storage_path.split("/")[-1])
+    return int(flat.group("n")) if flat else -1
 
 
 def inside(base: Path, target: Path) -> bool:
@@ -873,10 +883,25 @@ class Runner:
         saved, skipped = [], []
         paths = result_files(traj)
         rec["result_paths"] = paths[:200]
+        # Two flat names can map to one local file (the same /app/results file written twice): the later write,
+        # by its counter, is saved, and the other is named, never saved over it in whatever order Jetty lists them.
+        chosen: dict[tuple, str] = {}  # local file -> the result path saved there
+        superseded = []
         for path in paths:
             parts = local_name(path, tid)
             if not parts:
                 continue
+            key, held = tuple(parts), chosen.get(tuple(parts))
+            if held is None or flat_counter(path) > flat_counter(held):
+                chosen[key] = path
+                if held is not None:
+                    superseded.append(held)
+            else:
+                superseded.append(path)
+        if superseded:
+            rec["superseded_paths"] = superseded[:200]
+        for key, path in chosen.items():
+            parts = list(key)
             target = d.joinpath("files", *parts)
             if not inside(d / "files", target):
                 skipped.append(path)
