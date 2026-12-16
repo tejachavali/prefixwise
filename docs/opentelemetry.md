@@ -13,13 +13,14 @@ those conventions are still in development and may change.
 |---|---|---|
 | Proxy | `prefixwise serve --otel` (or `PREFIXWISE_OTEL=1`) | OTLP, set up by Prefixwise (below) |
 | `prefixwise run` | `prefixwise run --otel -- <agent>` | OTLP, set up by Prefixwise |
+| Copy intake | `prefixwise collect --otel`: a span per copy judged, in the gateway's trace when the copy carries its `traceparent` (one intake process: not with `--intake-workers`) | OTLP, set up by Prefixwise |
 | `prefixwise.wrap`, LiteLLM callback | `PREFIXWISE_OTEL=1` in the environment | your app's tracer provider |
 
 **Inside your app** (wrap, LiteLLM), Prefixwise never installs a tracer provider: spans go to
 the one your app configures, whenever it configures it, with its exporters and sampling. If the
 app configures none, spans go nowhere.
 
-**As its own process** (`serve`, `run`), Prefixwise is the application, so it sets up the
+**As its own process** (`serve`, `run`, `collect`), Prefixwise is the application, so it sets up the
 exporter, from the standard variables:
 
 ```bash

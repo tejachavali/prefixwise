@@ -40,12 +40,14 @@ queries below sum across them.
 | `prefixwise_overhead_seconds` | histogram | | Time Prefixwise itself adds |
 | `prefixwise_kv_events_connected`, `prefixwise_kv_events_*_total` | gauge, counters | | With `--kv-events`: the engine's event stream, lost messages, decode errors, restarts, overflows |
 | `prefixwise_records_queued_total`, `_sent_total`, `_dropped_total`, `_rejected_total`, `prefixwise_records_pending` | gauges | | On an edge (`--collector`): records on their way to the collector |
-| `prefixwise_ingest_records_total`, `_failures_total`, `_duplicates_total`, `_rejected_total`, `_concurrent_total` | gauges | | Where the ledger is: records classified, failure rows, retried duplicates, malformed records, turns sent before the compared turn ended |
+| `prefixwise_ingest_records_total`, `_failures_total`, `_duplicates_total`, `_rejected_total`, `_concurrent_total`, `_unwritten_total` | gauges | | Where the ledger is: records classified, failure rows, retried duplicates, malformed records, turns sent before the compared turn ended, rows the ledger refused (disk full, locked: not recorded) |
+| `prefixwise_intake_copies_received_total`, `_dropped_total`, `_rejected_total`, `_judged_total`, `_late_total`, `prefixwise_intake_copies_held` | gauges | | With the copy intake (`collect`): copies gateways sent, dropped because the intake was full, refused as not a copy, judged, judged after a later call (arrived past the window), and held now |
+| `prefixwise_auth_errors_total`, `prefixwise_auth_audit_errors_total`, `prefixwise_auth_audit_dropped_total` | gauges | | With keys or an auth plugin: requests refused because an authenticator raised; with an audit hook, hook calls that raised and events dropped because it fell behind |
 | `prefixwise_log_records_consumed_total`, `_acked_total`, `_claimed_total`, `_replayed_total`, `prefixwise_log_errors_total`, `prefixwise_log_replaying`, `prefixwise_log_conflicts` | gauges | | With `collect --log`: the record log's consumer |
 | `prefixwise_info` | gauge | version, engine | Always 1 |
 
-The `prefixwise_records_*`, `prefixwise_ingest_*` and `prefixwise_log_*` series are gauges, whatever their names
-end in. Those ending in `_total` count since their process started and drop to zero when it restarts, so query them as you would a counter, with `rate()` or `increase()`; `delta()` would read every restart as a large fall. The others (`prefixwise_records_pending`, `prefixwise_log_replaying`, `prefixwise_log_conflicts`) are current values: read them as they are.
+The `prefixwise_records_*`, `prefixwise_ingest_*`, `prefixwise_log_*`, `prefixwise_intake_*` and `prefixwise_auth_*`
+series are gauges, whatever their names end in. Those ending in `_total` count since their process started and drop to zero when it restarts, so query them as you would a counter, with `rate()` or `increase()`; `delta()` would read every restart as a large fall. The others (`prefixwise_records_pending`, `prefixwise_log_replaying`, `prefixwise_log_conflicts`, `prefixwise_intake_copies_held`) are current values: read them as they are.
 
 Counters cover the process's lifetime; Prometheus keeps the history and `rate()` handles
 restarts. Labels are bounded on purpose: session, agent and task ids would create a series per
