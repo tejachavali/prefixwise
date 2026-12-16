@@ -237,6 +237,16 @@ prefixwise serve --upstream http://router:8080 --engine vllm \
     the block too, a stream behind or with lost messages, a hybrid model, and concurrent requests
     of one session. Each request is judged by its own reports, even when the next one was sent
     before it was judged (streaming).
+- **Replicas that come and go (autoscaling):** `--kv-events dns+tcp://vllm-events.my-ns.svc.cluster.local:5557`
+  follows every address the name resolves to, each one cache at that port, and looks the name up
+  again every `PREFIXWISE_KV_DNS_SECONDS` (10). A Kubernetes headless Service (`clusterIP: None`)
+  over the vLLM pods gives one address per ready pod. Fixed `tcp://` entries may sit beside it and
+  are never removed. Rules: a request in flight while a replica joins or leaves gets no claim; a
+  replica that appeared counts once its stream connects, and until then no request is judged from
+  events (`/engine` `joining` above 0: a listed pod whose events port never answers keeps it there,
+  so check the port is open); a failed lookup keeps what was found; a pod IP reused by a new pod
+  starts empty. With a DNS name the upstream is always judged as several caches, even while one
+  replica is up. vLLM only, one stream per pod (data-parallel ranks inside a pod are not followed).
 - **A replica that goes away** (crashed, replaced, scaled down): the subscriber sees its
   connection drop, forgets what that replica held, and claims nothing across the gap, so a
   failover is never reported as a routing miss.

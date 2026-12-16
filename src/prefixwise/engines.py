@@ -47,6 +47,7 @@ Needs `pip install "prefixwise[engines]"` (pyzmq, msgspec).
 from __future__ import annotations
 
 import itertools
+import socket
 import threading
 import time
 from array import array
@@ -441,6 +442,15 @@ class EngineEvents:
             sock.close(0)
 
 
+def _lookup(host: str, port: int) -> set:
+    """The addresses a DNS name has now (a Kubernetes headless Service: one per ready pod)."""
+    return {ai[4][0] for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
+
+
+def _address(ip: str, port: int) -> str:
+    return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+
+
 class EngineFleet:
     """Several KV caches behind one upstream: vLLM data-parallel ranks or replicas behind a
     router, or SGLang data-parallel ranks. One events reader per cache (`make`), the same
@@ -479,7 +489,46 @@ class EngineFleet:
         self._tokens = itertools.count(1)
         self._started = False
         self._joining: set = set()  # sources added while running, not yet seen connected
-        self.joins = self.leaves = 0
+        self.joins = self.leaves = self.lookup_failures = 0
+        self._fixed = set(self.labels)  # given at start: DNS never removes them
+        self._dns_names: list = []  # (host, port) re-resolved every _dns_every seconds (watch_dns)
+        self._dns_found: dict = {}  # (host, port) -> labels it resolved to last
+        self._dns_lookup = None
+        self._dns_every = 10.0
+        self._on_change = None
+        self._dns_stop = threading.Event()
+
+    def watch_dns(self, names: list, lookup=None, every: float = 10.0, on_change=None) -> None:
+        """Follow DNS names (dynamic fleets): each address a name resolves to is one cache, at the
+        name's port. Resolved now, then every `every` seconds once started. `on_change(caches)`
+        after each refresh."""
+        self._dns_names, self._dns_lookup, self._dns_every = list(names), lookup, every
+        self._on_change = on_change
+        self.refresh_dns()
+
+    def refresh_dns(self) -> None:
+        """Resolve every name again: new addresses join, addresses gone leave. A failed lookup
+        keeps what that name had (a DNS hiccup must not empty the fleet)."""
+        lookup = self._dns_lookup or _lookup
+        for host, port in self._dns_names:
+            try:
+                found = {_address(ip, port) for ip in lookup(host, port)}
+            except (OSError, UnicodeError):
+                self.lookup_failures += 1
+                continue
+            old = self._dns_found.get((host, port), set())
+            self._dns_found[(host, port)] = found
+            for label in sorted(found - old):
+                self.add(label, f"tcp://{label}")
+            others = set().union(*(v for k, v in self._dns_found.items() if k != (host, port)))
+            for label in sorted(old - found - others - self._fixed):
+                self.remove(label)
+        if self._on_change is not None:
+            self._on_change(len(self.sources))
+
+    def _watch(self) -> None:
+        while not self._dns_stop.wait(self._dns_every):
+            self.refresh_dns()
 
     def add(self, label: str, endpoint: str) -> None:
         """A cache joins (dynamic fleets). A label already watched is left as it is."""
@@ -533,9 +582,12 @@ class EngineFleet:
             sources = self.sources
         for s in sources:
             s.start()
+        if self._dns_names:
+            threading.Thread(target=self._watch, name="prefixwise-kv-dns", daemon=True).start()
         return self
 
     def stop(self) -> None:
+        self._dns_stop.set()
         for s in self.sources:
             s.stop()
 
@@ -617,7 +669,8 @@ class EngineFleet:
                "caches": [{"label": label, **x} for label, x in zip(labels, snaps)]}
         if self.dynamic:
             with self._lock:  # joining: caches not connected yet; no claims until they are
-                out.update(joins=self.joins, leaves=self.leaves, joining=len(self._still_joining()))
+                out.update(joins=self.joins, leaves=self.leaves, joining=len(self._still_joining()),
+                           lookup_failures=self.lookup_failures)
         return out
 
 

@@ -44,6 +44,8 @@ engine's verdicts do not hold behind a router) or list the replicas' event endpo
 - **Several KV caches.** `--kv-events auto` reads vLLM's `GET /kv_event_sources` and
   subscribes to every data-parallel rank (each rank's port is already offset there). Behind
   a router, list each replica's stream: `--kv-events tcp://replica-a:5557,tcp://replica-b:5557`.
+  Replicas that autoscale: `--kv-events dns+tcp://NAME:PORT` follows a DNS name such as a Kubernetes
+  headless Service ([ENGINES.md](ENGINES.md)).
   With more than one cache known, Prefixwise no longer infers an eviction; the events decide
   between `evicted` and `routing_miss`, and a request no cache can be attributed to is
   `unknown`. The router must pass the body's `session_id` and `vllm_xargs` through (llm-d,

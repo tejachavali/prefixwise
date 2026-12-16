@@ -398,3 +398,84 @@ def test_a_static_fleet_still_needs_two_caches_and_add_and_remove_are_counted():
     f.remove("zz")  # unknown: no-op
     snap = f.snapshot()
     assert [c["label"] for c in snap["caches"]] == ["b", "c"] and (snap["joins"], snap["leaves"], snap["joining"]) == (1, 1, 0)
+
+
+# -- --kv-events dns+tcp://NAME:PORT: replicas found by DNS (a Kubernetes headless Service) ----------
+
+
+def watched(f):
+    return sorted(f.labels)
+
+
+def test_dns_names_are_resolved_again_and_replicas_follow():
+    answers = {"vllm.ns.svc": {"10.0.0.1"}}
+    changes = []
+    f = EngineFleet([], dynamic=True)
+    f.watch_dns([("vllm.ns.svc", 5557)], lookup=lambda host, port: set(answers[host]),
+                on_change=lambda n: changes.append(n))
+    assert watched(f) == ["10.0.0.1:5557"] and f.sources[0].endpoint == "tcp://10.0.0.1:5557"
+    answers["vllm.ns.svc"] = {"10.0.0.1", "10.0.0.2"}  # scaled up
+    f.refresh_dns()
+    assert watched(f) == ["10.0.0.1:5557", "10.0.0.2:5557"]
+    answers["vllm.ns.svc"] = {"10.0.0.2"}  # scaled down
+    f.refresh_dns()
+    assert watched(f) == ["10.0.0.2:5557"] and changes == [1, 2, 1]
+    snap = f.snapshot()
+    assert (snap["joins"], snap["leaves"], snap["lookup_failures"]) == (2, 1, 0)
+
+
+def test_a_failed_lookup_keeps_the_replicas_it_had():
+    def lookup(host, port):
+        raise OSError("no answer")
+    f = EngineFleet([], dynamic=True)
+    answers = {"a.svc": {"10.0.0.1"}}
+    f.watch_dns([("a.svc", 5557)], lookup=lambda h, p: set(answers[h]))
+    f._dns_lookup = lookup
+    f.refresh_dns()
+    assert watched(f) == ["10.0.0.1:5557"] and f.snapshot()["lookup_failures"] == 1
+
+
+def test_an_empty_answer_removes_the_replicas_and_ipv6_is_bracketed():
+    answers = {"a.svc": {"fd00::1"}}
+    f = EngineFleet([], dynamic=True)
+    f.watch_dns([("a.svc", 5557)], lookup=lambda h, p: set(answers[h]))
+    assert watched(f) == ["[fd00::1]:5557"] and f.sources[0].endpoint == "tcp://[fd00::1]:5557"
+    answers["a.svc"] = set()  # scaled to zero (a headless Service lists ready pods only)
+    f.refresh_dns()
+    assert watched(f) == []
+
+
+def test_fixed_endpoints_beside_dns_names_are_never_removed():
+    answers = {"a.svc": {"10.0.0.1"}}
+    f = EngineFleet([("10.9.9.9:5557", "tcp://10.9.9.9:5557")], dynamic=True)
+    f.watch_dns([("a.svc", 5557)], lookup=lambda h, p: set(answers[h]))
+    answers["a.svc"] = set()
+    f.refresh_dns()
+    assert watched(f) == ["10.9.9.9:5557"]
+
+
+def test_the_proxy_follows_dns_names_and_never_infers_an_eviction_from_one_replica(publishers, monkeypatch):
+    import prefixwise.engines as engines
+    a, b = publishers(), publishers()
+    answers = {"ra.test": {"127.0.0.1"}, "rb.test": {"127.0.0.1"}}
+    monkeypatch.setattr(engines, "_lookup", lambda host, port: set(answers[host]))
+    p = PrefixwiseProxy(upstream_url="http://unused", api_key="k", engine="vllm",
+                        kv_events=f"dns+tcp://ra.test:{a.port},dns+tcp://rb.test:{b.port}")
+    assert p.engine_caches == 2 and p.engine_events.dynamic
+    res = run_two_turns(p, a, b)
+    assert res["cause"] == "routing_miss" and f"served by 127.0.0.1:{b.port}" in res["evidence"]
+    answers["rb.test"] = set()
+    p.engine_events.refresh_dns()
+    assert len(p.engine_events.sources) == 1 and p.engine_caches == 2  # one replica now, still several caches
+    p.engine_events.stop()
+    with pytest.raises(ValueError):
+        PrefixwiseProxy(upstream_url="http://unused", engine="sglang", kv_events="dns+tcp://a.svc:5557")
+    with pytest.raises(ValueError):
+        PrefixwiseProxy(upstream_url="http://unused", engine="vllm", kv_events="dns+tcp://a.svc")  # no port
+
+
+def test_metrics_show_joins_leaves_and_joining():
+    from prefixwise.prom import Metrics
+    out = Metrics().render("vllm", {"connected": True, "joins": 3, "leaves": 1, "joining": 1, "lookup_failures": 2})
+    assert "prefixwise_kv_events_joins_total 3" in out and "prefixwise_kv_events_leaves_total 1" in out
+    assert "prefixwise_kv_events_joining 1" in out and "prefixwise_kv_events_lookup_failures_total 2" in out
