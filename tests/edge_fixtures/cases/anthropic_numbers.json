@@ -163,7 +163,8 @@
     "rendered": "",
     "unspaced": "ed47160d61de7c15f9a6fd47cd8bf723eae2f7c42796a0c746457d56e35d62db",
     "segments": "",
-    "head": ""
+    "head": "",
+    "first_at": ""
    },
    {
     "role": "messages",
@@ -182,7 +183,8 @@
     "rendered": "",
     "unspaced": "73dffb2360611c82ec7486982b3d2474100116fb3ca6e0f6432a7b2c8566dea1",
     "segments": "",
-    "head": ""
+    "head": "",
+    "first_at": ""
    },
    {
     "role": "tool_results",
@@ -201,7 +203,8 @@
     "rendered": "",
     "unspaced": "d5e3d44e3e122a2b8874816ec9a333f5e0e8b217f3a5ad5ded7d4664301614f8",
     "segments": "",
-    "head": ""
+    "head": "",
+    "first_at": ""
    }
   ],
   "facts": {

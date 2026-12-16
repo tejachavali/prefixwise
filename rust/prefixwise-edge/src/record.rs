@@ -13,6 +13,7 @@ pub const RECORD_VERSION: i64 = 1;
 const UNSPACED_TAG: &str = "unspaced:";
 const SEGMENTS_TAG: &str = "segments:";
 const HEAD_TAG: &str = "head:";
+const FIRST_AT_TAG: &str = "first_at:";
 const INSTRUCTIONS_TAG: &str = "instructions:top-level";
 const WAITED_TAG: &str = "waited:";
 const WAIT_TOOL_TAG: &str = "wait-tool:";
@@ -241,6 +242,9 @@ impl TurnRecord {
         }
         if !b.head.is_empty() {
             volatile.push(s(&format!("{HEAD_TAG}{}", b.head)));
+        }
+        if !b.first_at.is_empty() {
+            volatile.push(s(&format!("{FIRST_AT_TAG}{}", b.first_at)));
         }
         // (`volatile` sits between hmac and token_estimate in the dataclass)
         let mut ordered = Map::new();
