@@ -38,6 +38,10 @@ vLLM replicas that come and go: `--kv-events dns+tcp://NAME:PORT` follows every 
 
 - **Records on the wire:** no order is needed and no record is lost. The three numbers travel as one more string in a system block's list of volatile kinds, which an older collector ignores. With an older edge, the advice is as before. A collector up to 0.17.0 accepts the record and ignores the entry (`first_at:` in a system block's `volatile` list).
 
+**Before you upgrade** (from 0.17.0):
+
+- **Ledger schema 15 -> 16:** one column, `cache_write_12h_tokens`, added in place when a ledger is opened. Older rows leave it empty. **A ClickHouse table** needs it before the first OpenAI row whose usage splits its writes by retention arrives (docs/DATA.md has the `ALTER TABLE`). The JSONL and ClickHouse sinks send it only with a value.
+
 **New:**
 
 - **Prices:** gpt-6.3-astra, at gpt-6.2-astra's rates. Gemini 4's cache writes on the Gemini API cost 1.25x input from January 12, 2027: noted on its rows, not priced (Gemini's usage reports no written tokens; #337).
@@ -47,6 +51,7 @@ vLLM replicas that come and go: `--kv-events dns+tcp://NAME:PORT` follows every 
   - **Where it says so:** a `volatile_system` verdict's evidence, the `volatile_prefix_at_start` detail, and `prefixwise check`'s warning. When the first value that can have changed sits in the last tenth of the system prompt, they say about how far in it is and give the other options: a date set once per day, or the value moved to the latest user message (the first one, when it changes per session). On Anthropic, which reuses whole blocks, they also suggest putting the stable part in a system block of its own with `cache_control`.
   - **How:** the edge notes where the first value the masks replace, the first date or time and the first id sit in the current system prompt, in thousandths of its length. Two prompts that are equal once masked are equal up to the first such value. The Rust edge crate notes the same three numbers (fixtures regenerated; checked against the Python edge on 400 generated prompts with dates, ids, non-Latin text, escaped line breaks and placeholders written in the prompt). The date's or the id's position is used only when the tools and system prompt are equal with just those masked; otherwise the first value of any kind decides, which numbers usually make an early one (then the advice is as before).
   - **The advice per cause** (`prefixwise fixes`, `report`), which has no one request to go by, no longer names the end of the prompt.
+- **The ledger keeps the 30-minute / 12-hour split of OpenAI's cache writes** (#295). The new column `cache_write_12h_tokens` holds the writes the usage reports as 12-hour retention (`cache_write_tokens_details.ttl_12h_tokens`), the count they are priced by. The 30-minute part is `cache_write_tokens` less it. Before, only the total was stored, so a reader had to work the split back from `cost_cache_write`, which is exact only at the rates it was priced with. Empty, not 0, when the usage gives no split.
 
 **Changed:**
 

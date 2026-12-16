@@ -63,7 +63,7 @@ from .details import answered_tool
 from .diagnostics import NO_VERDICT, map_native_reason
 from .fingerprint import canonical_bytes, schema_sets, unspaced_text
 from .ledger import Ledger, LedgerEntry, avoidable_for_turn, missed_for_turn, unread_write
-from .pricing import PriceTable, breakdown
+from .pricing import PriceTable, breakdown, write_12h_reported
 
 CLASSIFIER_VERSION = "log-3"  # of the Claude Code rules below; stored on each row
 HIT_SHARE = 0.5  # as the proxy: a turn that read at least half of the reusable prefix is a hit
@@ -723,6 +723,7 @@ def import_codex(root: str | os.PathLike | None = None, ledger: Ledger | None = 
                 legit=legit, request_id=r.request_id, completion_tokens=_int(r.usage.get("output_tokens")),
                 **prices.cost_fields(r.model, "openai", r.usage), api="responses",
                 uncached_tokens=parts.uncached_input, cache_write_tokens=parts.writes,
+                cache_write_12h_tokens=write_12h_reported("openai", r.usage),
                 gap_seconds=gap, evidence=f"from the log: {why}", detail=detail,
                 classifier_version="codex-log-2", edge="import-codex")
             entry.avoidable_cost = prices.avoidable_cost(r.model, avoidable, r.prompt, "openai", r.usage)

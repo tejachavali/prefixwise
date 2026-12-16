@@ -250,6 +250,20 @@ def _rate_12h(r: dict):
     return r.get("cache_write") if rate is None else rate
 
 
+def write_12h_reported(provider: str, usage: dict) -> int | None:
+    """The cache writes an OpenAI-shaped usage reports as written with 12-hour retention (ledger column
+    cache_write_12h_tokens, schema 16): `breakdown`'s cache_write_12h, 0 included, when the usage splits its writes
+    by retention (cache_write_tokens_details, as `_ttl_12h` reads it). None when it does not: "not reported" is not
+    "no 12-hour writes". None on Anthropic's and Gemini's usage, which have no such split."""
+    if provider in ("anthropic", "gemini") or not isinstance(usage, dict):
+        return None
+    details = (usage.get("input_tokens_details") if "prompt_tokens" not in usage and "input_tokens" in usage
+               else usage.get("prompt_tokens_details"))
+    if not isinstance(details, dict) or not isinstance(details.get("cache_write_tokens_details"), dict):
+        return None
+    return breakdown(provider, usage).cache_write_12h
+
+
 MAX_USAGE_COUNT = 10 ** 12  # more tokens than any request could hold: a count past it is not one
 
 

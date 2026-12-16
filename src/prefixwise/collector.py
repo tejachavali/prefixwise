@@ -36,7 +36,7 @@ from .gemini import caches_implicitly as gemini_caches_implicitly
 from .pricing import (PriceTable, WarnOnce, azure_misnamed_warning, azure_passed_over_warning,
                       azure_priced_as, azure_substitution_warning, azure_zone, breakdown,
                       cache_reported, completion_tokens_of, normalize_usage, priced_as, usage_problem,
-                      write_reported)
+                      write_12h_reported, write_reported)
 from .prom import Metrics
 from .records import OrgMismatch, RecordError, TurnRecord
 
@@ -562,6 +562,7 @@ class Collector:
             avoidable_cost=None, legit=None, **costs, task_id=rec.task_id, request_id=rec.request_id,
             completion_tokens=completion_tokens_of(provider, usage), status=rec.status, api=rec.api,
             stream=rec.stream, uncached_tokens=parts.uncached_input, cache_write_tokens=parts.writes,
+            cache_write_12h_tokens=write_12h_reported(provider, usage),
             latency_ms=rec.latency_ms, overhead_ms=rec.overhead_ms, detail="shed_under_load",
             evidence=(f"{SHED_UNDER_LOAD}: the edge skipped this turn's fingerprints, as it did for "
                       f"{rec.shed:.0%} of turns while its queue was full, and kept its usage and cost"),
@@ -992,7 +993,7 @@ class Collector:
             cache_markers_from=rec.cache_markers_from, waited_on=rec.facts.waited_on, **rec.owner_and_edge(),
             status=rec.status, api=rec.api, stream=rec.stream,
             uncached_tokens=parts.uncached_input,
-            cache_write_tokens=parts.writes,
+            cache_write_tokens=parts.writes, cache_write_12h_tokens=write_12h_reported(provider, usage),
             latency_ms=rec.latency_ms, gap_seconds=gap_seconds,
             evidence=result.evidence,
             secondary_causes=",".join(c.value for c in result.secondary) or None,
