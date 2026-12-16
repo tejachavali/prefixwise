@@ -16,7 +16,9 @@ Rates are USD per 1M tokens. Per model:
                                       behind an OpenAI-compatible gateway (OpenRouter) reports
                                       its writes as one count, without their TTL, and 5 minutes
                                       is Anthropic's default (1-hour writes cost more: 2x input
-                                      against 1.25x, so such a request would be underpriced)
+                                      against 1.25x). The collector prices the count as 1-hour
+                                      writes when every marker the request sent asked for 1 hour
+                                      (collector._claude_1h_writes); mixed markers: underpriced
   cache_write_12h                     OpenAI's 12-hour cache write, for the writes its usage
                                       reports as 12-hour (absent: the cache_write rate)
   Any write rate may be the string "input": writes billed at the input rate, as an
