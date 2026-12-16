@@ -162,6 +162,32 @@ PARAM_KEYS = ("tool_choice", "thinking", "reasoning", "output_format",
               "documents", "continue_final_message")
 
 
+# OpenAI's prompt-caching guide (Responses API, read 2026-12-16): to stop the model calling tools, "Set
+# `tool_choice` to `"none"` instead of removing the tool definitions", and "Use `allowed_tools` to restrict which
+# tools are callable while keeping the supplied `tools` list stable". Neither is among the fields it lists as
+# changing the cached prefix (model, tools, parallel_tool_calls, text.format, reasoning.effort, text.verbosity,
+# image.context_compression, context_management). So on a Responses request to OpenAI, a tool_choice of "auto"
+# (the default), "none" or allowed_tools is not compared: a turn that switches between them changed nothing the
+# cache holds. Any other tool_choice (a forced tool, "required") still is, as before. Not behind a self-hosted
+# engine: vLLM can leave the tools out of the prompt when tool_choice is "none", so there it re-renders.
+CACHE_NEUTRAL_TOOL_CHOICES = ("auto", "none")
+
+
+def cache_neutral_tool_choice(value) -> bool:
+    """True when this Responses-API tool_choice leaves OpenAI's cached prefix as it was (see above)."""
+    if isinstance(value, str):
+        return value in CACHE_NEUTRAL_TOOL_CHOICES
+    return isinstance(value, dict) and value.get("type") == "allowed_tools"
+
+
+def prompt_params(body: dict, key: bytes | None = None, *, responses: bool = False) -> dict:
+    """The request's prompt-affecting parameters (PARAM_KEYS), as digests: what RequestSnapshot.params and a
+    record's `params` carry. `responses`: a Responses-API request to OpenAI itself (no self-hosted engine), where
+    a cache-neutral tool_choice is left out."""
+    return {k: param_fingerprint(body.get(k), key) for k in PARAM_KEYS if body.get(k) is not None
+            and not (responses and k == "tool_choice" and cache_neutral_tool_choice(body.get(k)))}
+
+
 def param_fingerprint(value, key: bytes | None = None) -> str:
     """A request parameter's value, as a record carries it: a digest of its canonical JSON. The
     classifier and the sub-reasons only ask whether a value changed, and a value can hold text
