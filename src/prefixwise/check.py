@@ -442,8 +442,11 @@ def render(rep: Report) -> str:
 
 def rows_from_bodies(files: list[str], provider: str | None = None) -> list[dict]:
     """explain's records (bare request bodies, or {"request", "usage", "session_id", ...}) as rows
-    judge() reads: one scenario per session id (the file's name when a file has none)."""
+    judge() reads: one scenario per session id (the file's name when a file has none). Avoidable tokens
+    as the ledger counts them (ledger.avoidable_for_turn): on waste, what the previous turn of the session
+    on the model sent that this one did not read, so what a turn appended is never counted."""
     from .explain import explain_session, load_turns
+    from .ledger import avoidable_for_turn
 
     rows = []
     for path in files:
@@ -451,12 +454,15 @@ def rows_from_bodies(files: list[str], provider: str | None = None) -> list[dict
         for t in turns:
             if t.session_id == "default":
                 t.session_id = Path(path).name
+        prev_prompt: dict[tuple, int] = {}  # (session, model) -> the previous turn's prompt tokens
         for t, ex in zip(turns, explain_session(turns, provider)):
+            lane = (t.session_id, str(t.body.get("model", "unknown")))
+            prompt, cached = ex.prompt_tokens or 0, ex.cached_tokens or 0
+            avoidable = avoidable_for_turn(ex.legit, prompt, cached, prev_prompt.get(lane))
+            prev_prompt[lane] = prompt
             rows.append({"session_id": t.session_id, "model": str(t.body.get("model", "unknown")),
                          "provider": ex.provider, "cause": ex.cause, "status": 200,
-                         "prompt_tokens": ex.prompt_tokens or 0, "cached_tokens": ex.cached_tokens or 0,
-                         "avoidable_tokens": 0 if ex.legit is not False else
-                         max(0, (ex.prompt_tokens or 0) - (ex.cached_tokens or 0)),
+                         "prompt_tokens": prompt, "cached_tokens": cached, "avoidable_tokens": avoidable,
                          "divergence_role": (ex.divergence or {}).get("role"),
                          "divergence_index": (ex.divergence or {}).get("index"),
                          "evidence": ex.evidence, "detail": ex.detail, "request_id": None})

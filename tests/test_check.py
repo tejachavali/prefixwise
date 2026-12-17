@@ -172,6 +172,11 @@ def test_bodies_mode_judges_saved_trajectories_offline(tmp_path):
     assert "FAIL  tool_reserialize  scenario=session.jsonl  turn=4  first changed block: tools[0]" in r.stdout
     assert "FAIL  tool_result_mutation  scenario=session.jsonl  turn=3" in r.stdout
     assert "mock usage" not in r.stdout  # real usage was given
+    r = subprocess.run([sys.executable, "-m", "prefixwise", "check", "--json", "--bodies",
+                        str(ROOT / "examples" / "session.jsonl")], capture_output=True, text=True, env=env, timeout=60)
+    # Avoidable as the ledger counts it: the previous turn's prompt (4,350 tokens before turn 3) less what was
+    # read, never what the turn appended (before, the whole uncached prompt: 4,400 - 1,024 = 3,376).
+    assert [(f["turn"], f["reusable_tokens"]) for f in json.loads(r.stdout)["findings"]] == [(3, 4350 - 1024), (4, 4400)]
     r = subprocess.run([sys.executable, "-m", "prefixwise", "check", "--fail-on", "volatile_system", "--bodies",
                         str(ROOT / "examples" / "session.jsonl")], capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0 and r.stdout.startswith("PASS")

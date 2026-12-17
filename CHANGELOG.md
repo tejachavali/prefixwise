@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Fixed:**
+
+- **`prefixwise check --bodies` no longer counts appended tokens as avoidable.** A waste verdict counted the whole uncached prompt; it now counts what the ledger counts (`ledger.avoidable_for_turn`): the previous turn's prompt in that session and model, less what was read. A finding's `reusable_tokens` and its projection fall by what the turn appended (`examples/session.jsonl`, turn 3: 3,326, was 3,376). The mock run (`check -- <command>`) was already right.
+
 ## 0.19.0: 2026-12-17
 
 NVIDIA Dynamo: `--engine dynamo` confirms routing misses and evictions behind Dynamo's frontend from its vLLM workers' KV events, keyed on the session Dynamo reads from request headers. Claude Code's session headers, `x-session-affinity` and `x-dynamo-*` now reach a self-hosted engine.

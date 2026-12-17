@@ -658,6 +658,8 @@ The tier is in the evidence text; it is not a separate field.
   the cache-read rate, from a dated price table (the input rate when the request's usage does not say
   what was paid). With no usage on the previous turn, nothing is avoidable: how much was reusable is
   not known.
+  `prefixwise check --bodies`, which judges saved bodies without a ledger, counts them with the same
+  rule (`ledger.avoidable_for_turn`, the previous turn of the session and model).
 - **The bill** of every priced request is split into cache reads, new input, cache writes and output.
 - The prediction is checked: when a fix is turned on, the saving realised is measured against the
   saving predicted (97.5% on vLLM and 99.9% on Claude for `canonical_tools`; 106.8% for
