@@ -1,7 +1,8 @@
 """NVIDIA Dynamo in front of vLLM workers (`--engine dynamo`).
 
 Read from Dynamo's source (ai-dynamo/dynamo main f7333bfa, Dec 2026), and checked on 2026-12-17 against Dynamo 1.7.1's mocker (the 400 on a body session_id, the header's
-session on BlockStored, events as maps); not run with real vLLM workers behind Dynamo:
+session on BlockStored, events as maps); then run live with two real vLLM workers behind Dynamo 1.7.1
+(experiments/e_dynamo/runs/2026-12-17-colab-l4-dynamo.md):
 - its frontend rejects a body `session_id` ("Unsupported parameter(s)") but passes `vllm_xargs` to
   the worker (lib/frontend/protocols/src/openai/validate.rs, PASSTHROUGH_EXTRA_FIELDS);
 - the worker hands vLLM the session it read from headers (agents.rs `agent_context_header_values`,

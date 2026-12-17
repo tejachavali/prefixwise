@@ -1,0 +1,366 @@
+{
+ "workers": [
+  609473213766948181,
+  17537000956663574333
+ ],
+ "checks": {
+  "every turn served by the pinned worker (Dynamo's own answer)": true,
+  "moved, turn 2: confirmed routing_miss 5/5": true,
+  "moved, turn 3: no routing_miss/evicted 5/5": true,
+  "stayed, turn 2: no routing_miss/evicted 5/5": true,
+  "noheader, turn 2: no confirmed claim 5/5": true
+ },
+ "rows": [
+  {
+   "arm": "moved",
+   "rep": 0,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "no prior request in session"
+  },
+  {
+   "arm": "moved",
+   "rep": 0,
+   "turn": 2,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "routing_miss",
+   "evidence": "confirmed: served by 127.0.0.1:20081, while 127.0.0.1:20080, which served this session's previous request, still held the prefix (99 of its blocks resident; KV events). Route each session to the same cache"
+  },
+  {
+   "arm": "moved",
+   "rep": 0,
+   "turn": 3,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "none",
+   "evidence": "the cache served all of the reusable prefix (1616 of 1624 tokens; reads are reported in whole cache blocks)"
+  },
+  {
+   "arm": "moved",
+   "rep": 1,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "moved",
+   "rep": 1,
+   "turn": 2,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "routing_miss",
+   "evidence": "confirmed: served by 127.0.0.1:20081, while 127.0.0.1:20080, which served this session's previous request, still held the prefix (98 of its blocks resident; KV events). Route each session to the same cache"
+  },
+  {
+   "arm": "moved",
+   "rep": 1,
+   "turn": 3,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "none",
+   "evidence": "the cache served all of the reusable prefix (1600 of 1612 tokens; reads are reported in whole cache blocks)"
+  },
+  {
+   "arm": "moved",
+   "rep": 2,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "moved",
+   "rep": 2,
+   "turn": 2,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "routing_miss",
+   "evidence": "confirmed: served by 127.0.0.1:20081, while 127.0.0.1:20080, which served this session's previous request, still held the prefix (98 of its blocks resident; KV events). Route each session to the same cache"
+  },
+  {
+   "arm": "moved",
+   "rep": 2,
+   "turn": 3,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "none",
+   "evidence": "the cache served all of the reusable prefix (1600 of 1615 tokens; reads are reported in whole cache blocks)"
+  },
+  {
+   "arm": "moved",
+   "rep": 3,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "moved",
+   "rep": 3,
+   "turn": 2,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "routing_miss",
+   "evidence": "confirmed: served by 127.0.0.1:20081, while 127.0.0.1:20080, which served this session's previous request, still held the prefix (99 of its blocks resident; KV events). Route each session to the same cache"
+  },
+  {
+   "arm": "moved",
+   "rep": 3,
+   "turn": 3,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "none",
+   "evidence": "the cache served all of the reusable prefix (1600 of 1614 tokens; reads are reported in whole cache blocks)"
+  },
+  {
+   "arm": "moved",
+   "rep": 4,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "moved",
+   "rep": 4,
+   "turn": 2,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "routing_miss",
+   "evidence": "confirmed: served by 127.0.0.1:20081, while 127.0.0.1:20080, which served this session's previous request, still held the prefix (99 of its blocks resident; KV events). Route each session to the same cache"
+  },
+  {
+   "arm": "moved",
+   "rep": 4,
+   "turn": 3,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "none",
+   "evidence": "the cache served all of the reusable prefix (1600 of 1614 tokens; reads are reported in whole cache blocks)"
+  },
+  {
+   "arm": "stayed",
+   "rep": 0,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "stayed",
+   "rep": 0,
+   "turn": 2,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "none",
+   "evidence": "the cache served all of the reusable prefix (1568 of 1577 tokens; reads are reported in whole cache blocks)"
+  },
+  {
+   "arm": "stayed",
+   "rep": 1,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "stayed",
+   "rep": 1,
+   "turn": 2,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "none",
+   "evidence": "the cache served all of the reusable prefix (1584 of 1585 tokens; reads are reported in whole cache blocks)"
+  },
+  {
+   "arm": "stayed",
+   "rep": 2,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "stayed",
+   "rep": 2,
+   "turn": 2,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "none",
+   "evidence": "the cache served all of the reusable prefix (1568 of 1570 tokens; reads are reported in whole cache blocks)"
+  },
+  {
+   "arm": "stayed",
+   "rep": 3,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "stayed",
+   "rep": 3,
+   "turn": 2,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "none",
+   "evidence": "the cache served all of the reusable prefix (1568 of 1570 tokens; reads are reported in whole cache blocks)"
+  },
+  {
+   "arm": "stayed",
+   "rep": 4,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "stayed",
+   "rep": 4,
+   "turn": 2,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "none",
+   "evidence": "the cache served all of the reusable prefix (1568 of 1580 tokens; reads are reported in whole cache blocks)"
+  },
+  {
+   "arm": "noheader",
+   "rep": 0,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "noheader",
+   "rep": 0,
+   "turn": 2,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "unknown",
+   "evidence": "2 KV caches behind this upstream (data-parallel ranks or replicas): an eviction and a request sent to another cache look the same, and the KV events could not tell them apart for this request"
+  },
+  {
+   "arm": "noheader",
+   "rep": 1,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "noheader",
+   "rep": 1,
+   "turn": 2,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "unknown",
+   "evidence": "2 KV caches behind this upstream (data-parallel ranks or replicas): an eviction and a request sent to another cache look the same, and the KV events could not tell them apart for this request"
+  },
+  {
+   "arm": "noheader",
+   "rep": 2,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "noheader",
+   "rep": 2,
+   "turn": 2,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "unknown",
+   "evidence": "2 KV caches behind this upstream (data-parallel ranks or replicas): an eviction and a request sent to another cache look the same, and the KV events could not tell them apart for this request"
+  },
+  {
+   "arm": "noheader",
+   "rep": 3,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "noheader",
+   "rep": 3,
+   "turn": 2,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "unknown",
+   "evidence": "2 KV caches behind this upstream (data-parallel ranks or replicas): an eviction and a request sent to another cache look the same, and the KV events could not tell them apart for this request"
+  },
+  {
+   "arm": "noheader",
+   "rep": 4,
+   "turn": 1,
+   "pinned": 609473213766948181,
+   "served": 609473213766948181,
+   "status": 200,
+   "cause": "first_write",
+   "evidence": "a new conversation in this session: its opening matches none of the session's conversations on this model and its system prompt differs (a subagent of another type)"
+  },
+  {
+   "arm": "noheader",
+   "rep": 4,
+   "turn": 2,
+   "pinned": 17537000956663574333,
+   "served": 17537000956663574333,
+   "status": 200,
+   "cause": "unknown",
+   "evidence": "2 KV caches behind this upstream (data-parallel ranks or replicas): an eviction and a request sent to another cache look the same, and the KV events could not tell them apart for this request"
+  }
+ ],
+ "pass": true
+}
