@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**New:**
+
+- **NVIDIA Dynamo** (`--engine dynamo`, never detected): KV events from Dynamo's vLLM workers confirm evictions and routing misses behind Dynamo's frontend. Dynamo refuses a body `session_id` (HTTP 400) and passes `vllm_xargs`, so Prefixwise sends `vllm_xargs: {"kv_cache_report_mode": "full"}` and joins on the session Dynamo reads from the request's headers: `x-dynamo-session-id`, then Claude Code's, Codex's `thread-id`, `x-session-id`, `x-session-affinity`. A request with none gets no engine claim; `--dynamo-session-header` (`PREFIXWISE_DYNAMO_SESSION_HEADER`) sends Prefixwise's own session as `x-dynamo-session-id` instead, which pins sessions to a worker when Dynamo's session affinity is on, so it is off by default. Give the workers' KV events with `--kv-events` (their `--kv-events-config` endpoints, or `dns+tcp://` for a headless Service); `auto` is refused. The upstream is judged as several caches: an eviction is never inferred. Checked against Dynamo 1.7.1's mocker (the 400, the header's session on its KV events); not yet run with real vLLM workers behind Dynamo.
+
 ## 0.18.0: 2026-12-17
 
 vLLM replicas that come and go: `--kv-events dns+tcp://NAME:PORT` follows every replica behind a Kubernetes headless Service as an autoscaler adds and removes pods, and keeps confirming routing misses from their KV events; a replica whose events never connect is named and, after 30 seconds, judged without; and pods that share one collector no longer read a turn served elsewhere as an eviction. Also: the advice for a date or id already at the end of the system prompt (#251), new prices, and the GUIDE on LangChain and LangSmith Gateway.
