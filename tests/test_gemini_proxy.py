@@ -438,7 +438,12 @@ def test_google_s_error_is_relayed_and_is_a_failure_row_labelled_as_on_a_stream(
 def test_a_call_served_on_another_tier_than_standard_is_not_priced(google, serve, method):
     """Google's x-gemini-service-tier header, read as the LiteLLM callback reads it (#228): flex and priority have
     rates of their own, which the price table does not hold, so their cost is unknown rather than wrong; STANDARD is
-    priced. The usage's own serviceTier wins over the header. The header is relayed to the client."""
+    priced. The usage's own serviceTier wins over the header. The header is relayed to the client.
+
+    The header's values here (STANDARD, flex, priority) are assumed, not seen on Google's live Gemini API or Vertex
+    AI: they are what LiteLLM 1.111.0 expects (vertex_and_google_ai_studio_gemini.py, read 2026-12-17: STANDARD in
+    any case becomes "default", anything else is lowercased). #228 asks for them to be confirmed live; that is a
+    follow-up."""
     proxy, port = serve()
     meta = usage(8_000)
     path = api_path(method=method.split("?")[0]) + ("?alt=sse" if "?" in method else "")

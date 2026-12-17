@@ -448,8 +448,16 @@ def gemini_tier(usage: dict, headers) -> dict:
     and its usageMetadata names none: the price table holds standard rates only, so such a call is left unpriced
     (pricing.gemini_unpriced), as the LiteLLM callback leaves it (#228). The usage's own serviceTier wins; STANDARD
     (or default) is no tier to note."""
-    tier = next((str(v) for k, v in (headers or {}).items() if str(k).lower() == GEMINI_TIER_HEADER), "")
-    tier = tier.strip().lower()
+    return with_gemini_tier(usage, next((v for k, v in (headers or {}).items()
+                                         if str(k).lower() == GEMINI_TIER_HEADER), None))
+
+
+def with_gemini_tier(usage, tier) -> dict:
+    """The one rule for a Gemini call's tier, here and in the LiteLLM callback (which has LiteLLM's reading of the
+    same header): flex or priority, any case, is noted as the usage's serviceTier when the usage names none, so the
+    call is left unpriced (pricing.gemini_unpriced). STANDARD or default, a non-string, or a usage with its own
+    serviceTier: the usage as it is."""
+    tier = tier.strip().lower() if isinstance(tier, str) else ""
     if not tier or tier in ("standard", "default") or not isinstance(usage, dict) \
             or gemini_field(usage, "serviceTier") is not None:
         return usage

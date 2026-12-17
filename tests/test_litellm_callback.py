@@ -2397,3 +2397,52 @@ def test_a_chat_completion_stream_with_no_usage_keeps_the_usual_warning(monkeypa
     c.log_success_event(kw, _response(_NULL_INPUT_STREAM, model="gpt-5.6-terra"), None, None)
     err = capsys.readouterr().err
     assert "BerriAI/litellm#57279" not in err and "include_usage" in err
+
+
+@pytest.mark.parametrize("tier", ["flex", "priority"])
+def test_a_flex_answer_gives_the_same_row_through_the_proxy_and_the_callback(cb, monkeypatch, tier):
+    """#228: one Gemini answer on another tier than standard, sent by LiteLLM through `prefixwise serve` in front of
+    (a stand-in for) Google, is recorded twice: by the proxy from Google's x-gemini-service-tier header, and by the
+    callback from LiteLLM's reading of it (service_tier). Both hold the one rule (proxy.with_gemini_tier), so the
+    rows agree: the tokens counted, the cost unknown (the price table holds standard rates only)."""
+    import urllib.parse
+    import urllib.request
+
+    import test_gemini_proxy as gp
+
+    from prefixwise import nofollow
+
+    g = gp.Google()
+    real = nofollow.urlopen
+
+    def routed(req, *a, **kw):  # the proxy's upstream keeps Google's name; its requests go to the stand-in
+        if isinstance(req, urllib.request.Request) and gp.gemini_host(req.full_url):
+            parts = urllib.parse.urlsplit(req.full_url)
+            req.full_url = g.url + parts.path + (f"?{parts.query}" if parts.query else "")
+        return real(req, *a, **kw)
+    monkeypatch.setattr(nofollow, "urlopen", routed)
+    proxy, server, port = gp.run_proxy(upstream_url=gp.API, mock=False)
+    try:
+        g.tier = tier
+        g.script = [gp.usage(8_000)]
+        litellm.completion(model=f"gemini/{gp.MODEL}", messages=gconv(1), api_key=GKEY,
+                           api_base=f"http://127.0.0.1:{port}/v1beta", litellm_session_id="s-tier")
+        [via_callback] = [r[1:] for r in _tier_rows(cb.recorder.ledger, 1)]
+        [via_proxy] = [r[1:] for r in _tier_rows(proxy.ledger, 1)]
+    finally:
+        server.shutdown()
+        g.server.shutdown()
+    assert via_proxy == via_callback
+    model, prompt, cost = via_proxy
+    assert (model, prompt, cost) == (gp.MODEL, 8_000, None)
+
+
+def _tier_rows(ledger, n, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        ledger.flush()
+        with ledger.reader() as c:
+            out = c.execute("SELECT provider, model, prompt_tokens, cost FROM entries ORDER BY id").fetchall()
+        if len(out) >= n or time.monotonic() > deadline:
+            return out
+        time.sleep(0.05)
