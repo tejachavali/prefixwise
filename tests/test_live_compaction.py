@@ -59,9 +59,28 @@ def test_a_summary_is_a_compaction_once_per_session_and_model():
                                         {"type": "message", "role": "user", "content": "go on"}]}
     seen = [p._compacted("s", codex), p._compacted("s", codex), p._compacted("t", codex),
             p._compacted("s", {**codex, "model": "gpt-6-mini"})]
-    assert seen == [True, False, True, True]
+    assert [bool(x) for x in seen] == [True, False, True, True]
     nothing = {"model": "gpt-6", "input": [{"type": "message", "role": "user", "content": "go on"}]}
-    assert p._compacted("s", nothing) is False
+    assert p._compacted("s", nothing) == []
+
+
+def test_a_failed_compaction_request_leaves_its_retry_the_compaction():
+    """From the review of #358: the summary is remembered when the request is prepared, before the answer. A
+    compaction request that fails (a 529) and is sent again must leave the retry the compaction, not a
+    history_edit with its tokens counted as waste: a failed request's summaries are forgotten (record_failure).
+    One answered stays seen."""
+    p = PrefixwiseProxy(mock=True)
+    body = {"model": "claude-sonnet-5-5", "max_tokens": 64, "messages": [CC_SUMMARY]}
+    headers = {"x-prefixwise-session-id": "s"}
+    first = p.prepare("anthropic", dict(body), dict(headers))
+    assert first["compaction_event"] is True
+    p.record_failure(first, 529, {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
+    retry = p.prepare("anthropic", dict(body), dict(headers))
+    assert retry["compaction_event"] is True  # the summary was forgotten with the failure
+    p.finalize(retry, 200, {"id": "msg_1", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 10,
+                                                                               "output_tokens": 1}})
+    after = p.prepare("anthropic", dict(body), dict(headers))
+    assert after["compaction_event"] is False  # answered: seen, so the next request is no compaction
 
 
 def test_the_proxy_reads_it_on_the_way_in():

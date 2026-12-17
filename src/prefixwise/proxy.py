@@ -350,11 +350,14 @@ OPENHANDS_ROOT = "x-openhands-root-session-id"
 
 # What an agent puts in a request when it compacts its conversation: a summary that every later request carries
 # too, so only the first request that carries a given one is the compaction (PrefixwiseProxy._compacted, #235).
-# Claude Code (1.0.0 to 2.1.347, read from its published builds): a user message that begins with this.
+# Claude Code: a user message that begins with this. Read on 2026-12-15 in its published npm builds 1.0.0, 2.0.0 and
+# 2.1.0 (cli.js) and 2.1.347 (the binary in @anthropic-ai/claude-code-linux-x64), and on 2026-12-17 in the installed
+# 2.1.332 to 2.1.341 binaries.
 CLAUDE_CODE_SUMMARY = "This session is being continued from a previous conversation that ran out of context."
-# Codex CLI: a user message that begins with this prefix and a line break (codex-rs prompts/templates/compact/
-# summary_prefix.md, compact.rs is_summary_message), or, compacted by OpenAI's server, an input item of type
-# `compaction` (also `compaction_summary`) holding the summary encrypted (protocol models.rs ResponseItem).
+# Codex CLI: a user message that begins with this prefix and a line break (codex-rs/prompts/templates/compact/
+# summary_prefix.md, core/src/compact.rs is_summary_message), or, compacted by OpenAI's server, an input item of type
+# `compaction` (also `compaction_summary`) holding the summary encrypted (protocol/src/models.rs ResponseItem). Read
+# on 2026-12-17 at Codex's release tag rust-v0.178.0, the latest; first read on main on 2026-12-15.
 CODEX_SUMMARY = ("Another language model started to solve this problem and produced a summary of its thinking "
                  "process. You also have access to the state of the tools that were used by that language model. "
                  "Use this to build on the work that has already been done and avoid duplicating work. Here is the "
@@ -1194,23 +1197,31 @@ class PrefixwiseProxy:
         # its conversation's compaction (_compacted, #235).
         self._summaries_seen: dict[tuple, bool] = _SessionMap(MAX_SESSIONS)
 
-    def _compacted(self, state_session: str, body: dict) -> bool:
-        """Whether this request is its conversation's compaction, read from the request itself (#235): it carries
-        a compaction summary (Claude Code's or Codex's, compaction_summaries) not seen before in this session and
-        model. Every later request carries the same summary and is no compaction. A request first seen with a
-        summary after this edge started (a restart mid-conversation) is taken for one: it has no earlier turn
-        here to be compared with either."""
+    def _compacted(self, state_session: str, body: dict) -> list[tuple]:
+        """The compaction summaries this request is the first to carry, read from the request itself (#235): any
+        means the request is its conversation's compaction. It carries a compaction summary (Claude Code's or
+        Codex's, compaction_summaries) not seen before in this session and model. Every later request carries the
+        same summary and is no compaction. A request first seen with a summary after this edge started (a restart
+        mid-conversation) is taken for one: it has no earlier turn here to be compared with either. If the request
+        fails, record_failure forgets them (_forget_summaries), so the client's retry is the compaction."""
         digests = compaction_summaries(body)
         if not digests:
-            return False
+            return []
         model = _storable(str(body.get("model", "unknown")))
-        new = False
+        new = []
         with self._lock:
             for d in digests:
                 key = (state_session, model, d)
-                new = new or key not in self._summaries_seen
+                if key not in self._summaries_seen:
+                    new.append(key)
                 self._summaries_seen[key] = True
         return new
+
+    def _forget_summaries(self, ctx: dict) -> None:
+        """A failed request's compaction summaries are not seen (a 529 on the compaction request, then the
+        retry): forgotten, so the retry is judged the compaction, not a history edit (#235). Call with the lock."""
+        for key in ctx.get("summaries_first") or ():
+            self._summaries_seen.pop(key, None)
 
     def _row_time(self, ctx: dict) -> dict:
         """The row's time, as the collector's `at`: the response's own end on a replay's clock; nothing (now)
@@ -1648,7 +1659,8 @@ class PrefixwiseProxy:
                                        else apply_fixes(forward_body, self.fixes))
         compaction = bool(body.get("prefixwise_compaction_event", False)) \
             or headers.get("x-prefixwise-compaction-event") in ("1", "true")
-        compaction = self._compacted(state_session, body) or compaction  # (always: it remembers the summary)
+        summaries_first = self._compacted(state_session, body)  # (always: it remembers the summaries)
+        compaction = bool(summaries_first) or compaction
         lane = (state_session, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
         # What is judged: the request as sent, except a thread's continue request, which is judged as
         # the whole conversation it stands for (blocks, facts, parameters, its conversation and lane).
@@ -1785,6 +1797,7 @@ class PrefixwiseProxy:
             # this turn, so the classifier can tell COMPACTION_REWRITE from
             # HISTORY_EDIT. Never forwarded.
             "compaction_event": compaction,  # (the client's flag, or a summary read from the request: _compacted)
+            "summaries_first": summaries_first,  # forgotten if this request fails (record_failure)
             "stream": bool(body.get("stream")),
             "t0": t0,  # for latency and Prefixwise's own overhead
             "fixes_applied": fixes_applied,
@@ -2118,6 +2131,7 @@ class PrefixwiseProxy:
             return
         with self._lock:
             self._release_prefix(ctx)
+            self._forget_summaries(ctx)
         entry = None
         try:
             entry = self.collector.ingest_failure(rec, **self._row_time(ctx))

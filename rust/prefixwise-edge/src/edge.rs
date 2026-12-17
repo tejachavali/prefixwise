@@ -222,6 +222,8 @@ struct State {
     /// Compaction summaries seen (`session\x1fmodel\x1fdigest`), with the request that first carried each: that
     /// request is its conversation's compaction, read again or not (`Recorder::compacted`).
     summaries: Recent<String>,
+    /// The summary keys each request was the first to carry: forgotten if it fails (`Recorder::forget_summaries`).
+    summaries_first: Recent<Vec<String>>,
     pending: Recent<Pending>,
     /// The bytes of the bodies kept in `pending`.
     parsed_bytes: usize,
@@ -248,10 +250,11 @@ impl State {
     }
 }
 
-/// What Claude Code puts at the start of the user message that holds its compaction summary (proxy.CLAUDE_CODE_SUMMARY).
+/// What Claude Code puts at the start of the user message that holds its compaction summary (proxy.CLAUDE_CODE_SUMMARY,
+/// which says which builds it was read from and when).
 const CLAUDE_CODE_SUMMARY: &str =
     "This session is being continued from a previous conversation that ran out of context.";
-/// Codex CLI's, followed by a line break (proxy.CODEX_SUMMARY).
+/// Codex CLI's, followed by a line break (proxy.CODEX_SUMMARY: read at Codex rust-v0.178.0 on 2026-12-17).
 const CODEX_SUMMARY: &str = "Another language model started to solve this problem and produced a summary of its \
      thinking process. You also have access to the state of the tools that were used by that language model. Use \
      this to build on the work that has already been done and avoid duplicating work. Here is the summary produced \
@@ -517,15 +520,33 @@ impl Recorder {
             .unwrap_or_else(|| "unknown".into());
         let mut state = lock(&self.state);
         let mut first = false;
+        let mut mine = state.summaries_first.remove(request_id).unwrap_or_default();
         for d in digests {
             let key = format!("{session_id}\x1f{model}\x1f{d}");
             let carrier = state.summaries.get(&key).cloned();
             first = first || carrier.as_deref().is_none_or(|r| r == request_id);
+            if carrier.is_none() {
+                mine.push(key.clone());
+            }
             state
                 .summaries
                 .insert(key, carrier.unwrap_or_else(|| request_id.to_string()));
         }
+        if !mine.is_empty() {
+            state.summaries_first.insert(request_id.to_string(), mine);
+        }
         first
+    }
+
+    /// `PrefixwiseProxy._forget_summaries`: a failed request's compaction summaries are not seen (a 529 on the
+    /// compaction request, then the retry), so the client's retry is judged the compaction, not a history edit
+    /// (#235). Only those it was the first to carry, and only while it is still their carrier.
+    fn forget_summaries(state: &mut State, request_id: &str) {
+        for key in state.summaries_first.remove(request_id).unwrap_or_default() {
+            if state.summaries.get(&key).map(String::as_str) == Some(request_id) {
+                state.summaries.remove(&key);
+            }
+        }
     }
 
     /// The request is sent: what this edge's other requests say about it is set now (another request with its
@@ -688,6 +709,15 @@ impl Recorder {
             }
         }
         facts.done_at = Some(turn.done_at);
+        {
+            // Its summaries stay seen once it is answered; a failed one's are forgotten (record_failure).
+            let mut state = lock(&self.state);
+            if failed {
+                Self::forget_summaries(&mut state, &request_id);
+            } else {
+                state.summaries_first.remove(&request_id);
+            }
+        }
         let fell_back = fallback.as_deref().is_some_and(|f| !f.is_empty());
         let model = if fell_back {
             fallback.clone().unwrap_or_default()
@@ -836,6 +866,14 @@ impl Recorder {
             }
         }
         let failed = error.is_some();
+        {
+            let mut state = lock(&self.state);
+            if failed {
+                Self::forget_summaries(&mut state, &request_id);
+            } else {
+                state.summaries_first.remove(&request_id);
+            }
+        }
         let answered = py::get(&payload, "model")
             .filter(|m| py::truthy(m))
             .map(py::str_of);

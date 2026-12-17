@@ -784,6 +784,13 @@ def sequences() -> list[dict]:
                    seq_turn(3, "s2", SYS, message=CC_SUMMARY)],
          "events": [["send", 0, T], ["done", 0, T + 2], ["send", 1, T + 10], ["done", 1, T + 11],
                     ["send", 2, T + 20], ["done", 2, T + 21]]},
+        {"name": "compaction_retried", "about": "the compaction request fails (529) and the client sends it again: "
+                                                 "the failed one's summary is forgotten, so the retry is the "
+                                                 "compaction, not a history edit; the next request is not (#235)",
+         "turns": [seq_turn(1, "s1", SYS, status=529, message=CC_SUMMARY), seq_turn(2, "s1", SYS, message=CC_SUMMARY),
+                   seq_turn(3, "s1", SYS, read=2400, message=CC_SUMMARY)],
+         "events": [["send", 0, T], ["done", 0, T + 1], ["send", 1, T + 3], ["done", 1, T + 5],
+                    ["send", 2, T + 10], ["done", 2, T + 11]]},
         {"name": "after_the_fact", "about": "calls recorded only when they end, as prefixwise.wrap and the LiteLLM "
                                             "callback record them: judged at their end, timed from their send; "
                                             "the second overlaps the first and is not a fanout",
