@@ -199,7 +199,9 @@ sequenceDiagram
    `not_recorded` row: the client already paid for that response.
 4. **The response goes back unchanged**, with the verdict in `X-Prefixwise-Request-Id`,
    `-Cause`, `-Legit` and `-Avoidable-Tokens` headers. A stream is relayed as it arrives, so its
-   verdict is recorded when it ends and served at `GET /requests/<id>`.
+   verdict is recorded when it ends and served at `GET /requests/<id>`. Opt-in (`--next-turn-hint`),
+   `X-Prefixwise-Next-Turn` says when the session's next request is likely, from the idle gaps
+   between its turns timed at the edge (`next_turn.py`), on streams too.
 
 ## Parts
 
@@ -219,6 +221,7 @@ sequenceDiagram
 | `engines.py` | the engine join: `EngineEvents` (one vLLM cache), `SGLangEvents` (SGLang), `EngineFleet` (several caches: vLLM ranks or replicas, SGLang ranks) |
 | `fixes.py` | the opt-in fixes (`canonical_tools`, `auto_breakpoints`, `cache_key`), their evidence, and the fix advice per cause |
 | `lifetime.py` | observed cache lifetimes, learned per provider and model where none is stated |
+| `next_turn.py` | opt-in: per session, the idle gaps between its turns, and the `X-Prefixwise-Next-Turn` estimate of its next request (#377) |
 | `pricing.py` + `prices.json` | dated price table (provider pages, with source and date); unknown rate means no dollar figure, never an invented one |
 | `ledger.py` | SQLite (schema 12): `entries` (one row per request) and `tasks` (outcomes); migrates in place |
 | `metrics.py` | every metric defined once; the CLI, API and export all call `query` |

@@ -118,6 +118,8 @@ def _pass_headers(args) -> None:
         os.environ["PREFIXWISE_PASS_HEADERS"] = ",".join(old + names)
     if getattr(args, "dynamo_session_header", False):
         os.environ["PREFIXWISE_DYNAMO_SESSION_HEADER"] = "1"
+    if getattr(args, "next_turn_hint", False):
+        os.environ["PREFIXWISE_NEXT_TURN_HINT"] = "1"
 
 
 def _listen_error(exc: Exception, host: str, port: int) -> str:
@@ -1327,6 +1329,12 @@ def build_parser() -> argparse.ArgumentParser:
                         "sent no session header Dynamo reads. This pins sessions to a worker when Dynamo runs with "
                         "session affinity (--router-session-affinity-ttl-secs): it changes routing. Off by default "
                         "(default: $PREFIXWISE_DYNAMO_SESSION_HEADER)")
+    p.add_argument("--next-turn-hint", action="store_true",
+                   help="add X-Prefixwise-Next-Turn to the responses of a session with at least 3 idle gaps "
+                        "between its turns: the seconds until its next request is likely (the median gap), and "
+                        "whether the cache would still hold its prefix then, for an engine or router to keep its "
+                        "blocks. Nothing acts on it in Prefixwise. Off by default "
+                        "(default: $PREFIXWISE_NEXT_TURN_HINT)")
     p.add_argument("--kv-events", metavar="ENDPOINT",
                    help="the engine's KV-event stream, e.g. tcp://127.0.0.1:5557, to confirm evictions "
                         "or rule them out (vLLM, or SGLang >= 0.5.20; needs: pip install 'prefixwise[engines]'). "

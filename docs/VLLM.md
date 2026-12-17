@@ -74,7 +74,7 @@ per-rank publisher configs (`app.state.engine_client`, what `GET /kv_event_sourc
 subscribes, so data-parallel ranks are covered. Configuration is by environment variable, since
 vLLM passes the class only `app`: `PREFIXWISE_LEDGER` (default `prefixwise.db` in the working
 directory), `PREFIXWISE_FIX=canonical_tools` (or `optimize`; `PREFIXWISE_OPTIMIZE=1` is the same: every proven fix), `PREFIXWISE_KV_EVENTS` (an endpoint, or `auto`, the
-default), `PREFIXWISE_COLLECTOR`. Read the ledger with `prefixwise report --ledger prefixwise.db`,
+default), `PREFIXWISE_COLLECTOR`, `PREFIXWISE_NEXT_TURN_HINT=1` (the `X-Prefixwise-Next-Turn` header: when a session's next request is likely, for the engine or a router in front of it to act on; off by default, [GUIDE](GUIDE.md#reference)). Read the ledger with `prefixwise report --ledger prefixwise.db`,
 or run `prefixwise collect` and point `PREFIXWISE_COLLECTOR` at it; vLLM's port serves no
 Prefixwise endpoints.
 

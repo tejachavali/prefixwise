@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**New:**
+
+- **A hint back to the engine or router, opt-in** (#377): `prefixwise serve --next-turn-hint` (`PREFIXWISE_NEXT_TURN_HINT=1`, also read by the vLLM middleware) adds `X-Prefixwise-Next-Turn: 42; gaps=6; cache=alive` to the responses of a session with at least 3 idle gaps between its turns, streamed ones included: the median of its last 16 gaps (seconds from a response's end to the session's next request), how many that is of, and whether the cache would still hold the prefix then (`alive` or `expired` against a stated lifetime or the one this ledger has seen on the model; `unknown` otherwise, and always behind a self-hosted engine). An engine or router can read it as "this session is back in about 42 s" and keep or offload its blocks rather than evict them. Prefixwise only publishes the signal: nothing in the request changes, and no engine or router adapter ships. The estimate is new (`prefixwise.lifetime` learns how long a cache lasts, not when a session returns), timed per edge process. No header with fewer gaps, for a request that named no session on a shared edge, or on an error; a request sent while another of its session's was in flight is not an idle gap. Off by default. Whether Prefixwise should act on it itself (prewarm) is decided with #233.
+
 ## 0.19.0: 2026-12-17
 
 NVIDIA Dynamo: `--engine dynamo` confirms routing misses and evictions behind Dynamo's frontend from its vLLM workers' KV events, keyed on the session Dynamo reads from request headers. Claude Code's session headers, `x-session-affinity` and `x-dynamo-*` now reach a self-hosted engine.

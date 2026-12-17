@@ -318,6 +318,21 @@ What differs from vLLM, and how the join handles it:
 - Tested with SGLang's wire format over real ZMQ sockets (two ranks on consecutive ports,
   discovered from a stub `/server_info`); **not yet run live** (a single L4 runs one rank).
 
+## A hint back to the engine or router (opt-in)
+
+Everything above reads the engine; nothing tells it anything. `--next-turn-hint` (`PREFIXWISE_NEXT_TURN_HINT=1`,
+also in the vLLM middleware) adds one signal, off by default since it is on the serving path:
+`X-Prefixwise-Next-Turn: 42; gaps=6; cache=unknown` on the responses of a session with at least 3 idle gaps, the
+median of its last 16 (seconds from a response's end to the session's next request). Behind a self-hosted engine
+`cache` is always `unknown`: an engine evicts by memory pressure, not by a lifetime. A router or an engine
+extension that takes an eviction priority, pinning or offload could read it as "this session is back in about
+42 s: keep its blocks, or offload them, rather than drop them". Prefixwise ships no adapter for any engine or
+router: it publishes the signal and changes nothing in the request. The estimate is new (`prefixwise.lifetime`
+learns how long a cache lasts, not when a session returns) and plain: the median of the session's own past (an
+agent's tool loop comes back in seconds, then waits minutes on a person, and the median says the seconds).
+Whether Prefixwise should act on it itself (warm a prefix before the next turn) is decided with the prewarm
+question in #233. Per edge process: behind several edges, each times only the turns it served.
+
 ## Failure modes, and what the code does about them
 
 - **Lost event messages** (ZMQ PUB drops under backpressure): a missed `BlockRemoved` would

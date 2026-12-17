@@ -83,6 +83,7 @@ from .pricing import (AZURE_SETTING, WarnOnce, azure_declared, azure_misnamed_wa
                       parse_azure_deployments, vertex_location)
 from .engines import azure_host, gemini_host, host_in
 from .ledger import Ledger, LedgerEntry
+from .next_turn import HEADER as NEXT_TURN_HEADER, NextTurns, cache_state, enabled as next_turn_enabled
 from .collector import (Collector, LANE_THREADS, scoped, MAX_SESSIONS, _CONVERSATION, _Lane,  # noqa: F401 (re-exported)
                         _SessionMap, _best_parent, _identity)
 from . import __version__
@@ -977,6 +978,9 @@ class PrefixwiseProxy:
         # Dynamo: send x-dynamo-session-id when the client sent no session header Dynamo reads. Off by default:
         # with Dynamo's session affinity on (--router-session-affinity-ttl-secs) it pins the session to a worker.
         self.dynamo_session_header = os.environ.get("PREFIXWISE_DYNAMO_SESSION_HEADER", "").lower() in ("1", "true", "yes")
+        # Opt-in (#377): the idle gaps between each session's turns, for the X-Prefixwise-Next-Turn header
+        # (prefixwise.next_turn). Off by default: it adds a header to responses on the serving path.
+        self.next_turns = NextTurns() if next_turn_enabled() else None
         if full_attention is None:
             full_attention = os.environ.get("PREFIXWISE_FULL_ATTENTION", "").lower() in ("1", "true", "yes")
         self.engine_events = None
@@ -1653,6 +1657,9 @@ class PrefixwiseProxy:
                     facts.volatile_shared_age, facts.volatile_shared_wrote = sent - seen[0], seen[5]
                     facts.volatile_shared_kind = ("date" if seen[3] == facts.prefix_key_masked_time else
                                                   "id" if seen[4] == facts.prefix_key_masked_id else "mixed")
+        # (not a request that named no conversation on an edge whose default session holds many: session_shared)
+        if self.next_turns is not None and (given or not self.default_session_shared or self.check_mode):
+            self.next_turns.sent(state_session, request_id, sent)
         return {
             "provider": provider, "api": api, "body": body, "headers": headers,
             "facts": facts, "sent_at": sent,
@@ -1827,6 +1834,9 @@ class PrefixwiseProxy:
             self._release_prefix(ctx, done_session=ctx["state_session"])
         self._keep_thread_turn(ctx, status, payload)  # (the store has its own lock)
         result["response"] = payload
+        hint = self.next_turn_hint(ctx) if status < 400 else None
+        if hint:
+            result["next_turn"] = hint
         if self.spans is not None:  # never raises
             self.spans.export(ctx, entry, payload, default_session=self.default_session,
                               upstream=self._span_upstream(ctx))
@@ -1854,6 +1864,29 @@ class PrefixwiseProxy:
         else:
             self.threads.remember(own, thread["previous"], ctx["forward_body"], reply_of(payload))
 
+    def next_turn_hint(self, ctx: dict) -> str | None:
+        """The X-Prefixwise-Next-Turn value for this request's session (prefixwise.next_turn), or None: the
+        hint is off, the session has too few idle gaps, or the request named no conversation. Never raises: it is
+        asked after the row is written (finalize), where a failure would read as a request not recorded."""
+        if self.next_turns is None or ctx.get("bare"):
+            return None
+        try:
+            est = self.next_turns.estimate(ctx.get("state_session"))
+            if est is None:
+                return None
+            provider, ttl = ctx["provider"], ctx.get("ttl_seconds")
+            engine = self.engine_for(provider) is not None
+            # What this ledger has seen of the cache's lifetime, only with none stated (a local collector's: a
+            # remote one keeps it where the ledger is)
+            lifetimes = getattr(self.collector, "lifetimes", None)
+            observed = (lifetimes.estimate(provider, ctx["model"])
+                        if lifetimes is not None and ttl is None and not engine else None)
+            now = self.clock.time()
+            age = max(0.0, now - (ctx.get("sent_at") or now))  # the entry's age so far: from this request's send
+            return est.header(cache_state(est, ttl=ttl, age_now=age, observed=observed, engine=engine))
+        except Exception:  # noqa: BLE001 - a hint is never worth a response
+            return None
+
     def _record(self, ctx: dict, status: int, fps: list, *, usage: dict | None = None,
                 payload: dict | None = None, engine_verdict=None, error: str | None = None) -> TurnRecord:
         """The turn record for this request: everything the collector needs, no prompt text."""
@@ -1864,6 +1897,8 @@ class PrefixwiseProxy:
         if usage:
             facts = usage_facts(facts, usage, parts.writes)
         facts.done_at = ctx.get("span_end") or self.clock.time()  # when the response completed
+        if self.next_turns is not None and ctx.get("state_session") is not None:
+            self.next_turns.done(ctx["state_session"], ctx["request_id"], facts.done_at)
         payload = payload if isinstance(payload, dict) else {}
         verdict = None  # (evicted, resident[, routed]) from the engine join, as a list on the wire
         if engine_verdict is not None:
@@ -3780,6 +3815,8 @@ def make_handler(proxy: PrefixwiseProxy):
                               "X-Prefixwise-Avoidable-Tokens": str(result["avoidable_tokens"])})
                 if result.get("fixes_applied"):
                     extra["X-Prefixwise-Fixes"] = ",".join(result["fixes_applied"])
+            if result.get("next_turn"):  # opt-in (--next-turn-hint), with enough of the session's history
+                extra[NEXT_TURN_HEADER] = result["next_turn"]
             return extra
 
         def _task(self, body: dict):
@@ -3838,6 +3875,10 @@ def make_handler(proxy: PrefixwiseProxy):
                 self.send_header("Content-Type", ctype if plain else "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("X-Prefixwise-Request-Id", ctx["request_id"])
+                # (a stream's estimate goes out before its answer: from the gaps before this request, and its own)
+                hint = proxy.next_turn_hint(ctx) if status < 400 else None
+                if hint:
+                    self.send_header(NEXT_TURN_HEADER, hint)
                 for k, v in relayed.items():
                     self.send_header(k, v)
                 self.end_headers()

@@ -36,6 +36,8 @@ Configuration, when vLLM instantiates the class with `app` only, comes from the 
   turns split across them read as misses unless one collector sees them all. The middleware says
   so once at startup when it sees that flag without a collector.
 - `PREFIXWISE_FULL_ATTENTION=1` (SGLang): the model has no sliding-window or Mamba layers.
+- `PREFIXWISE_NEXT_TURN_HINT=1`: add `X-Prefixwise-Next-Turn` to the responses of a session with
+  enough history: when its next request is likely to come (prefixwise.next_turn). Off by default.
 
 Limits: inside vLLM the middleware runs outside vLLM's own API-key check (it is the outermost
 middleware), so an unauthenticated request is still buffered and fingerprinted before the key
@@ -60,6 +62,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import __version__
+from .next_turn import NextTurns
 from .proxy import CLASSIFIED_PATHS, MAX_BODY_BYTES, PrefixwiseProxy, StreamAccumulator, _reachable, route
 
 _MISSING = object()
@@ -168,6 +171,9 @@ class PrefixwiseMiddleware:
                                      full_attention=full_attention, collector_url=collector_url or None)
         self.proxy.versioned = set()  # paths are the engine's own: no /v1 juggling
         self.proxy.edge = f"prefixwise-asgi/{__version__}"  # the edge its rows are recorded as (GLOSSARY.md: Edge)
+        # X-Prefixwise-Next-Turn (prefixwise.next_turn), from this middleware's environment: off by default
+        hint = (get("PREFIXWISE_NEXT_TURN_HINT") or "").lower() in ("1", "true", "yes")
+        self.proxy.next_turns = NextTurns() if hint else None
         self._pool = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="prefixwise")
         self._kv_lock = threading.Lock()
         self._kv_done = not self._lazy_kv
@@ -349,7 +355,11 @@ class _Relay:
             self.streaming = self.acc is not None and self.status < 400 and "text/event-stream" in ctype
             self.mw.proxy.response_started(self.ctx)
             if self.streaming:  # headers go out before usage is known: the verdict rides no header here
-                await self._start([(b"x-prefixwise-request-id", self.ctx["request_id"].encode())])
+                extra = [(b"x-prefixwise-request-id", self.ctx["request_id"].encode())]
+                hint = self.mw.proxy.next_turn_hint(self.ctx)  # opt-in (PREFIXWISE_NEXT_TURN_HINT)
+                if hint:
+                    extra.append((b"x-prefixwise-next-turn", hint.encode()))
+                await self._start(extra)
             return  # a JSON response: start is sent with the verdict headers, once the body is known
         if kind != "http.response.body":  # pathsend, trailers, debug: start must go first for a deferred JSON response
             if not self.started and not self.streaming:
@@ -418,6 +428,8 @@ class _Relay:
                           (b"x-prefixwise-avoidable-tokens", str(result["avoidable_tokens"]).encode())]
                 if result.get("fixes_applied"):
                     extra.append((b"x-prefixwise-fixes", ",".join(result["fixes_applied"]).encode()))
+            if result.get("next_turn"):  # opt-in (PREFIXWISE_NEXT_TURN_HINT), with enough of the session's history
+                extra.append((b"x-prefixwise-next-turn", result["next_turn"].encode()))
         await self._start(extra)
         await self._send({"type": "http.response.body", "body": bytes(self.body), "more_body": False})
 
