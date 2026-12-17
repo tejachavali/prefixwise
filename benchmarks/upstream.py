@@ -180,6 +180,8 @@ if __name__ == "__main__":
         import ssl
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(os.environ["BENCH_TLS_CERT"], os.environ["BENCH_TLS_KEY"])
-        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        # The handshake runs in each request's thread, on its first read: done in accept(), it would run on the
+        # server's one accepting thread and queue every new connection behind it.
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
     print("ready", flush=True)
     srv.serve_forever()

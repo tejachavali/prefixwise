@@ -27,13 +27,13 @@ CI runs the fault suite on every push.
 | faults | upstream 500 / 429 / dropped connection / HTML body / no usage / slow / drop mid-stream; client invalid JSON / non-object / oversize / disconnect mid-stream / 300 idle or half-sent sockets | the right status, and the proxy healthy after each |
 
 The scale parts run only when named (`python benchmarks/bench.py --only profile tls fleet`). Each gives a
-baseline for a proposal in `design-analysis/SCALING.md`, to be run again before and after that change:
+baseline for a proposed scaling change (the last column), to be run again before and after that change:
 
-| part | what it measures | for |
+| part | what it measures | the change it is a baseline for |
 |---|---|---|
-| profile | the edge pipeline's own time per request, in process with an upstream that answers at once, and where it goes (JSON encoding, SHA-256, masking volatile values; encodings per block) | encoding each block once, reusing unchanged blocks |
-| tls | the proxy in front of the fake provider over plain HTTP and over HTTPS (a certificate made with `openssl`; skipped without it): the cost of a new TLS connection per call, which is how the proxy reaches its upstream today | a keep-alive connection pool |
-| fleet | one `prefixwise collect` and two edges against a single proxy given the same traffic, sessions kept on one edge and spread across both: rows missing, rows that differ, time until the collector has the last row | conversation affinity, partitions |
+| profile | the edge pipeline's own time per request, in process with an upstream that answers at once, and where it goes (JSON encoding, SHA-256, masking volatile values; encodings per block) | encode each block once per request, and reuse the fingerprints of blocks unchanged since the previous turn |
+| tls | the proxy in front of the fake provider over plain HTTP and over HTTPS (a certificate made with `openssl`; skipped without it): the cost of a new TLS connection per call, which is how the proxy reaches its upstream today | keep a pool of keep-alive connections to the upstream instead of one new connection per call |
+| fleet | one `prefixwise collect` and two edges against a single proxy given the same traffic, sessions kept on one edge and spread across both: rows missing, rows that differ, time until the collector has the last row | route each conversation to one edge (affinity), and split the collector's work into partitions by session |
 
 What it does not measure: real provider latency (the overhead is additive, so
 it carries over), or the classifier's accuracy. Accuracy is E1:

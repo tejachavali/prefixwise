@@ -497,7 +497,7 @@ def faults() -> list[dict]:
 
 # ---------------------------------------------------------------- report
 
-# ---------------------------------------------------------------- scale parts (design-analysis/SCALING.md)
+# ---------------------------------------------------------------- scale parts (benchmarks/README.md)
 
 def _fake_answer(provider: str, request_id: str) -> dict:
     if provider == "anthropic":
@@ -787,7 +787,7 @@ def main():
     if "faults" in only:
         print("faults", flush=True)
         res["faults"] = faults()
-    # The scale parts (design-analysis/SCALING.md) run only when named: --only profile tls fleet
+    # The scale parts (benchmarks/README.md) run only when named: --only profile tls fleet
     if "profile" in only:
         print("profile", flush=True)
         res["profile"] = profile(8 if a.quick else 16, 8 if a.quick else 15)
