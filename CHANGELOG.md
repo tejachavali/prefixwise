@@ -14,6 +14,8 @@
 
 - **`prefixwise check --bodies` no longer counts appended tokens as avoidable.** A waste verdict counted the whole uncached prompt; it now counts what the ledger counts (`ledger.avoidable_for_turn`): the previous turn's prompt in that session and model, capped at what that turn left in the cache where that is known (`ledger.held_for_turn`: on Anthropic, or where a write was reported), less what was read. A finding's `reusable_tokens` and its projection fall by what the turn appended (`examples/session.jsonl`, turn 3: 3,326, was 3,376). The mock run (`check -- <command>`) was already right.
 
+- **`prefixwise serve` leaves a Gemini call on the flex or priority tier unpriced, as the LiteLLM callback does** (#228). Google names the tier a call ran on in its `x-gemini-service-tier` response header (`STANDARD`, `flex`, `priority`). The proxy ignored it, so a flex or priority call was priced at standard rates, while the callback (which reads the header through LiteLLM) left it unpriced. The proxy now reads the header the same way, streamed or not, on the Gemini API and Vertex AI: a flex or priority call keeps its tokens and has no cost, since the price table holds standard rates only. A `serviceTier` in the response's own `usageMetadata` wins over the header. The header is now also relayed to the client.
+
 ## 0.19.0: 2026-12-17
 
 NVIDIA Dynamo: `--engine dynamo` confirms routing misses and evictions behind Dynamo's frontend from its vLLM workers' KV events, keyed on the session Dynamo reads from request headers. Claude Code's session headers, `x-session-affinity` and `x-dynamo-*` now reach a self-hosted engine.
