@@ -115,6 +115,7 @@ All write the same kind of ledger and print the same report. An import keeps its
 | LiteLLM (also Claude Code through a LiteLLM proxy, and Gemini models through LiteLLM) | `litellm.callbacks = [PrefixwiseCallback()]`, or `callbacks: prefixwise.litellm_callback.prefixwise_callback` in the proxy server's config |
 | Claude Code or Codex on a subscription | `prefixwise import claude-code` / `prefixwise import codex` |
 | A gateway's request log (JSON Lines) | `prefixwise import gateway --path requests.jsonl`: yesterday's traffic, the live proxy's verdicts, nothing changed in production |
+| A gateway in Rust, Go or another language | after each answer, send a copy of the call to `prefixwise collect` (`POST /api/v1/copies`; from Rust, the `prefixwise-copy` crate), judged on the side; or, in Rust, the edge crate `prefixwise-edge` in the gateway's own process ([docs/GUIDE.md](docs/GUIDE.md#gateways-in-rust-a-copy-on-the-side-or-the-edge-crate-in-process)) |
 
 ## Identify
 
