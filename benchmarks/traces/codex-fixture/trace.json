@@ -1,0 +1,6 @@
+{
+  "harness": "Codex",
+  "log": ".",
+  "provenance": "synthetic fixture (benchmarks/traces/build.py): one thread: hits, the same dynamic tools sent in another order, a compaction",
+  "source": "codex"
+}

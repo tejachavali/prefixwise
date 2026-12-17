@@ -1,0 +1,6 @@
+{
+  "harness": "Claude Code",
+  "log": "projects",
+  "provenance": "synthetic fixture (benchmarks/traces/build.py): one session: hits, an expiry after an idle hour, a compaction, one miss the log does not explain",
+  "source": "claude-code"
+}

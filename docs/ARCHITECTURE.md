@@ -232,7 +232,7 @@ sequenceDiagram
 | `litellm_callback.py` | `PrefixwiseCallback`: classifies the body LiteLLM actually sent |
 | `importers.py`, `gateway_import.py` | Claude Code and Codex log import; a gateway's request log replayed through the pipeline (`Replay`: calls in the order of their own times, on their own clock) |
 | `intake.py` | the copy intake on `prefixwise collect`: a gateway's copies of its calls, queued (bounded), held a short window, judged through `Replay` |
-| `check.py`, `pytest_plugin.py` | `prefixwise check`: the CI gate (findings, allow-list, baseline, projection); the plugin that names each test as a scenario |
+| `check.py`, `pytest_plugin.py` | `prefixwise check`: the CI gate (findings, allow-list, baseline, projection) and the run's score; the plugin that names each test as a scenario |
 | `demo.py` | `prefixwise demo`: a scripted agent against the built-in mock |
 | `cli.py` (`__main__.py` runs it) | `demo`, `serve`, `collect`, `run`, `check`, `report`, `import`, `explain`, `export`, `task`, `fixes`, `prices`, `prune`, `request` |
 

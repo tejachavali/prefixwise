@@ -149,7 +149,7 @@ prefixwise check -- pytest tests/agent_scenarios      # exit 2 on a cache regres
 
 The command is whatever runs your agent; it gets the mock's address in `ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL`. A run in which no request got a verdict exits 1 ("nothing checked"), not 0; `--allow-empty` (or the Action's `allow-empty: true`) is for a job that may run no scenario.
 
-The costly regressions pass every functional test: a tool list built from a set, a timestamp added to the system prompt, a marker moved. `prefixwise check` runs your agent's scenarios against a local mock provider, with no API calls, and fails on four: tools in a changed order, a volatile system prompt, a misplaced marker, a mutated tool result. As a GitHub Action:
+The costly regressions pass every functional test: a tool list built from a set, a timestamp added to the system prompt, a marker moved. `prefixwise check` runs your agent's scenarios against a local mock provider, with no API calls, and fails on four: tools in a changed order, a volatile system prompt, a misplaced marker, a mutated tool result. It also scores the run, avoidable tokens over prompt tokens, for a threshold of your own or a reward term. How harnesses compare on public data: [benchmarks](benchmarks/README.md#on-public-data---dataset-finding-the-right-fit). As a GitHub Action:
 
 ```yaml
 - uses: tejachavali/prefixwise@v0.19

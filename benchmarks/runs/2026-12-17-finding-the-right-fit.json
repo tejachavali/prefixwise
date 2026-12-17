@@ -1,0 +1,1902 @@
+{
+  "citation": "Li, Zhou, Teng, Yang, Deng, Lyu, Dong, Chen, An. Finding the Right Fit: Model-Harness Interactions across Agent Tasks. arXiv preprint arXiv:2610.00917, 2026 (https://arxiv.org/abs/2610.00917)",
+  "dataset": "finding-the-right-fit",
+  "file": "results/task_level.tsv",
+  "license": "CC BY-NC 4.0 (non-commercial; analysis only, not for training)",
+  "models": [
+    {
+      "benchmarks": [
+        "ALE-CLI",
+        "TUA-Bench",
+        "Terminal-Bench 4"
+      ],
+      "by_harness": {
+        "Claude Code": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.938345,
+              "runs": 83
+            },
+            "TUA-Bench": {
+              "cached_share": 0.951528,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.720226,
+              "runs": 49
+            }
+          },
+          "cached_share": 0.808006,
+          "cached_tokens": 917365480,
+          "cost_usd": 1025.2461,
+          "input_tokens": 1135345514,
+          "median_run_cached_share": 0.925899,
+          "priced_runs": 252,
+          "runs": 252,
+          "uncached_tokens": 217980034
+        },
+        "DSH": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.6137,
+              "runs": 83
+            },
+            "TUA-Bench": {
+              "cached_share": 0.589707,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.639995,
+              "runs": 49
+            }
+          },
+          "cached_share": 0.628817,
+          "cached_tokens": 811146325,
+          "cost_usd": 1126.8186,
+          "input_tokens": 1289955901,
+          "median_run_cached_share": 0.599499,
+          "priced_runs": 252,
+          "runs": 252,
+          "uncached_tokens": 478809576
+        },
+        "OpenHands": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.675821,
+              "runs": 83
+            },
+            "TUA-Bench": {
+              "cached_share": 0.643339,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.728504,
+              "runs": 49
+            }
+          },
+          "cached_share": 0.708004,
+          "cached_tokens": 1074338120,
+          "cost_usd": 1159.3982,
+          "input_tokens": 1517418318,
+          "median_run_cached_share": 0.624907,
+          "priced_runs": 252,
+          "runs": 252,
+          "uncached_tokens": 443080198
+        },
+        "PI": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.633974,
+              "runs": 83
+            },
+            "TUA-Bench": {
+              "cached_share": 0.554847,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.638012,
+              "runs": 49
+            }
+          },
+          "cached_share": 0.630854,
+          "cached_tokens": 669120892,
+          "cost_usd": 1204.0973,
+          "input_tokens": 1060658293,
+          "median_run_cached_share": 0.615977,
+          "priced_runs": 252,
+          "runs": 252,
+          "uncached_tokens": 391537401
+        },
+        "openJiuwen": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.965502,
+              "runs": 83
+            },
+            "TUA-Bench": {
+              "cached_share": 0.955382,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.977115,
+              "runs": 49
+            }
+          },
+          "cached_share": 0.972461,
+          "cached_tokens": 1434578779,
+          "cost_usd": 1343.6113,
+          "input_tokens": 1475204528,
+          "median_run_cached_share": 0.948017,
+          "priced_runs": 252,
+          "runs": 252,
+          "uncached_tokens": 40625749
+        }
+      },
+      "common_tasks": 252,
+      "harnesses": [
+        "Claude Code",
+        "DSH",
+        "OpenHands",
+        "PI",
+        "openJiuwen"
+      ],
+      "left_out": {
+        "runs": [
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 1,
+            "harness": "Claude Code",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "ALE-CLI",
+            "count": 11,
+            "harness": "DSH",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 3,
+            "harness": "DSH",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "ALE-CLI",
+            "count": 1,
+            "harness": "OpenHands",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 9,
+            "harness": "OpenHands",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "ALE-CLI",
+            "count": 4,
+            "harness": "PI",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 1,
+            "harness": "PI",
+            "why": "no usage (0 input tokens)"
+          }
+        ],
+        "tasks": 30
+      },
+      "model": "Claude Opus 5",
+      "pairs": [
+        {
+          "a": "Claude Code",
+          "a_more": 262,
+          "a_summary": {
+            "cached_share": 0.779883,
+            "cached_tokens": 1269112121,
+            "cost_usd": 1295.6691,
+            "input_tokens": 1627311065,
+            "median_run_cached_share": 0.921366,
+            "priced_runs": 267,
+            "runs": 267,
+            "uncached_tokens": 358198944
+          },
+          "b": "DSH",
+          "b_more": 5,
+          "b_summary": {
+            "cached_share": 0.623256,
+            "cached_tokens": 1244940172,
+            "cost_usd": 1522.5517,
+            "input_tokens": 1997478387,
+            "median_run_cached_share": 0.600239,
+            "priced_runs": 267,
+            "runs": 267,
+            "uncached_tokens": 752538215
+          },
+          "tasks": 267,
+          "ties": 0
+        },
+        {
+          "a": "Claude Code",
+          "a_more": 233,
+          "a_summary": {
+            "cached_share": 0.813873,
+            "cached_tokens": 1098935949,
+            "cost_usd": 1226.2252,
+            "input_tokens": 1350254335,
+            "median_run_cached_share": 0.924328,
+            "priced_runs": 271,
+            "runs": 271,
+            "uncached_tokens": 251318386
+          },
+          "b": "OpenHands",
+          "b_more": 38,
+          "b_summary": {
+            "cached_share": 0.703394,
+            "cached_tokens": 1280891271,
+            "cost_usd": 1361.8104,
+            "input_tokens": 1821014126,
+            "median_run_cached_share": 0.627346,
+            "priced_runs": 271,
+            "runs": 271,
+            "uncached_tokens": 540122855
+          },
+          "tasks": 271,
+          "ties": 0
+        },
+        {
+          "a": "Claude Code",
+          "a_more": 272,
+          "a_summary": {
+            "cached_share": 0.783443,
+            "cached_tokens": 1395778766,
+            "cost_usd": 1423.3102,
+            "input_tokens": 1781596328,
+            "median_run_cached_share": 0.921316,
+            "priced_runs": 276,
+            "runs": 276,
+            "uncached_tokens": 385817562
+          },
+          "b": "PI",
+          "b_more": 4,
+          "b_summary": {
+            "cached_share": 0.618421,
+            "cached_tokens": 1091578842,
+            "cost_usd": 1658.0212,
+            "input_tokens": 1765105652,
+            "median_run_cached_share": 0.614448,
+            "priced_runs": 276,
+            "runs": 276,
+            "uncached_tokens": 673526810
+          },
+          "tasks": 276,
+          "ties": 0
+        },
+        {
+          "a": "Claude Code",
+          "a_more": 82,
+          "a_summary": {
+            "cached_share": 0.785487,
+            "cached_tokens": 1423230678,
+            "cost_usd": 1459.9792,
+            "input_tokens": 1811908107,
+            "median_run_cached_share": 0.920877,
+            "priced_runs": 281,
+            "runs": 281,
+            "uncached_tokens": 388677429
+          },
+          "b": "openJiuwen",
+          "b_more": 199,
+          "b_summary": {
+            "cached_share": 0.9744,
+            "cached_tokens": 2108260362,
+            "cost_usd": 1867.3031,
+            "input_tokens": 2163649955,
+            "median_run_cached_share": 0.952314,
+            "priced_runs": 281,
+            "runs": 281,
+            "uncached_tokens": 55389593
+          },
+          "tasks": 281,
+          "ties": 0
+        },
+        {
+          "a": "DSH",
+          "a_more": 32,
+          "a_summary": {
+            "cached_share": 0.630987,
+            "cached_tokens": 862730141,
+            "cost_usd": 1194.2249,
+            "input_tokens": 1367271244,
+            "median_run_cached_share": 0.600099,
+            "priced_runs": 258,
+            "runs": 258,
+            "uncached_tokens": 504541103
+          },
+          "b": "OpenHands",
+          "b_more": 226,
+          "b_summary": {
+            "cached_share": 0.708086,
+            "cached_tokens": 1129578702,
+            "cost_usd": 1227.6447,
+            "input_tokens": 1595256674,
+            "median_run_cached_share": 0.625111,
+            "priced_runs": 258,
+            "runs": 258,
+            "uncached_tokens": 465677972
+          },
+          "tasks": 258,
+          "ties": 0
+        },
+        {
+          "a": "DSH",
+          "a_more": 88,
+          "a_summary": {
+            "cached_share": 0.624619,
+            "cached_tokens": 1266640728,
+            "cost_usd": 1542.7568,
+            "input_tokens": 2027860486,
+            "median_run_cached_share": 0.599958,
+            "priced_runs": 263,
+            "runs": 263,
+            "uncached_tokens": 761219758
+          },
+          "b": "PI",
+          "b_more": 175,
+          "b_summary": {
+            "cached_share": 0.614402,
+            "cached_tokens": 919763339,
+            "cost_usd": 1500.8994,
+            "input_tokens": 1497006112,
+            "median_run_cached_share": 0.615878,
+            "priced_runs": 263,
+            "runs": 263,
+            "uncached_tokens": 577242773
+          },
+          "tasks": 263,
+          "ties": 0
+        },
+        {
+          "a": "DSH",
+          "a_more": 0,
+          "a_summary": {
+            "cached_share": 0.624758,
+            "cached_tokens": 1281582358,
+            "cost_usd": 1566.3574,
+            "input_tokens": 2051327108,
+            "median_run_cached_share": 0.600266,
+            "priced_runs": 268,
+            "runs": 268,
+            "uncached_tokens": 769744750
+          },
+          "b": "openJiuwen",
+          "b_more": 268,
+          "b_summary": {
+            "cached_share": 0.973262,
+            "cached_tokens": 1927795832,
+            "cost_usd": 1730.4906,
+            "input_tokens": 1980757688,
+            "median_run_cached_share": 0.951027,
+            "priced_runs": 268,
+            "runs": 268,
+            "uncached_tokens": 52961856
+          },
+          "tasks": 268,
+          "ties": 0
+        },
+        {
+          "a": "OpenHands",
+          "a_more": 186,
+          "a_summary": {
+            "cached_share": 0.70474,
+            "cached_tokens": 1296358843,
+            "cost_usd": 1369.3095,
+            "input_tokens": 1839485254,
+            "median_run_cached_share": 0.627346,
+            "priced_runs": 267,
+            "runs": 267,
+            "uncached_tokens": 543126411
+          },
+          "b": "PI",
+          "b_more": 81,
+          "b_summary": {
+            "cached_share": 0.634665,
+            "cached_tokens": 865310987,
+            "cost_usd": 1387.393,
+            "input_tokens": 1363412973,
+            "median_run_cached_share": 0.615777,
+            "priced_runs": 267,
+            "runs": 267,
+            "uncached_tokens": 498101986
+          },
+          "tasks": 267,
+          "ties": 0
+        },
+        {
+          "a": "OpenHands",
+          "a_more": 1,
+          "a_summary": {
+            "cached_share": 0.704187,
+            "cached_tokens": 1316245348,
+            "cost_usd": 1399.6832,
+            "input_tokens": 1869168868,
+            "median_run_cached_share": 0.627463,
+            "priced_runs": 272,
+            "runs": 272,
+            "uncached_tokens": 552923520
+          },
+          "b": "openJiuwen",
+          "b_more": 271,
+          "b_summary": {
+            "cached_share": 0.974283,
+            "cached_tokens": 1690930196,
+            "cost_usd": 1544.5378,
+            "input_tokens": 1735564304,
+            "median_run_cached_share": 0.951964,
+            "priced_runs": 272,
+            "runs": 272,
+            "uncached_tokens": 44634108
+          },
+          "tasks": 272,
+          "ties": 0
+        },
+        {
+          "a": "PI",
+          "a_more": 0,
+          "a_summary": {
+            "cached_share": 0.619247,
+            "cached_tokens": 1103766138,
+            "cost_usd": 1671.1081,
+            "input_tokens": 1782433222,
+            "median_run_cached_share": 0.614628,
+            "priced_runs": 277,
+            "runs": 277,
+            "uncached_tokens": 678667084
+          },
+          "b": "openJiuwen",
+          "b_more": 277,
+          "b_summary": {
+            "cached_share": 0.974704,
+            "cached_tokens": 2115842208,
+            "cost_usd": 1864.5379,
+            "input_tokens": 2170753646,
+            "median_run_cached_share": 0.95222,
+            "priced_runs": 277,
+            "runs": 277,
+            "uncached_tokens": 54911438
+          },
+          "tasks": 277,
+          "ties": 0
+        }
+      ],
+      "tasks": 282
+    },
+    {
+      "benchmarks": [
+        "ALE-CLI",
+        "TUA-Bench",
+        "Terminal-Bench 4"
+      ],
+      "by_harness": {
+        "DSH": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.687255,
+              "runs": 84
+            },
+            "TUA-Bench": {
+              "cached_share": 0.649827,
+              "runs": 111
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.75623,
+              "runs": 52
+            }
+          },
+          "cached_share": 0.728004,
+          "cached_tokens": 1943670400,
+          "cost_usd": 118.331,
+          "input_tokens": 2669862092,
+          "median_run_cached_share": 0.643952,
+          "priced_runs": 247,
+          "runs": 247,
+          "uncached_tokens": 726191692
+        },
+        "OpenHands": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.6838,
+              "runs": 84
+            },
+            "TUA-Bench": {
+              "cached_share": 0.631056,
+              "runs": 111
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.693648,
+              "runs": 52
+            }
+          },
+          "cached_share": 0.681535,
+          "cached_tokens": 1833507200,
+          "cost_usd": 92.9717,
+          "input_tokens": 2690259467,
+          "median_run_cached_share": 0.617791,
+          "priced_runs": 247,
+          "runs": 247,
+          "uncached_tokens": 856752267
+        },
+        "PI": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.679344,
+              "runs": 84
+            },
+            "TUA-Bench": {
+              "cached_share": 0.620721,
+              "runs": 111
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.67766,
+              "runs": 52
+            }
+          },
+          "cached_share": 0.670747,
+          "cached_tokens": 1434155136,
+          "cost_usd": 106.6611,
+          "input_tokens": 2138145165,
+          "median_run_cached_share": 0.646299,
+          "priced_runs": 247,
+          "runs": 247,
+          "uncached_tokens": 703990029
+        },
+        "openJiuwen": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.979315,
+              "runs": 84
+            },
+            "TUA-Bench": {
+              "cached_share": 0.970018,
+              "runs": 111
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.994753,
+              "runs": 52
+            }
+          },
+          "cached_share": 0.986997,
+          "cached_tokens": 2221130624,
+          "cost_usd": 149.7693,
+          "input_tokens": 2250391951,
+          "median_run_cached_share": 0.9591,
+          "priced_runs": 247,
+          "runs": 247,
+          "uncached_tokens": 29261327
+        }
+      },
+      "common_tasks": 247,
+      "harnesses": [
+        "DSH",
+        "OpenHands",
+        "PI",
+        "openJiuwen"
+      ],
+      "left_out": {
+        "runs": [
+          {
+            "benchmark": "ALE-CLI",
+            "count": 14,
+            "harness": "DSH",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "TUA-Bench",
+            "count": 8,
+            "harness": "DSH",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 2,
+            "harness": "DSH",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 5,
+            "harness": "OpenHands",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "ALE-CLI",
+            "count": 3,
+            "harness": "PI",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "TUA-Bench",
+            "count": 1,
+            "harness": "PI",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 4,
+            "harness": "PI",
+            "why": "no usage (0 input tokens)"
+          }
+        ],
+        "tasks": 35
+      },
+      "model": "DeepSeek V4 Pro",
+      "pairs": [
+        {
+          "a": "DSH",
+          "a_more": 182,
+          "a_summary": {
+            "cached_share": 0.729075,
+            "cached_tokens": 2009237376,
+            "cost_usd": 123.2503,
+            "input_tokens": 2755872490,
+            "median_run_cached_share": 0.645354,
+            "priced_runs": 253,
+            "runs": 253,
+            "uncached_tokens": 746635114
+          },
+          "b": "OpenHands",
+          "b_more": 71,
+          "b_summary": {
+            "cached_share": 0.684962,
+            "cached_tokens": 1915559168,
+            "cost_usd": 97.6574,
+            "input_tokens": 2796591732,
+            "median_run_cached_share": 0.619952,
+            "priced_runs": 253,
+            "runs": 253,
+            "uncached_tokens": 881032564
+          },
+          "tasks": 253,
+          "ties": 0
+        },
+        {
+          "a": "DSH",
+          "a_more": 111,
+          "a_summary": {
+            "cached_share": 0.741489,
+            "cached_tokens": 2276712192,
+            "cost_usd": 132.3828,
+            "input_tokens": 3070458014,
+            "median_run_cached_share": 0.645445,
+            "priced_runs": 252,
+            "runs": 252,
+            "uncached_tokens": 793745822
+          },
+          "b": "PI",
+          "b_more": 141,
+          "b_summary": {
+            "cached_share": 0.678518,
+            "cached_tokens": 1580533632,
+            "cost_usd": 117.3447,
+            "input_tokens": 2329389326,
+            "median_run_cached_share": 0.64705,
+            "priced_runs": 252,
+            "runs": 252,
+            "uncached_tokens": 748855694
+          },
+          "tasks": 252,
+          "ties": 0
+        },
+        {
+          "a": "DSH",
+          "a_more": 0,
+          "a_summary": {
+            "cached_share": 0.742057,
+            "cached_tokens": 2342279168,
+            "cost_usd": 137.3021,
+            "input_tokens": 3156468412,
+            "median_run_cached_share": 0.646228,
+            "priced_runs": 258,
+            "runs": 258,
+            "uncached_tokens": 814189244
+          },
+          "b": "openJiuwen",
+          "b_more": 258,
+          "b_summary": {
+            "cached_share": 0.988148,
+            "cached_tokens": 2565934464,
+            "cost_usd": 163.0353,
+            "input_tokens": 2596709451,
+            "median_run_cached_share": 0.962619,
+            "priced_runs": 258,
+            "runs": 258,
+            "uncached_tokens": 30774987
+          },
+          "tasks": 258,
+          "ties": 0
+        },
+        {
+          "a": "OpenHands",
+          "a_more": 78,
+          "a_summary": {
+            "cached_share": 0.686848,
+            "cached_tokens": 2092934784,
+            "cost_usd": 106.0225,
+            "input_tokens": 3047157209,
+            "median_run_cached_share": 0.619952,
+            "priced_runs": 269,
+            "runs": 269,
+            "uncached_tokens": 954222425
+          },
+          "b": "PI",
+          "b_more": 191,
+          "b_summary": {
+            "cached_share": 0.67668,
+            "cached_tokens": 1627312640,
+            "cost_usd": 119.4427,
+            "input_tokens": 2404846936,
+            "median_run_cached_share": 0.64714,
+            "priced_runs": 269,
+            "runs": 269,
+            "uncached_tokens": 777534296
+          },
+          "tasks": 269,
+          "ties": 0
+        },
+        {
+          "a": "OpenHands",
+          "a_more": 0,
+          "a_summary": {
+            "cached_share": 0.688247,
+            "cached_tokens": 2261176064,
+            "cost_usd": 114.3146,
+            "input_tokens": 3285412911,
+            "median_run_cached_share": 0.622681,
+            "priced_runs": 277,
+            "runs": 277,
+            "uncached_tokens": 1024236847
+          },
+          "b": "openJiuwen",
+          "b_more": 277,
+          "b_summary": {
+            "cached_share": 0.988048,
+            "cached_tokens": 2808905216,
+            "cost_usd": 177.1779,
+            "input_tokens": 2842883124,
+            "median_run_cached_share": 0.962211,
+            "priced_runs": 277,
+            "runs": 277,
+            "uncached_tokens": 33977908
+          },
+          "tasks": 277,
+          "ties": 0
+        },
+        {
+          "a": "PI",
+          "a_more": 0,
+          "a_summary": {
+            "cached_share": 0.683216,
+            "cached_tokens": 1773691136,
+            "cost_usd": 130.1262,
+            "input_tokens": 2596091097,
+            "median_run_cached_share": 0.648003,
+            "priced_runs": 274,
+            "runs": 274,
+            "uncached_tokens": 822399961
+          },
+          "b": "openJiuwen",
+          "b_more": 274,
+          "b_summary": {
+            "cached_share": 0.988197,
+            "cached_tokens": 2811966464,
+            "cost_usd": 176.3643,
+            "input_tokens": 2845553343,
+            "median_run_cached_share": 0.961879,
+            "priced_runs": 274,
+            "runs": 274,
+            "uncached_tokens": 33586879
+          },
+          "tasks": 274,
+          "ties": 0
+        }
+      ],
+      "tasks": 282
+    },
+    {
+      "benchmarks": [
+        "ALE-CLI",
+        "TUA-Bench",
+        "Terminal-Bench 4"
+      ],
+      "by_harness": {
+        "DSH": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.664209,
+              "runs": 90
+            },
+            "TUA-Bench": {
+              "cached_share": 0.609614,
+              "runs": 119
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.693879,
+              "runs": 60
+            }
+          },
+          "cached_share": 0.679618,
+          "cached_tokens": 1907959488,
+          "cost_usd": 626.9191,
+          "input_tokens": 2807398876,
+          "median_run_cached_share": 0.592513,
+          "priced_runs": 269,
+          "runs": 269,
+          "uncached_tokens": 899439388
+        },
+        "OpenHands": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.655939,
+              "runs": 90
+            },
+            "TUA-Bench": {
+              "cached_share": 0.61032,
+              "runs": 119
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.69085,
+              "runs": 60
+            }
+          },
+          "cached_share": 0.676473,
+          "cached_tokens": 1944360256,
+          "cost_usd": 625.1154,
+          "input_tokens": 2874259951,
+          "median_run_cached_share": 0.568551,
+          "priced_runs": 269,
+          "runs": 269,
+          "uncached_tokens": 929899695
+        },
+        "PI": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.703973,
+              "runs": 90
+            },
+            "TUA-Bench": {
+              "cached_share": 0.623019,
+              "runs": 119
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.685013,
+              "runs": 60
+            }
+          },
+          "cached_share": 0.685729,
+          "cached_tokens": 1396499935,
+          "cost_usd": 485.2066,
+          "input_tokens": 2036518073,
+          "median_run_cached_share": 0.611173,
+          "priced_runs": 269,
+          "runs": 269,
+          "uncached_tokens": 640018138
+        },
+        "openJiuwen": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.95838,
+              "runs": 90
+            },
+            "TUA-Bench": {
+              "cached_share": 0.960785,
+              "runs": 119
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.981508,
+              "runs": 60
+            }
+          },
+          "cached_share": 0.977001,
+          "cached_tokens": 2738259648,
+          "cost_usd": 889.8187,
+          "input_tokens": 2802720714,
+          "median_run_cached_share": 0.942077,
+          "priced_runs": 269,
+          "runs": 269,
+          "uncached_tokens": 64461066
+        }
+      },
+      "common_tasks": 269,
+      "harnesses": [
+        "DSH",
+        "OpenHands",
+        "PI",
+        "openJiuwen"
+      ],
+      "left_out": {
+        "runs": [
+          {
+            "benchmark": "ALE-CLI",
+            "count": 9,
+            "harness": "DSH",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 2,
+            "harness": "DSH",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "TUA-Bench",
+            "count": 1,
+            "harness": "PI",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 1,
+            "harness": "PI",
+            "why": "no usage (0 input tokens)"
+          }
+        ],
+        "tasks": 13
+      },
+      "model": "GLM-5.3",
+      "pairs": [
+        {
+          "a": "DSH",
+          "a_more": 200,
+          "a_summary": {
+            "cached_share": 0.679696,
+            "cached_tokens": 1911887552,
+            "cost_usd": 628.7523,
+            "input_tokens": 2812857529,
+            "median_run_cached_share": 0.592513,
+            "priced_runs": 271,
+            "runs": 271,
+            "uncached_tokens": 900969977
+          },
+          "b": "OpenHands",
+          "b_more": 71,
+          "b_summary": {
+            "cached_share": 0.676699,
+            "cached_tokens": 1950532864,
+            "cost_usd": 627.7232,
+            "input_tokens": 2882422977,
+            "median_run_cached_share": 0.568551,
+            "priced_runs": 271,
+            "runs": 271,
+            "uncached_tokens": 931890113
+          },
+          "tasks": 271,
+          "ties": 0
+        },
+        {
+          "a": "DSH",
+          "a_more": 100,
+          "a_summary": {
+            "cached_share": 0.679618,
+            "cached_tokens": 1907959488,
+            "cost_usd": 626.9191,
+            "input_tokens": 2807398876,
+            "median_run_cached_share": 0.592513,
+            "priced_runs": 269,
+            "runs": 269,
+            "uncached_tokens": 899439388
+          },
+          "b": "PI",
+          "b_more": 169,
+          "b_summary": {
+            "cached_share": 0.685729,
+            "cached_tokens": 1396499935,
+            "cost_usd": 485.2066,
+            "input_tokens": 2036518073,
+            "median_run_cached_share": 0.611173,
+            "priced_runs": 269,
+            "runs": 269,
+            "uncached_tokens": 640018138
+          },
+          "tasks": 269,
+          "ties": 0
+        },
+        {
+          "a": "DSH",
+          "a_more": 0,
+          "a_summary": {
+            "cached_share": 0.679696,
+            "cached_tokens": 1911887552,
+            "cost_usd": 628.7523,
+            "input_tokens": 2812857529,
+            "median_run_cached_share": 0.592513,
+            "priced_runs": 271,
+            "runs": 271,
+            "uncached_tokens": 900969977
+          },
+          "b": "openJiuwen",
+          "b_more": 271,
+          "b_summary": {
+            "cached_share": 0.97695,
+            "cached_tokens": 2742075264,
+            "cost_usd": 891.7728,
+            "input_tokens": 2806771938,
+            "median_run_cached_share": 0.942077,
+            "priced_runs": 271,
+            "runs": 271,
+            "uncached_tokens": 64696674
+          },
+          "tasks": 271,
+          "ties": 0
+        },
+        {
+          "a": "OpenHands",
+          "a_more": 55,
+          "a_summary": {
+            "cached_share": 0.67677,
+            "cached_tokens": 2264171712,
+            "cost_usd": 719.6997,
+            "input_tokens": 3345553604,
+            "median_run_cached_share": 0.569665,
+            "priced_runs": 280,
+            "runs": 280,
+            "uncached_tokens": 1081381892
+          },
+          "b": "PI",
+          "b_more": 225,
+          "b_summary": {
+            "cached_share": 0.689756,
+            "cached_tokens": 1596718815,
+            "cost_usd": 544.3884,
+            "input_tokens": 2314903257,
+            "median_run_cached_share": 0.615861,
+            "priced_runs": 280,
+            "runs": 280,
+            "uncached_tokens": 718184442
+          },
+          "tasks": 280,
+          "ties": 0
+        },
+        {
+          "a": "OpenHands",
+          "a_more": 1,
+          "a_summary": {
+            "cached_share": 0.676964,
+            "cached_tokens": 2270344320,
+            "cost_usd": 722.3075,
+            "input_tokens": 3353716630,
+            "median_run_cached_share": 0.569665,
+            "priced_runs": 282,
+            "runs": 282,
+            "uncached_tokens": 1083372310
+          },
+          "b": "openJiuwen",
+          "b_more": 281,
+          "b_summary": {
+            "cached_share": 0.977427,
+            "cached_tokens": 2954706304,
+            "cost_usd": 957.2834,
+            "input_tokens": 3022942212,
+            "median_run_cached_share": 0.942424,
+            "priced_runs": 282,
+            "runs": 282,
+            "uncached_tokens": 68235908
+          },
+          "tasks": 282,
+          "ties": 0
+        },
+        {
+          "a": "PI",
+          "a_more": 2,
+          "a_summary": {
+            "cached_share": 0.689756,
+            "cached_tokens": 1596718815,
+            "cost_usd": 544.3884,
+            "input_tokens": 2314903257,
+            "median_run_cached_share": 0.615861,
+            "priced_runs": 280,
+            "runs": 280,
+            "uncached_tokens": 718184442
+          },
+          "b": "openJiuwen",
+          "b_more": 278,
+          "b_summary": {
+            "cached_share": 0.977475,
+            "cached_tokens": 2950890688,
+            "cost_usd": 955.3293,
+            "input_tokens": 3018890988,
+            "median_run_cached_share": 0.942424,
+            "priced_runs": 280,
+            "runs": 280,
+            "uncached_tokens": 68000300
+          },
+          "tasks": 280,
+          "ties": 0
+        }
+      ],
+      "tasks": 282
+    },
+    {
+      "benchmarks": [
+        "ALE-CLI",
+        "TUA-Bench",
+        "Terminal-Bench 4"
+      ],
+      "by_harness": {
+        "Codex": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.570759,
+              "runs": 89
+            },
+            "TUA-Bench": {
+              "cached_share": 0.910174,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.957503,
+              "runs": 56
+            }
+          },
+          "cached_share": 0.700568,
+          "cached_tokens": 328611101,
+          "cost_usd": 662.6335,
+          "input_tokens": 469064113,
+          "median_run_cached_share": 0.829692,
+          "priced_runs": 148,
+          "runs": 265,
+          "uncached_tokens": 140453012
+        },
+        "DSH": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.521971,
+              "runs": 89
+            },
+            "TUA-Bench": {
+              "cached_share": 0.497138,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.534267,
+              "runs": 56
+            }
+          },
+          "cached_share": 0.52792,
+          "cached_tokens": 1123732763,
+          "cost_usd": 1913.373,
+          "input_tokens": 2128605997,
+          "median_run_cached_share": 0.470944,
+          "priced_runs": 265,
+          "runs": 265,
+          "uncached_tokens": 1004873234
+        },
+        "OpenHands": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.531331,
+              "runs": 89
+            },
+            "TUA-Bench": {
+              "cached_share": 0.494931,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.564352,
+              "runs": 56
+            }
+          },
+          "cached_share": 0.543997,
+          "cached_tokens": 277694139,
+          "cost_usd": 614.3927,
+          "input_tokens": 510469848,
+          "median_run_cached_share": 0.480234,
+          "priced_runs": 265,
+          "runs": 265,
+          "uncached_tokens": 232775709
+        },
+        "PI": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.56011,
+              "runs": 89
+            },
+            "TUA-Bench": {
+              "cached_share": 0.504585,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.577073,
+              "runs": 56
+            }
+          },
+          "cached_share": 0.56469,
+          "cached_tokens": 251133410,
+          "cost_usd": 560.6897,
+          "input_tokens": 444728183,
+          "median_run_cached_share": 0.502501,
+          "priced_runs": 265,
+          "runs": 265,
+          "uncached_tokens": 193594773
+        },
+        "openJiuwen": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.971633,
+              "runs": 89
+            },
+            "TUA-Bench": {
+              "cached_share": 0.955767,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.980801,
+              "runs": 56
+            }
+          },
+          "cached_share": 0.974702,
+          "cached_tokens": 627237348,
+          "cost_usd": 1153.9548,
+          "input_tokens": 643517032,
+          "median_run_cached_share": 0.930147,
+          "priced_runs": 265,
+          "runs": 265,
+          "uncached_tokens": 16279684
+        }
+      },
+      "common_tasks": 265,
+      "harnesses": [
+        "Codex",
+        "DSH",
+        "OpenHands",
+        "PI",
+        "openJiuwen"
+      ],
+      "left_out": {
+        "runs": [
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 1,
+            "harness": "Codex",
+            "why": "no usage (empty cells)"
+          },
+          {
+            "benchmark": "ALE-CLI",
+            "count": 9,
+            "harness": "DSH",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 5,
+            "harness": "DSH",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "ALE-CLI",
+            "count": 1,
+            "harness": "OpenHands",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 2,
+            "harness": "PI",
+            "why": "no usage (0 input tokens)"
+          }
+        ],
+        "tasks": 17
+      },
+      "model": "GPT-6 Astra",
+      "pairs": [
+        {
+          "a": "Codex",
+          "a_more": 264,
+          "a_summary": {
+            "cached_share": 0.700085,
+            "cached_tokens": 330474331,
+            "cost_usd": 667.2771,
+            "input_tokens": 472048667,
+            "median_run_cached_share": 0.829692,
+            "priced_runs": 150,
+            "runs": 267,
+            "uncached_tokens": 141574336
+          },
+          "b": "DSH",
+          "b_more": 3,
+          "b_summary": {
+            "cached_share": 0.527978,
+            "cached_tokens": 1147148220,
+            "cost_usd": 1950.7185,
+            "input_tokens": 2172719602,
+            "median_run_cached_share": 0.470975,
+            "priced_runs": 267,
+            "runs": 267,
+            "uncached_tokens": 1025571382
+          },
+          "tasks": 267,
+          "ties": 0
+        },
+        {
+          "a": "Codex",
+          "a_more": 274,
+          "a_summary": {
+            "cached_share": 0.686788,
+            "cached_tokens": 384415783,
+            "cost_usd": 772.5963,
+            "input_tokens": 559729866,
+            "median_run_cached_share": 0.827683,
+            "priced_runs": 163,
+            "runs": 280,
+            "uncached_tokens": 175314083
+          },
+          "b": "OpenHands",
+          "b_more": 6,
+          "b_summary": {
+            "cached_share": 0.543915,
+            "cached_tokens": 318440834,
+            "cost_usd": 692.7596,
+            "input_tokens": 585460858,
+            "median_run_cached_share": 0.483426,
+            "priced_runs": 280,
+            "runs": 280,
+            "uncached_tokens": 267020024
+          },
+          "tasks": 280,
+          "ties": 0
+        },
+        {
+          "a": "Codex",
+          "a_more": 254,
+          "a_summary": {
+            "cached_share": 0.685907,
+            "cached_tokens": 384999547,
+            "cost_usd": 773.1127,
+            "input_tokens": 561299592,
+            "median_run_cached_share": 0.824963,
+            "priced_runs": 163,
+            "runs": 280,
+            "uncached_tokens": 176300045
+          },
+          "b": "PI",
+          "b_more": 26,
+          "b_summary": {
+            "cached_share": 0.565167,
+            "cached_tokens": 290171140,
+            "cost_usd": 637.196,
+            "input_tokens": 513425605,
+            "median_run_cached_share": 0.505888,
+            "priced_runs": 280,
+            "runs": 280,
+            "uncached_tokens": 223254465
+          },
+          "tasks": 280,
+          "ties": 0
+        },
+        {
+          "a": "Codex",
+          "a_more": 28,
+          "a_summary": {
+            "cached_share": 0.686182,
+            "cached_tokens": 385639280,
+            "cost_usd": 775.1763,
+            "input_tokens": 562007006,
+            "median_run_cached_share": 0.826555,
+            "priced_runs": 164,
+            "runs": 281,
+            "uncached_tokens": 176367726
+          },
+          "b": "openJiuwen",
+          "b_more": 253,
+          "b_summary": {
+            "cached_share": 0.975995,
+            "cached_tokens": 751877190,
+            "cost_usd": 1345.0834,
+            "input_tokens": 770369983,
+            "median_run_cached_share": 0.93506,
+            "priced_runs": 281,
+            "runs": 281,
+            "uncached_tokens": 18492793
+          },
+          "tasks": 281,
+          "ties": 0
+        },
+        {
+          "a": "DSH",
+          "a_more": 116,
+          "a_summary": {
+            "cached_share": 0.531102,
+            "cached_tokens": 1207001708,
+            "cost_usd": 2054.0435,
+            "input_tokens": 2272638187,
+            "median_run_cached_share": 0.470975,
+            "priced_runs": 267,
+            "runs": 267,
+            "uncached_tokens": 1065636479
+          },
+          "b": "OpenHands",
+          "b_more": 150,
+          "b_summary": {
+            "cached_share": 0.544752,
+            "cached_tokens": 284214085,
+            "cost_usd": 625.3909,
+            "input_tokens": 521731099,
+            "median_run_cached_share": 0.48104,
+            "priced_runs": 267,
+            "runs": 267,
+            "uncached_tokens": 237517014
+          },
+          "tasks": 267,
+          "ties": 1
+        },
+        {
+          "a": "DSH",
+          "a_more": 71,
+          "a_summary": {
+            "cached_share": 0.528025,
+            "cached_tokens": 1141029608,
+            "cost_usd": 1939.2689,
+            "input_tokens": 2160940472,
+            "median_run_cached_share": 0.47096,
+            "priced_runs": 266,
+            "runs": 266,
+            "uncached_tokens": 1019910864
+          },
+          "b": "PI",
+          "b_more": 194,
+          "b_summary": {
+            "cached_share": 0.564513,
+            "cached_tokens": 252501601,
+            "cost_usd": 563.6407,
+            "input_tokens": 447291315,
+            "median_run_cached_share": 0.502515,
+            "priced_runs": 266,
+            "runs": 266,
+            "uncached_tokens": 194789714
+          },
+          "tasks": 266,
+          "ties": 1
+        },
+        {
+          "a": "DSH",
+          "a_more": 0,
+          "a_summary": {
+            "cached_share": 0.531155,
+            "cached_tokens": 1224298553,
+            "cost_usd": 2079.9393,
+            "input_tokens": 2304972662,
+            "median_run_cached_share": 0.471189,
+            "priced_runs": 268,
+            "runs": 268,
+            "uncached_tokens": 1080674109
+          },
+          "b": "openJiuwen",
+          "b_more": 268,
+          "b_summary": {
+            "cached_share": 0.975186,
+            "cached_tokens": 659487199,
+            "cost_usd": 1199.6053,
+            "input_tokens": 676268006,
+            "median_run_cached_share": 0.93025,
+            "priced_runs": 268,
+            "runs": 268,
+            "uncached_tokens": 16780807
+          },
+          "tasks": 268,
+          "ties": 0
+        },
+        {
+          "a": "OpenHands",
+          "a_more": 84,
+          "a_summary": {
+            "cached_share": 0.543921,
+            "cached_tokens": 317677385,
+            "cost_usd": 690.8429,
+            "input_tokens": 584051124,
+            "median_run_cached_share": 0.483141,
+            "priced_runs": 279,
+            "runs": 279,
+            "uncached_tokens": 266373739
+          },
+          "b": "PI",
+          "b_more": 194,
+          "b_summary": {
+            "cached_share": 0.565324,
+            "cached_tokens": 288802949,
+            "cost_usd": 634.2449,
+            "input_tokens": 510862473,
+            "median_run_cached_share": 0.505059,
+            "priced_runs": 279,
+            "runs": 279,
+            "uncached_tokens": 222059524
+          },
+          "tasks": 279,
+          "ties": 1
+        },
+        {
+          "a": "OpenHands",
+          "a_more": 0,
+          "a_summary": {
+            "cached_share": 0.544584,
+            "cached_tokens": 324197331,
+            "cost_usd": 701.8411,
+            "input_tokens": 595312375,
+            "median_run_cached_share": 0.483711,
+            "priced_runs": 281,
+            "runs": 281,
+            "uncached_tokens": 271115044
+          },
+          "b": "openJiuwen",
+          "b_more": 281,
+          "b_summary": {
+            "cached_share": 0.976148,
+            "cached_tokens": 758849018,
+            "cost_usd": 1353.6654,
+            "input_tokens": 777391179,
+            "median_run_cached_share": 0.93506,
+            "priced_runs": 281,
+            "runs": 281,
+            "uncached_tokens": 18542161
+          },
+          "tasks": 281,
+          "ties": 0
+        },
+        {
+          "a": "PI",
+          "a_more": 0,
+          "a_summary": {
+            "cached_share": 0.565167,
+            "cached_tokens": 290171140,
+            "cost_usd": 637.196,
+            "input_tokens": 513425605,
+            "median_run_cached_share": 0.505888,
+            "priced_runs": 280,
+            "runs": 280,
+            "uncached_tokens": 223254465
+          },
+          "b": "openJiuwen",
+          "b_more": 280,
+          "b_summary": {
+            "cached_share": 0.976014,
+            "cached_tokens": 748721099,
+            "cost_usd": 1338.8737,
+            "input_tokens": 767121401,
+            "median_run_cached_share": 0.934819,
+            "priced_runs": 280,
+            "runs": 280,
+            "uncached_tokens": 18400302
+          },
+          "tasks": 280,
+          "ties": 0
+        }
+      ],
+      "tasks": 282
+    },
+    {
+      "benchmarks": [
+        "ALE-CLI",
+        "TUA-Bench",
+        "Terminal-Bench 4"
+      ],
+      "by_harness": {
+        "DSH": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.577866,
+              "runs": 85
+            },
+            "TUA-Bench": {
+              "cached_share": 0.529414,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.681412,
+              "runs": 55
+            }
+          },
+          "cached_share": 0.655661,
+          "cached_tokens": 1137482557,
+          "cost_usd": 602.2279,
+          "input_tokens": 1734865089,
+          "median_run_cached_share": 0.51558,
+          "priced_runs": 260,
+          "runs": 260,
+          "uncached_tokens": 597382532
+        },
+        "OpenHands": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.584828,
+              "runs": 85
+            },
+            "TUA-Bench": {
+              "cached_share": 0.548876,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.636961,
+              "runs": 55
+            }
+          },
+          "cached_share": 0.620823,
+          "cached_tokens": 1115057102,
+          "cost_usd": 547.9185,
+          "input_tokens": 1796095572,
+          "median_run_cached_share": 0.523893,
+          "priced_runs": 260,
+          "runs": 260,
+          "uncached_tokens": 681038470
+        },
+        "PI": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.639071,
+              "runs": 85
+            },
+            "TUA-Bench": {
+              "cached_share": 0.54772,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.644213,
+              "runs": 55
+            }
+          },
+          "cached_share": 0.640591,
+          "cached_tokens": 1184633966,
+          "cost_usd": 556.5996,
+          "input_tokens": 1849282348,
+          "median_run_cached_share": 0.543117,
+          "priced_runs": 260,
+          "runs": 260,
+          "uncached_tokens": 664648382
+        },
+        "openJiuwen": {
+          "by_benchmark": {
+            "ALE-CLI": {
+              "cached_share": 0.96874,
+              "runs": 85
+            },
+            "TUA-Bench": {
+              "cached_share": 0.943427,
+              "runs": 120
+            },
+            "Terminal-Bench 4": {
+              "cached_share": 0.97698,
+              "runs": 55
+            }
+          },
+          "cached_share": 0.974376,
+          "cached_tokens": 1826371541,
+          "cost_usd": 888.1166,
+          "input_tokens": 1874401610,
+          "median_run_cached_share": 0.932742,
+          "priced_runs": 260,
+          "runs": 260,
+          "uncached_tokens": 48030069
+        }
+      },
+      "common_tasks": 260,
+      "harnesses": [
+        "DSH",
+        "OpenHands",
+        "PI",
+        "openJiuwen"
+      ],
+      "left_out": {
+        "runs": [
+          {
+            "benchmark": "ALE-CLI",
+            "count": 11,
+            "harness": "DSH",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 6,
+            "harness": "DSH",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "ALE-CLI",
+            "count": 1,
+            "harness": "OpenHands",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "ALE-CLI",
+            "count": 2,
+            "harness": "PI",
+            "why": "no usage (0 input tokens)"
+          },
+          {
+            "benchmark": "Terminal-Bench 4",
+            "count": 2,
+            "harness": "PI",
+            "why": "no usage (0 input tokens)"
+          }
+        ],
+        "tasks": 22
+      },
+      "model": "Kimi K3",
+      "pairs": [
+        {
+          "a": "DSH",
+          "a_more": 105,
+          "a_summary": {
+            "cached_share": 0.663896,
+            "cached_tokens": 1234489917,
+            "cost_usd": 644.7733,
+            "input_tokens": 1859461422,
+            "median_run_cached_share": 0.515791,
+            "priced_runs": 264,
+            "runs": 264,
+            "uncached_tokens": 624971505
+          },
+          "b": "OpenHands",
+          "b_more": 159,
+          "b_summary": {
+            "cached_share": 0.637887,
+            "cached_tokens": 1241147086,
+            "cost_usd": 600.1615,
+            "input_tokens": 1945714818,
+            "median_run_cached_share": 0.524469,
+            "priced_runs": 264,
+            "runs": 264,
+            "uncached_tokens": 704567732
+          },
+          "tasks": 264,
+          "ties": 0
+        },
+        {
+          "a": "DSH",
+          "a_more": 105,
+          "a_summary": {
+            "cached_share": 0.65554,
+            "cached_tokens": 1143923517,
+            "cost_usd": 605.5974,
+            "input_tokens": 1745008270,
+            "median_run_cached_share": 0.515661,
+            "priced_runs": 261,
+            "runs": 261,
+            "uncached_tokens": 601084753
+          },
+          "b": "PI",
+          "b_more": 156,
+          "b_summary": {
+            "cached_share": 0.64066,
+            "cached_tokens": 1197087854,
+            "cost_usd": 563.4446,
+            "input_tokens": 1868522295,
+            "median_run_cached_share": 0.543169,
+            "priced_runs": 261,
+            "runs": 261,
+            "uncached_tokens": 671434441
+          },
+          "tasks": 261,
+          "ties": 0
+        },
+        {
+          "a": "DSH",
+          "a_more": 1,
+          "a_summary": {
+            "cached_share": 0.66374,
+            "cached_tokens": 1240930877,
+            "cost_usd": 648.1429,
+            "input_tokens": 1869604603,
+            "median_run_cached_share": 0.515921,
+            "priced_runs": 265,
+            "runs": 265,
+            "uncached_tokens": 628673726
+          },
+          "b": "openJiuwen",
+          "b_more": 264,
+          "b_summary": {
+            "cached_share": 0.974536,
+            "cached_tokens": 1869032149,
+            "cost_usd": 909.7354,
+            "input_tokens": 1917867838,
+            "median_run_cached_share": 0.933171,
+            "priced_runs": 265,
+            "runs": 265,
+            "uncached_tokens": 48835689
+          },
+          "tasks": 265,
+          "ties": 0
+        },
+        {
+          "a": "OpenHands",
+          "a_more": 118,
+          "a_summary": {
+            "cached_share": 0.647668,
+            "cached_tokens": 1561970812,
+            "cost_usd": 762.991,
+            "input_tokens": 2411684290,
+            "median_run_cached_share": 0.525011,
+            "priced_runs": 277,
+            "runs": 277,
+            "uncached_tokens": 849713478
+          },
+          "b": "PI",
+          "b_more": 159,
+          "b_summary": {
+            "cached_share": 0.653669,
+            "cached_tokens": 1448969844,
+            "cost_usd": 664.8903,
+            "input_tokens": 2216671834,
+            "median_run_cached_share": 0.544636,
+            "priced_runs": 277,
+            "runs": 277,
+            "uncached_tokens": 767701990
+          },
+          "tasks": 277,
+          "ties": 0
+        },
+        {
+          "a": "OpenHands",
+          "a_more": 1,
+          "a_summary": {
+            "cached_share": 0.659063,
+            "cached_tokens": 1688060796,
+            "cost_usd": 815.234,
+            "input_tokens": 2561303536,
+            "median_run_cached_share": 0.525355,
+            "priced_runs": 281,
+            "runs": 281,
+            "uncached_tokens": 873242740
+          },
+          "b": "openJiuwen",
+          "b_more": 280,
+          "b_summary": {
+            "cached_share": 0.974617,
+            "cached_tokens": 2067870432,
+            "cost_usd": 1012.6949,
+            "input_tokens": 2121726336,
+            "median_run_cached_share": 0.935637,
+            "priced_runs": 281,
+            "runs": 281,
+            "uncached_tokens": 53855904
+          },
+          "tasks": 281,
+          "ties": 0
+        },
+        {
+          "a": "PI",
+          "a_more": 0,
+          "a_summary": {
+            "cached_share": 0.653614,
+            "cached_tokens": 1461423732,
+            "cost_usd": 671.7353,
+            "input_tokens": 2235911781,
+            "median_run_cached_share": 0.544982,
+            "priced_runs": 278,
+            "runs": 278,
+            "uncached_tokens": 774488049
+          },
+          "b": "openJiuwen",
+          "b_more": 278,
+          "b_summary": {
+            "cached_share": 0.974828,
+            "cached_tokens": 2080412128,
+            "cost_usd": 1014.7165,
+            "input_tokens": 2134132298,
+            "median_run_cached_share": 0.935695,
+            "priced_runs": 278,
+            "runs": 278,
+            "uncached_tokens": 53720170
+          },
+          "tasks": 278,
+          "ties": 0
+        }
+      ],
+      "tasks": 282
+    }
+  ],
+  "prefixwise": "0.19.0",
+  "repo": "yixuanli97/finding-the-right-fit",
+  "revision": "92ffbd7daf5ce7bc4b1e996e962a46ca52876820",
+  "runs_dropped": 120,
+  "runs_used": 6084,
+  "sha256": "83e9ad5c50cd71cd517bfe975ef8030babee49bfdadeba48eeee0952d1ca0b0d",
+  "version": 1
+}

@@ -1,0 +1,6 @@
+{
+  "harness": "any harness, through a gateway",
+  "log": "requests.jsonl",
+  "provenance": "synthetic fixture (benchmarks/traces/build.py): one OpenAI chat conversation from a gateway's request log: hits, a time written into the system prompt",
+  "source": "gateway"
+}

@@ -658,6 +658,10 @@ The tier is in the evidence text; it is not a separate field.
   the cache-read rate, from a dated price table (the input rate when the request's usage does not say
   what was paid). With no usage on the previous turn, nothing is avoidable: how much was reusable is
   not known.
+- **The score** (`prefixwise check`, `check.Score`): per request `avoidable / prompt_curr`, per run
+  `sum(avoidable) / sum(prompt)`. The avoidable tokens above, with `evicted`, `routing_miss` and
+  `ttl_expired` set to 0 by name (`check.NOT_COUNTED`), so no rule or edge can count the serving side's
+  misses against the prompts; `unknown` is reported apart (`unexplained_share`), not counted.
 - **The bill** of every priced request is split into cache reads, new input, cache writes and output.
 - The prediction is checked: when a fix is turned on, the saving realised is measured against the
   saving predicted (97.5% on vLLM and 99.9% on Claude for `canonical_tools`; 106.8% for

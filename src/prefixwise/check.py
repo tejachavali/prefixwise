@@ -34,6 +34,11 @@ read from `.prefixwise-baseline.json` when present), affected share of this run'
 per month on that model x its mean reusable prefix tokens x what a miss costs above a hit per token
 (`PriceTable.miss_rate`). Without one, tokens only. Never an invented price.
 
+Beside the gate, a score of how cache-friendly the run's prompts were (`Score`, `RequestScore`): per
+request, its avoidable tokens over its prompt tokens, and for the run the same two sums divided. Lower
+is better; 0 is a run in which nothing provably reusable was sent again. Prefixwise only computes it:
+a CI lint can set its own threshold, a training run can use its negative as a reward term.
+
 Exit codes: 0 pass, 2 a gated cause found and not allowed, 1 the run itself failed (the agent
 command exited non-zero and nothing was found).
 """
@@ -105,6 +110,106 @@ class Projection:
     note: str | None = None
 
 
+# -- the cache-friendliness score --------------------------------------------------------
+#
+# What counts against the prompts is the ledger's avoidable tokens and nothing else: the prefix the
+# previous turn could have served and this one did not read, on a verdict that says the miss was waste
+# (legit False: ledger.avoidable_for_turn). A legitimate change (a first write, a model switch, a new tool,
+# a compaction) and an undetermined one (unknown) have none, so they cost the score nothing, and an
+# appended turn is never counted. The serving side's causes below are kept out by name as well, whatever a
+# row says, so a later rule or another edge's rows cannot move them into it: an engine that evicted the
+# prefix, a router that sent the turn to another replica, a cache entry that outlived its lifetime were
+# not the prompt's doing. (Why an engine evicted, and whether a session's own growth did it, is #359's
+# eviction reasons: when an eviction carries one, the reasons that are the harness's can be counted.)
+NOT_COUNTED = frozenset({"evicted", "routing_miss", "ttl_expired"})
+
+
+def _share(part: int, whole: int) -> float | None:
+    return round(part / whole, 6) if whole else None
+
+
+@dataclass
+class RequestScore:
+    """One judged request's score: avoidable_tokens / prompt_tokens (None with no prompt tokens)."""
+    scenario: str
+    turn: int  # 1-based, within its scenario, as a Finding's
+    model: str
+    cause: str
+    prompt_tokens: int
+    cached_tokens: int
+    avoidable_tokens: int  # 0 for a cause in NOT_COUNTED, whatever the row said
+    score: float | None
+
+
+@dataclass
+class Score:
+    """The run's score and what it stands on. Sums over the judged requests (failed ones have no tokens)."""
+    requests: int = 0
+    prompt_tokens: int = 0
+    cached_tokens: int = 0
+    avoidable_tokens: int = 0
+    misses: int = 0            # requests with a cause other than none
+    avoidable_misses: int = 0  # of them, those with avoidable tokens counted
+    # Uncached tokens on `unknown` rows: misses nothing explained, so neither counted nor excused. A score
+    # of 0 beside a large share here says the evidence was thin (a log without the prompt), not that the
+    # prompts were clean.
+    unexplained_tokens: int = 0
+    not_counted_tokens: dict = field(default_factory=dict)  # NOT_COUNTED cause -> its uncached tokens
+    uncached_by_cause: dict = field(default_factory=dict)   # every miss's cause -> uncached tokens (top causes)
+    requests_scored: list[RequestScore] = field(default_factory=list)
+
+    def add(self, scenario: str, turn: int, model: str, row: dict) -> None:
+        cause = str(row.get("cause"))
+        prompt, cached = int(row.get("prompt_tokens") or 0), int(row.get("cached_tokens") or 0)
+        avoidable = 0 if cause in NOT_COUNTED else max(0, int(row.get("avoidable_tokens") or 0))
+        uncached = max(0, prompt - cached)
+        self.requests += 1
+        self.prompt_tokens += prompt
+        self.cached_tokens += cached
+        self.avoidable_tokens += avoidable
+        if cause != "none":
+            self.misses += 1
+            self.avoidable_misses += avoidable > 0
+            self.uncached_by_cause[cause] = self.uncached_by_cause.get(cause, 0) + uncached
+        if cause == "unknown":
+            self.unexplained_tokens += uncached
+        if cause in NOT_COUNTED:
+            self.not_counted_tokens[cause] = self.not_counted_tokens.get(cause, 0) + uncached
+        self.requests_scored.append(RequestScore(scenario, turn, model, cause, prompt, cached, avoidable,
+                                                 _share(avoidable, prompt)))
+
+    @property
+    def avoidable_share(self) -> float | None:
+        """The run's score: avoidable tokens / prompt tokens, token-weighted (a long request weighs more)."""
+        return _share(self.avoidable_tokens, self.prompt_tokens)
+
+    @property
+    def hit_rate(self) -> float | None:
+        return _share(self.cached_tokens, self.prompt_tokens)
+
+    @property
+    def avoidable_miss_share(self) -> float | None:
+        return _share(self.avoidable_misses, self.misses)
+
+    @property
+    def unexplained_share(self) -> float | None:
+        return _share(self.unexplained_tokens, self.prompt_tokens)
+
+    def top_causes(self, n: int = 3) -> list[tuple[str, int]]:
+        """The misses' causes by uncached tokens, most first (ties by name, so the order is reproducible)."""
+        return sorted(((c, t) for c, t in self.uncached_by_cause.items() if t), key=lambda x: (-x[1], x[0]))[:n]
+
+    def to_dict(self) -> dict:
+        return {"avoidable_share": self.avoidable_share, "hit_rate": self.hit_rate,
+                "avoidable_miss_share": self.avoidable_miss_share, "unexplained_share": self.unexplained_share,
+                "requests": self.requests, "prompt_tokens": self.prompt_tokens, "cached_tokens": self.cached_tokens,
+                "avoidable_tokens": self.avoidable_tokens, "misses": self.misses,
+                "avoidable_misses": self.avoidable_misses, "unexplained_tokens": self.unexplained_tokens,
+                "not_counted": sorted(NOT_COUNTED),
+                "not_counted_tokens": dict(sorted(self.not_counted_tokens.items())),
+                "top_causes": [{"cause": c, "uncached_tokens": t} for c, t in self.top_causes()]}
+
+
 @dataclass
 class Report:
     fail_on: tuple
@@ -120,6 +225,7 @@ class Report:
     agent_exit: int | None = None
     reached: int = 0             # rows of this run, failed requests included
     allow_empty: bool = False    # --allow-empty: a run that judged no request passes
+    score: Score = field(default_factory=Score)  # how cache-friendly the run's prompts were (not gated)
 
     @property
     def failing(self) -> list[Finding]:
@@ -143,7 +249,9 @@ class Report:
                             "allowed": sum(f.allowed for f in self.findings), "agent_exit": self.agent_exit,
                             "mock": self.mock, "nothing_checked": self.nothing_checked},
                 "findings": [asdict(f) for f in self.findings], "warnings": list(self.warnings),
-                "projections": [asdict(p) for p in self.projections]}
+                "projections": [asdict(p) for p in self.projections],
+                "score": self.score.to_dict(),
+                "request_scores": [asdict(r) for r in self.score.requests_scored]}
 
 
 # -- the allow-list ----------------------------------------------------------------------
@@ -210,6 +318,7 @@ def judge(rows: list[dict], fail_on: tuple, allow: list[dict] | None = None, moc
             continue  # no verdict: a failed request
         rep.requests += 1
         model = str(r.get("model") or "unknown")
+        rep.score.add(scenario, turns[scenario], model, r)
         lane = (scenario, model)
         if lane in seen and r["cause"] not in _NOT_ELIGIBLE:
             rep.eligible += 1
@@ -433,6 +542,12 @@ def render(rep: Report) -> str:
             f"{rep.requests} requests{mock}")
     if rep.agent_exit:
         tail += f"; the command exited {rep.agent_exit}"
+    sc = rep.score
+    if sc.prompt_tokens:  # (on the verdict line, which a CI log is read by, and which is kept last)
+        unexplained = f", {sc.unexplained_share:.1%} unexplained" if sc.unexplained_tokens else ""
+        tail += (f". Score: {sc.avoidable_share:.1%} of prompt tokens avoidable ({sc.avoidable_tokens:,} of "
+                 f"{sc.prompt_tokens:,}; {sc.avoidable_misses} of {sc.misses} misses), hit rate {sc.hit_rate:.1%}"
+                 f"{unexplained}")
     verdict = {0: "PASS", 1: "RUN FAILED" if rep.agent_exit else "NOTHING CHECKED", 2: "FAIL"}[rep.exit_code]
     lines.append(f"{verdict}: {tail}")
     return "\n".join(lines)
@@ -464,6 +579,7 @@ def rows_from_bodies(files: list[str], provider: str | None = None) -> list[dict
 
 
 
-__all__ = ["DEFAULT_FAIL_ON", "STRICT_EXTRA", "BASELINE_FILE", "Finding", "Projection", "Report", "VolatileWatch",
+__all__ = ["DEFAULT_FAIL_ON", "STRICT_EXTRA", "BASELINE_FILE", "NOT_COUNTED", "Finding", "Projection", "Report",
+           "RequestScore", "Score", "VolatileWatch",
            "parse_fail_on", "load_allow", "allowed", "rows_since", "judge", "baseline_from_ledger", "load_baseline",
            "project", "render", "rows_from_bodies"]

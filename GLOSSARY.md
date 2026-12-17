@@ -1,7 +1,7 @@
 # Prefixwise
 
 Prefixwise explains why an LLM request missed the provider's prompt cache and what the miss cost. These are the words
-it uses for who sent a request and where it was seen.
+it uses for who sent a request, where it was seen, and how cache-friendly its prompts were.
 
 ## Where a request is seen
 
@@ -41,6 +41,14 @@ _Avoid_: Rust SDK, Rust client, agent
 One request, its response and its clock, with the **Turn record** the proxy made of it, byte for byte. Every other
 **Edge** must make the same record from the same turn.
 _Avoid_: golden file, snapshot
+
+## How cache-friendly prompts were
+
+**Score**:
+Avoidable tokens over prompt tokens, per request and per run, from `prefixwise check`; lower is better. Only waste
+counts: an eviction, a routing miss or an expiry never does, nor a legitimate change. A tool for a threshold or a reward
+term, not a ranking of harnesses.
+_Avoid_: grade, rating, cache score (a hit rate is something else)
 
 ## Who a request belongs to
 

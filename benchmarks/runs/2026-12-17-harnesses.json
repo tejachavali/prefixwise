@@ -1,0 +1,140 @@
+{
+  "prefixwise": "0.19.0",
+  "results": [
+    {
+      "counted_causes": [],
+      "harness": "Claude Code",
+      "imported": 8,
+      "name": "claude-code-fixture",
+      "provenance": "synthetic fixture (benchmarks/traces/build.py): one session: hits, an expiry after an idle hour, a compaction, one miss the log does not explain",
+      "score": {
+        "avoidable_miss_share": 0.0,
+        "avoidable_misses": 0,
+        "avoidable_share": 0.0,
+        "avoidable_tokens": 0,
+        "cached_tokens": 67500,
+        "hit_rate": 0.550796,
+        "misses": 4,
+        "not_counted": [
+          "evicted",
+          "routing_miss",
+          "ttl_expired"
+        ],
+        "not_counted_tokens": {
+          "ttl_expired": 21050
+        },
+        "prompt_tokens": 122550,
+        "requests": 8,
+        "top_causes": [
+          {
+            "cause": "ttl_expired",
+            "uncached_tokens": 21050
+          },
+          {
+            "cause": "first_write",
+            "uncached_tokens": 20050
+          },
+          {
+            "cause": "unknown",
+            "uncached_tokens": 6300
+          }
+        ],
+        "unexplained_share": 0.051408,
+        "unexplained_tokens": 6300
+      },
+      "sessions": 1,
+      "source": "claude-code",
+      "trace": "benchmarks/traces/claude-code-fixture/projects",
+      "version": "0.0.0-fixture"
+    },
+    {
+      "counted_causes": [
+        "tool_reserialize"
+      ],
+      "harness": "Codex",
+      "imported": 6,
+      "name": "codex-fixture",
+      "provenance": "synthetic fixture (benchmarks/traces/build.py): one thread: hits, the same dynamic tools sent in another order, a compaction",
+      "score": {
+        "avoidable_miss_share": 0.333333,
+        "avoidable_misses": 1,
+        "avoidable_share": 0.197161,
+        "avoidable_tokens": 12500,
+        "cached_tokens": 30500,
+        "hit_rate": 0.481073,
+        "misses": 3,
+        "not_counted": [
+          "evicted",
+          "routing_miss",
+          "ttl_expired"
+        ],
+        "not_counted_tokens": {},
+        "prompt_tokens": 63400,
+        "requests": 6,
+        "top_causes": [
+          {
+            "cause": "tool_reserialize",
+            "uncached_tokens": 13000
+          },
+          {
+            "cause": "first_write",
+            "uncached_tokens": 12000
+          },
+          {
+            "cause": "compaction_rewrite",
+            "uncached_tokens": 6000
+          }
+        ],
+        "unexplained_share": 0.0,
+        "unexplained_tokens": 0
+      },
+      "sessions": 1,
+      "source": "codex",
+      "trace": "benchmarks/traces/codex-fixture",
+      "version": "0.0.0-fixture"
+    },
+    {
+      "counted_causes": [
+        "volatile_system"
+      ],
+      "harness": "any harness, through a gateway",
+      "imported": 4,
+      "name": "gateway-fixture",
+      "provenance": "synthetic fixture (benchmarks/traces/build.py): one OpenAI chat conversation from a gateway's request log: hits, a time written into the system prompt",
+      "score": {
+        "avoidable_miss_share": 0.5,
+        "avoidable_misses": 1,
+        "avoidable_share": 0.242424,
+        "avoidable_tokens": 3200,
+        "cached_tokens": 6272,
+        "hit_rate": 0.475152,
+        "misses": 2,
+        "not_counted": [
+          "evicted",
+          "routing_miss",
+          "ttl_expired"
+        ],
+        "not_counted_tokens": {},
+        "prompt_tokens": 13200,
+        "requests": 4,
+        "top_causes": [
+          {
+            "cause": "volatile_system",
+            "uncached_tokens": 3400
+          },
+          {
+            "cause": "first_write",
+            "uncached_tokens": 3000
+          }
+        ],
+        "unexplained_share": 0.0,
+        "unexplained_tokens": 0
+      },
+      "sessions": 1,
+      "source": "gateway",
+      "trace": "benchmarks/traces/gateway-fixture/requests.jsonl",
+      "version": "fixture-agent/0.0.0-fixture"
+    }
+  ],
+  "version": 1
+}
