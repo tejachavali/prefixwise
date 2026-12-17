@@ -239,3 +239,56 @@ def test_no_waste_says_what_the_text_says(tmp_path):
     text = render_text(findings(led))
     line = next(x for x in text.splitlines() if x.startswith("No avoidable waste found"))
     assert line.replace("'", "&#x27;") in render(led)
+
+
+def test_no_waste_with_only_shed_turns_unjudged_says_what_the_text_says(tmp_path):
+    """From the review of #279: turns an edge shed under load are not judged, like those with no cached tokens
+    reported, so with only those among the unknown rows the page says "in the prompts", as `prefixwise report`
+    does, not "among the misses whose cause is known" (findings.no_waste_line, which both call)."""
+    from test_shed import _wire
+
+    from prefixwise.collector import Collector
+    from prefixwise.findings import findings, render as render_text
+    from prefixwise.pricing import PriceTable
+
+    path = str(tmp_path / "l.db")
+    p = PrefixwiseProxy(ledger_path=path, mock=True, fixes=(), engine="", kv_events="", otel="", collector_url="")
+    msgs = []
+    for i in range(3):
+        msgs = [*msgs, {"role": "user", "content": f"q {i}"}]
+        p.handle("openai", {"model": "gpt-5", "messages": [{"role": "system", "content": "You are careful. " * 300},
+                                                          *msgs]}, {"x-prefixwise-session-id": "s"})
+        msgs = [*msgs, {"role": "assistant", "content": f"a {i}"}]
+    p.close()
+    led = Ledger(path)
+    Collector(led, PriceTable.load()).ingest_many([_wire(rid="shed-1", shed=0.5)])
+    led.flush()
+    f = findings(led)
+    assert f["shed_under_load"] == 1 and not f.get("cache_not_reported")
+    text = render_text(f)
+    line = next(x for x in text.splitlines() if x.startswith("No avoidable waste found"))
+    assert line.startswith("No avoidable waste found in the prompts."), line
+    # The page's own section, not the text report it also carries.
+    from prefixwise.html_report import _causes
+    assert line.replace("'", "&#x27;") in _causes(f)
+    assert "whose cause is known" not in _causes(f)
+
+
+def test_a_detail_with_advice_gives_it_on_the_page_as_in_the_text(tmp_path):
+    """From the review of #279: under an avoidable cause, a detail that has its own advice (findings.DETAIL_FIX)
+    gives it on the page, in the text report's words ("For those: ...")."""
+    from prefixwise.findings import DETAIL_FIX, findings, render as render_text
+    from prefixwise.html_report import _causes
+
+    path = str(tmp_path / "l.db")
+    _openai_turns(path)
+    f = findings(Ledger(path))
+    assert f["waste"]
+    detail = "volatile_prefix_at_start"
+    f["waste"][0]["details"] = [{"detail": detail, "requests": 2, "what": "another session had the same prefix"}]
+    advice = f"For those: {DETAIL_FIX[detail]}"
+    assert f"     {advice}" in render_text(f).splitlines()
+    assert advice.replace("'", "&#x27;") in _causes(f)
+    # A detail with no advice of its own adds no line.
+    f["waste"][0]["details"] = [{"detail": "not_a_detail", "requests": 2, "what": "x"}]
+    assert "For those:" not in _causes(f)

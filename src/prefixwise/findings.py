@@ -764,6 +764,20 @@ def _not_judged(f: dict) -> int:
     return (f.get("cache_not_reported") or 0) + (f.get("shed_under_load") or 0)
 
 
+def no_waste_line(f: dict) -> str:
+    """What the report says when nothing is avoidable, in its three cases, with its expiry note: one sentence for
+    `prefixwise report` and the HTML page alike. Misses of unknown cause beyond the rows not judged
+    (`_not_judged`: no cached tokens reported, or shed under load) leave waste possible among them."""
+    unexplained = sum(u.get("requests") or 0 for u in f.get("unexplained") or [])
+    if unexplained > _not_judged(f):
+        text = "No avoidable waste found among the misses whose cause is known."
+    elif unexplained:
+        text = "No avoidable waste found in the prompts."
+    else:
+        text = "No avoidable waste found: every miss had a legitimate cause."
+    return text + _expiry_note(f, f["summary"])
+
+
 def unexplained_share(ledger, since: float | None = None, until: float | None = None) -> dict | None:
     """The misses whose cause is not known, as a share of all misses and of the prompt tokens the
     misses left uncached; None when there are none.
@@ -948,12 +962,8 @@ f"{n:,} request{'' if n == 1 else 's'} on {m} (recorded before the table of {sin
             ceiling = ceiling_line(s)
             if ceiling:
                 lines.append(ceiling)
-        elif f["unexplained"] and sum(u["requests"] for u in f["unexplained"]) > _not_judged(f):
-            lines.append("No avoidable waste found among the misses whose cause is known." + _expiry_note(f, s))
-        elif f["unexplained"]:
-            lines.append("No avoidable waste found in the prompts." + _expiry_note(f, s))
         else:
-            lines.append("No avoidable waste found: every miss had a legitimate cause." + _expiry_note(f, s))
+            lines.append(no_waste_line(f))
     blind = f.get("cache_not_reported") or 0
     if blind:
         lines.append(f"This server does not report cached tokens ({_req(blind)} with an unchanged prompt): Ollama "

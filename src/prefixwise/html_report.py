@@ -126,18 +126,10 @@ def _bill(f: dict) -> str:
 
 
 def _no_waste(f: dict) -> str:
-    """The sentence `render` says when nothing is avoidable, in its three cases, with its expiry note."""
-    from .findings import _expiry_note
+    """The sentence `render` says when nothing is avoidable: the text report's own (findings.no_waste_line)."""
+    from .findings import no_waste_line
 
-    s = f["summary"]
-    unexplained = sum(u.get("requests") or 0 for u in f.get("unexplained") or [])
-    if unexplained > (f.get("cache_not_reported") or 0):
-        text = "No avoidable waste found among the misses whose cause is known."
-    elif unexplained:
-        text = "No avoidable waste found in the prompts."
-    else:
-        text = "No avoidable waste found: every miss had a legitimate cause."
-    return text + _expiry_note(f, s)
+    return no_waste_line(f)
 
 
 def _waits(f: dict) -> str:
@@ -164,6 +156,7 @@ def _waits(f: dict) -> str:
 
 
 def _causes(f: dict, command: str = "serve") -> str:
+    from .findings import DETAIL_FIX
     from .fixes import FIX_WHERE
 
     waste, expected = f.get("waste") or [], f.get("expected") or []
@@ -195,6 +188,9 @@ def _causes(f: dict, command: str = "serve") -> str:
                           if c.get("proxy_fix") else "")
                        + "".join(f'<p class="detail"><code>{_e(d.get("detail"))}</code> {_n(d.get("requests"), "request")}: '
                                  f'{_e(d.get("what"))}</p>'
+                                 # the text report's advice for that detail, in the same words
+                                 + (f'<p class="detail fix">For those: {_e(DETAIL_FIX[d["detail"]])}</p>'
+                                    if d.get("detail") in DETAIL_FIX else "")
                                  for d in c.get("details") or [] if isinstance(d, dict))
                        + "</div>")
         if any(c.get("proxy_fix") for c in waste):
