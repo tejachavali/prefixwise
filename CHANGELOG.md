@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.18.0: 2026-12-17
+
+vLLM replicas that come and go: `--kv-events dns+tcp://NAME:PORT` follows every replica behind a Kubernetes headless Service as an autoscaler adds and removes pods, and keeps confirming routing misses from their KV events; a replica whose events never connect is named and, after 30 seconds, judged without; and pods that share one collector no longer read a turn served elsewhere as an eviction. Also: the advice for a date or id already at the end of the system prompt (#251), new prices, and the GUIDE on LangChain and LangSmith Gateway.
 
 **Before you upgrade** (from 0.17.0):
 
