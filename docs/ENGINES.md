@@ -204,12 +204,12 @@ prefixwise serve --upstream http://router:8080 --engine vllm \
   | AIBrix gateway | **yes** | forwards the raw body; edits single keys in place (priority, P/D `max_tokens`/`stream`) |
   | SGLang model gateway, current (`smg-project/smg`) | **yes** | its typed request keeps unknown fields (tested) |
   | SGLang model gateway, the older copy in the sglang repo | **no** | re-serializes a typed request without unknown fields, in every mode (tested): no claim behind it |
-  | NVIDIA Dynamo | **no** | its vLLM worker takes the session from `x-dynamo-session-id` / agent headers, not the body (`components/src/dynamo/vllm/handlers.py`): no claim behind it |
+  | NVIDIA Dynamo (`--engine dynamo`) | **`vllm_xargs` only** | its frontend refuses a body `session_id` (HTTP 400) and passes `vllm_xargs`; its vLLM worker hands vLLM the session it reads from headers (`x-dynamo-session-id`, then Claude Code's, Codex's `thread-id`, `x-session-id`, `x-session-affinity`; `lib/frontend/protocols/src/agents.rs`). Prefixwise joins on that session; with none, no claim, unless `--dynamo-session-header` (`PREFIXWISE_DYNAMO_SESSION_HEADER`), which pins sessions when Dynamo's session affinity is on. Live on Dynamo 1.7.1 with two real vLLM 0.33.0 workers (Colab L4): a session moved to the other worker confirmed as a routing miss 5/5, no false claim ([record](../experiments/e_dynamo/runs/2026-12-17-colab-l4-dynamo.md)) |
 
-  Prefixwise never sends a session header itself, and passes the client's routing keys through
+  Prefixwise never sends a session header itself (unless asked: `--dynamo-session-header`), and passes the client's routing keys through
   unchanged: `x-session-id` (llm-d, AIBrix, sgl-router's session-aware policy), `x-sgl-routing-key`
   (sgl-router's sticky policy), `x-smg-routing-key` and `x-smg-target-worker` (SGLang Model
-  Gateway), `x-dynamo-session-id` (Dynamo) and `x-data-parallel-rank` (vLLM and SGLang pin a rank
+  Gateway), `x-dynamo-session-id` (Dynamo; to a self-hosted engine also the other headers Dynamo routes and names a session by: Claude Code's `x-claude-code-*`, `x-session-affinity`, `x-dynamo-*`) and `x-data-parallel-rank` (vLLM and SGLang pin a rank
   by it). To a self-hosted engine (`--engine` set or detected), also `x-forwarded-for` and `cookie`,
   which the Gateway's consistent hashing falls back to when no routing key is sent; never to a
   hosted API. A router with its own header name (sgl-router `--session-id-header`), or the Gateway

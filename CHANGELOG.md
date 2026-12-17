@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.19.0: 2026-12-17
+
+NVIDIA Dynamo: `--engine dynamo` confirms routing misses and evictions behind Dynamo's frontend from its vLLM workers' KV events, keyed on the session Dynamo reads from request headers. Claude Code's session headers, `x-session-affinity` and `x-dynamo-*` now reach a self-hosted engine.
+
+**Before you upgrade** (from 0.18.0):
+
+- **More request headers reach a self-hosted engine** (vLLM, SGLang, Dynamo or a router in front of them): `x-claude-code-*`, `x-session-affinity`, `x-dynamo-*`. Before, they were dropped. A router that pins sessions on one of them (Dynamo with session affinity) now sees what the client sent, as without Prefixwise. Nothing changes toward a hosted API.
+
+**New:**
+
+- **NVIDIA Dynamo** (`--engine dynamo`, never detected): KV events from Dynamo's vLLM workers confirm evictions and routing misses behind Dynamo's frontend. Dynamo refuses a body `session_id` (HTTP 400) and passes `vllm_xargs`, so Prefixwise sends `vllm_xargs: {"kv_cache_report_mode": "full"}` and joins on the session Dynamo reads from the request's headers: `x-dynamo-session-id`, then Claude Code's, Codex's `thread-id`, `x-session-id`, `x-session-affinity` (to a self-hosted engine these now all pass upstream, with `x-claude-code-*` and `x-dynamo-*`; before, Claude Code's and `x-session-affinity` were dropped, so Dynamo routed those sessions without them). A header value Dynamo cannot read (non-ASCII) is skipped, as Dynamo skips it. A request with none gets no engine claim; `--dynamo-session-header` (`PREFIXWISE_DYNAMO_SESSION_HEADER`) sends Prefixwise's own session as `x-dynamo-session-id` instead, which pins sessions to a worker when Dynamo's session affinity is on, so it is off by default. Give the workers' KV events with `--kv-events` (their `--kv-events-config` endpoints, or `dns+tcp://` for a headless Service); `auto` is refused. The upstream is judged as several caches: an eviction is never inferred. Live on Dynamo 1.7.1 with two real vLLM 0.33.0 workers on a Colab L4: a session Dynamo sent to the other worker was confirmed as a routing miss 5 of 5 times, with no false claim on turns that stayed or carried no session header ([record](experiments/e_dynamo/runs/2026-12-17-colab-l4-dynamo.md)).
+
 ## 0.18.0: 2026-12-17
 
 vLLM replicas that come and go: `--kv-events dns+tcp://NAME:PORT` follows every replica behind a Kubernetes headless Service as an autoscaler adds and removes pods, and keeps confirming routing misses from their KV events; a replica whose events never connect is named and, after 30 seconds, judged without; and pods that share one collector no longer read a turn served elsewhere as an eviction. Also: the advice for a date or id already at the end of the system prompt (#251), new prices, and the GUIDE on LangChain and LangSmith Gateway.

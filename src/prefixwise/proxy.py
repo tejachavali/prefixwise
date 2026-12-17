@@ -383,10 +383,34 @@ PASSTHROUGH_HEADERS = ("authorization", "x-api-key", "anthropic-version", "anthr
                        "x-sgl-routing-key", "x-data-parallel-rank",
                        # NVIDIA Dynamo's vLLM worker takes the session from it.
                        "x-dynamo-session-id")
+# NVIDIA Dynamo's frontend names a request's session from these headers, first match wins
+# (ai-dynamo/dynamo lib/frontend/protocols/src/agents.rs): its own, then Claude Code (a subagent's id
+# before the session's), Codex, OpenCode, a generic affinity key. Its vLLM worker hands that session to
+# vLLM, which stamps it on the KV events. A body session_id it refuses.
+DYNAMO_SESSION_HEADERS = ("x-dynamo-session-id", "x-claude-code-agent-id", "x-claude-code-session-id",
+                          "thread-id", "x-session-id", "x-session-affinity")
+
+
+def dynamo_session(headers: dict) -> str | None:
+    """The session Dynamo reads from these (lowercased) request headers, or None. A Claude Code agent id
+    counts only beside its session id, as in Dynamo."""
+    for name in DYNAMO_SESSION_HEADERS:
+        value = (headers.get(name) or "").strip()
+        if not (value.isascii() and value.isprintable()):  # Dynamo's to_str() fails on these: it reads the next
+            continue
+        if value and (name != "x-claude-code-agent-id" or (headers.get("x-claude-code-session-id") or "").strip()):
+            return value
+    return None
+
+
 # SGLang Model Gateway's consistent hashing, with no routing key, hashes the authorization, then
 # x-forwarded-for, then the cookie. Passed to a self-hosted engine (or its router) only: to a hosted
 # API they could carry a login cookie or an internal address meant for Prefixwise's own ingress.
 ENGINE_ONLY_HEADERS = ("x-forwarded-for", "cookie")
+# Also to a self-hosted engine only: the session and affinity headers NVIDIA Dynamo routes and names a session
+# by (DYNAMO_SESSION_HEADERS, Claude Code's x-claude-code-*, its own x-dynamo-*). Dropping them would leave
+# Dynamo with no session (no claim) and change its session-affinity routing.
+ENGINE_ONLY_PREFIXES = ("x-claude-code-", "x-dynamo-")
 # Cookie names reserved for Prefixwise's own credentials, never forwarded: pw_*, and the same behind the browser's
 # __Host- and __Secure- prefixes (__Host-pw_session).
 RESERVED_COOKIE = re.compile(r"(?:__host-|__secure-)?pw_", re.IGNORECASE)
@@ -942,11 +966,17 @@ class PrefixwiseProxy:
         # Providers the engine serves (None: all). `prefixwise run` sets it when only one of the agent's
         # base URLs is the engine, so hosted traffic through the same proxy is not judged as an engine's.
         self.engine_providers: set[str] | None = None
-        if self.engine not in (None, "vllm", "sglang"):
-            raise ValueError(f"unknown engine {self.engine!r}: expected vllm or sglang")
+        if self.engine not in (None, "vllm", "sglang", "dynamo"):
+            raise ValueError(f"unknown engine {self.engine!r}: expected vllm, sglang or dynamo")
         kv_events = (kv_events if kv_events is not None else os.environ.get("PREFIXWISE_KV_EVENTS")) or None
-        if kv_events and self.engine not in ("vllm", "sglang"):
-            raise ValueError("--kv-events needs --engine vllm or --engine sglang")
+        if kv_events and self.engine not in ("vllm", "sglang", "dynamo"):
+            raise ValueError("--kv-events needs --engine vllm, sglang or dynamo")
+        if kv_events == "auto" and self.engine == "dynamo":
+            raise ValueError("--kv-events auto is not supported with --engine dynamo: list each vLLM worker's "
+                             "--kv-events-config endpoint, or dns+tcp://NAME:PORT for a headless Service")
+        # Dynamo: send x-dynamo-session-id when the client sent no session header Dynamo reads. Off by default:
+        # with Dynamo's session affinity on (--router-session-affinity-ttl-secs) it pins the session to a worker.
+        self.dynamo_session_header = os.environ.get("PREFIXWISE_DYNAMO_SESSION_HEADER", "").lower() in ("1", "true", "yes")
         if full_attention is None:
             full_attention = os.environ.get("PREFIXWISE_FULL_ATTENTION", "").lower() in ("1", "true", "yes")
         self.engine_events = None
@@ -956,11 +986,13 @@ class PrefixwiseProxy:
         # /server_info showed --enable-session-radix-cache: a body session_id then decides eviction order.
         self.sglang_session_radix = False
         self._unprotected_warned = False
-        self.engine_caches = 1  # KV caches behind the upstream, as far as known (data-parallel ranks, replicas)
+        # KV caches behind the upstream, as far as known (data-parallel ranks, replicas). Dynamo is a router:
+        # its workers' caches are several, so an eviction is never inferred there.
+        self.engine_caches = 2 if self.engine == "dynamo" else 1
         self._kv_auto = kv_events == "auto"
         endpoints = [e.strip() for e in kv_events.split(",") if e.strip()] if kv_events and not self._kv_auto else []
         dns = [_dns_name(e) for e in endpoints if e.startswith("dns+")]
-        if dns and self.engine != "vllm":
+        if dns and self.engine not in ("vllm", "dynamo"):
             raise ValueError("--kv-events dns+tcp:// is for vLLM replicas behind a router")
         if len(endpoints) > 1 and self.engine == "sglang":
             raise ValueError("several SGLang --kv-events endpoints: for one server's data-parallel ranks use "
@@ -1029,7 +1061,14 @@ class PrefixwiseProxy:
         self._mock_calls: OrderedDict = OrderedDict()  # (session, model) -> was the last mock answer a tool call
         self.mock_first_turn_delay = 0.0
         self.engine_notes: list[str] = []  # what the engine check found; printed by serve()
-        if url and collector is None and self.engine in ("vllm", "sglang"):
+        if self.engine == "dynamo" and kv_events:
+            self.engine_notes.append(
+                "Dynamo: KV events are joined on the session Dynamo reads from x-dynamo-session-id (or Claude "
+                "Code's, Codex's thread-id, x-session-id, x-session-affinity); a request with none gets no engine "
+                "claim" if not self.dynamo_session_header else
+                "Dynamo: Prefixwise sends its session as x-dynamo-session-id when the client sent none, which "
+                "pins sessions to a worker when Dynamo's session affinity is on")
+        if url and collector is None and self.engine in ("vllm", "sglang", "dynamo"):
             # Several edges (pods, sidecars, API-server processes) may share this collector, each seeing
             # only its own engine's KV events: a turn served by another pod finds nothing here, which
             # with one cache would read as an eviction. Judge as several caches: never infer one.
@@ -1417,6 +1456,7 @@ class PrefixwiseProxy:
         # vLLM and SGLang put a body session_id on their KV events, so the engine
         # join can attribute blocks to sessions. Hosted APIs reject unknown fields.
         engine_token = None
+        dynamo_header_added = False
         injected: dict = {}  # field -> the client's own value (_MISSING if none): undone if rejected
         # An Anthropic message thread (prefixwise.threads) goes upstream unchanged:
         # nothing added, nothing rewritten. A create request's system prompt, tools, fixed fields and
@@ -1450,6 +1490,24 @@ class PrefixwiseProxy:
                 # blocks of this session's previous request are known (docs/ENGINES.md).
                 inject("vllm_xargs", {**(xargs or {}), "kv_cache_report_mode": "full"})
                 engine_token = self.engine_events.request_sent(session_id)
+                issued.append(engine_token)
+        if engine == "dynamo" and api == "chat" and self.engine_events is not None and thread is None \
+                and not as_received:
+            # Dynamo refuses a body session_id; it passes vllm_xargs to the worker, and the worker hands vLLM
+            # the session it reads from the headers that go upstream.
+            dyn = dynamo_session(self._passed(headers, provider))
+            # Ours only when asked, never the default session (all unnamed traffic would share one pinned key),
+            # and only as a valid header value (printable ASCII: urllib sends latin-1).
+            ours = (dyn is None and self.dynamo_session_header and session_id != self.default_session
+                    and session_id.isascii() and session_id.isprintable() and session_id.strip() == session_id)
+            dyn = session_id if ours else dyn
+            xargs = body.get("vllm_xargs")
+            if dyn is not None and (xargs is None or isinstance(xargs, dict)) \
+                    and inject("vllm_xargs", {**(xargs or {}), "kv_cache_report_mode": "full"}):
+                if ours:  # only with the join on: a pinned session for no claim would change routing for nothing
+                    headers["x-dynamo-session-id"] = dyn
+                    dynamo_header_added = True
+                engine_token = self.engine_events.request_sent(dyn)
                 issued.append(engine_token)
         if engine == "sglang" and self.sglang_session_radix and "session_id" not in forward_body \
                 and body.get("session_id"):
@@ -1602,6 +1660,7 @@ class PrefixwiseProxy:
             # a thread's request as judged (prefixwise.threads), and where it stands in its thread
             "judge_body": judge_body, "thread": thread_ctx, "thread_lane": thread_lane,
             "upstream_session_id": upstream_session_id, "engine_token": engine_token,
+            "dynamo_header_added": dynamo_header_added,
             "injected": injected,
             "unmarked_body": unmarked,  # the client's request before auto_breakpoints: resent on a 400
             "credential": credential,
@@ -2232,7 +2291,8 @@ class PrefixwiseProxy:
         engine = self.engine_for(provider) is not None
         passed = {k: v for k, v in client_headers.items()
                   if (k in PASSTHROUGH_HEADERS or k.startswith(PASSTHROUGH_PREFIXES) or k in extra
-                      or (engine and k in ENGINE_ONLY_HEADERS) or (google and k.startswith("x-goog-"))
+                      or (engine and (k in ENGINE_ONLY_HEADERS or k in DYNAMO_SESSION_HEADERS
+                                     or k.startswith(ENGINE_ONLY_PREFIXES))) or (google and k.startswith("x-goog-"))
                       or (azure and k == "api-key"))}
         if google:  # Google authenticates the client's Google token: an Anthropic key never goes there
             passed.pop("x-api-key", None)
@@ -2444,6 +2504,8 @@ class PrefixwiseProxy:
             if field in ("session_id", "vllm_xargs") and self.engine_events is not None:
                 self.engine_events.discard(ctx.get("engine_token"))
                 ctx["engine_token"] = None
+            if field == "vllm_xargs" and ctx.get("dynamo_header_added"):  # no claim: no pinned session either
+                ctx["headers"].pop("x-dynamo-session-id", None)
             if field == "prompt_cache_key":  # the cache_key fix did not reach the provider
                 ctx["fixes_applied"] = [f for f in ctx.get("fixes_applied") or [] if f != "cache_key"]
                 if ctx.get("facts") is not None:  # the record says what was sent: no key (or the client's)

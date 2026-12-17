@@ -116,6 +116,8 @@ def _pass_headers(args) -> None:
     if names:
         old = [n for n in os.environ.get("PREFIXWISE_PASS_HEADERS", "").split(",") if n.strip()]
         os.environ["PREFIXWISE_PASS_HEADERS"] = ",".join(old + names)
+    if getattr(args, "dynamo_session_header", False):
+        os.environ["PREFIXWISE_DYNAMO_SESSION_HEADER"] = "1"
 
 
 def _listen_error(exc: Exception, host: str, port: int) -> str:
@@ -1312,12 +1314,19 @@ def build_parser() -> argparse.ArgumentParser:
                         "routing header (default: $PREFIXWISE_PASS_HEADERS, comma-separated). Routing keys that "
                         "sgl-router, SGLang Model Gateway, vLLM and SGLang read pass already")
     ledger_opt(p)
-    p.add_argument("--engine", choices=["vllm", "sglang", "none"],
+    p.add_argument("--engine", choices=["vllm", "sglang", "dynamo", "none"],
                    help="one self-hosted engine behind --upstream: no routing, so an unchanged prefix "
                         "that misses is an eviction (inferred; see --kv-events). Default: detected from the "
                         "upstream at startup (vLLM's /version, SGLang's /server_info), and --kv-events auto when "
                         "it publishes KV events; a hosted API detects as none. 'none': skip detection (a router "
-                        "that relays a worker's /server_info, such as the SGLang model gateway, is not one engine)")
+                        "that relays a worker's /server_info, such as the SGLang model gateway, is not one engine). "
+                        "'dynamo': NVIDIA Dynamo's frontend in front of vLLM workers (never detected); give the "
+                        "workers' KV events with --kv-events (their endpoints, or dns+tcp://)")
+    p.add_argument("--dynamo-session-header", action="store_true",
+                   help="with --engine dynamo: send Prefixwise's session as x-dynamo-session-id when the client "
+                        "sent no session header Dynamo reads. This pins sessions to a worker when Dynamo runs with "
+                        "session affinity (--router-session-affinity-ttl-secs): it changes routing. Off by default "
+                        "(default: $PREFIXWISE_DYNAMO_SESSION_HEADER)")
     p.add_argument("--kv-events", metavar="ENDPOINT",
                    help="the engine's KV-event stream, e.g. tcp://127.0.0.1:5557, to confirm evictions "
                         "or rule them out (vLLM, or SGLang >= 0.5.20; needs: pip install 'prefixwise[engines]'). "
