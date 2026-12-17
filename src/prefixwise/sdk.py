@@ -119,8 +119,10 @@ class Recorder:
             # The call is already over: it was sent latency_ms before it ended. The ages prepare() measures against
             # other sessions' state count from that send, as in the proxy, not from now (#300). With only its end
             # known, the end stands in (it was not sent later than that).
-            sent = ((ended_at if ended_at is not None else time.time()) - latency_ms / 1000 if latency_ms is not None
-                    else ended_at)
+            if latency_ms is not None:
+                sent = (ended_at if ended_at is not None else time.time()) - latency_ms / 1000
+            else:
+                sent = ended_at  # (None when neither is known: prepare() takes now)
             ctx = self.proxy.prepare(provider, _plain(request), self._headers(session_id, agent_id, task_id, owner),
                                      api=api, sent_at=sent)
             if valid_edge(edge):  # (a name that is not one is not recorded: the Recorder's own stands)
@@ -144,8 +146,6 @@ class Recorder:
                 ctx["span_end"] = ended_at
             if sent is not None:
                 ctx["span_start"] = sent
-            if ctx.get("span_start") is not None and ctx.get("facts") is not None:
-                ctx["facts"].sent_at = ctx["span_start"]  # sub-reasons time the age from the send too
             self.proxy.response_started(ctx)
             ctx["upstream_ms"] = latency_ms if latency_ms is not None else 0.0
             _, entry = self.proxy.finalize(ctx, 200, _plain(response))
