@@ -451,6 +451,11 @@ pub fn mask_only_json(text: &str, kinds: &[&str]) -> String {
     masking_json(text, |plain| mask_only_plain(plain, kinds))
 }
 
+/// The (start, end) byte spans of JSON text's data strings (`_DATA_RE`): whole strings of base64, 1 KB or longer.
+pub fn data_spans(text: &str) -> Vec<(usize, usize)> {
+    matches(&masks().data, text)
+}
+
 /// `unspaced_text`: canonical JSON text with every whitespace character inside its strings removed. An escaped
 /// backslash followed by n is a literal backslash-n, not a line break, and stays.
 pub fn unspaced_text(canonical: &str) -> String {

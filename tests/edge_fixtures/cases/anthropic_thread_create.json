@@ -147,7 +147,8 @@
     "unspaced": "875d681dbb0bb302ec780349bb968c5189d72373ca7d6fe74bb3790c49c7bc1d",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    },
    {
     "role": "messages",
@@ -166,7 +167,8 @@
     "unspaced": "84985c529ae3acf3051137a8a1acca5018f2831e66ff025532a8a1748c3136e9",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    },
    {
     "role": "messages",
@@ -186,7 +188,8 @@
     "unspaced": "7bcb3f668769268d09e6add60ea8906bc81ab2c753e3f37816261920d9c2f8f9",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    },
    {
     "role": "tool_results",
@@ -205,7 +208,8 @@
     "unspaced": "4bb9466e006952244486d50ca6607a78fa8ecdfce91ed3f6e4f0eeeb96de34f3",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    }
   ],
   "facts": {

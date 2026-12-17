@@ -332,6 +332,11 @@ DETAIL_ADVICE: dict[str, str] = {
         "line endings and trailing newline, or have the formatter or serializer that writes it produce the same "
         "output every time. Whitespace between the request's JSON tokens is not part of the prompt; whitespace "
         "inside a string is."),
+    "image_reencoded": (
+        "Resend each image exactly as it was first sent: keep the bytes (or the base64 text) from the first time, "
+        "instead of loading, resizing or compressing the picture again for every request. An image read again from "
+        "disk or a screenshot tool, or passed through an image library, comes out with other bytes even at the same "
+        "size, and the provider hashes the bytes. If the picture really is a new one, this is an edit of the history."),
     "session_header_dropped": (
         "Send the conversation's id as a body session_id as well as the x-session-id header: SGLang reads the "
         "session from the body only, and a body field passes through sgl-router, which per sglang#47763 forwards "

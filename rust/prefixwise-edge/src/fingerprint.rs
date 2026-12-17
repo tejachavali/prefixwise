@@ -4,6 +4,8 @@
 //! - `canonical`: over sorted-key, compact JSON, NFC-normalized; a tool's JSON Schema sets sorted.
 //! - `masked`: over the canonical text with volatile values (dates, times, ids, numbers) masked.
 //! - `unspaced`: over the canonical text with every whitespace character inside strings removed.
+//! - `pictured`: only on a block with an image in it, over the canonical text with each image replaced by its
+//!   format and size (`images::pictured_text`).
 //!
 //! With a per-install key every hash is an HMAC-SHA256 with it, else a SHA-256. A system or tool block of 2,048
 //! canonical bytes or more also carries segment digests, keyed with a per-process salt that is never sent.
@@ -16,6 +18,7 @@ use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::images;
 use crate::masks;
 use crate::pyjson::{self, Style};
 
@@ -67,6 +70,9 @@ pub struct BlockFingerprint {
     /// A system block: where its first volatile value, first date or time and first id sit (`first_volatile`), as
     /// "any,date,id" in thousandths of its length; "" for every other block and a system block with none.
     pub first_at: String,
+    /// A block with an image in it: the hash over its canonical text with each image replaced by its format and
+    /// size (`pictured_text`); "" for every other block.
+    pub pictured: String,
 }
 
 impl BlockFingerprint {
@@ -120,8 +126,8 @@ const SEGMENT_MIN_GRAIN: usize = 64;
 const SEGMENT_DIGEST_HEX: usize = 12;
 const MASK_CACHE_ENTRIES: usize = 32768;
 
-/// What masking a block's canonical text gives: (masked hash, volatile kinds, unspaced hash).
-type Derived = (String, Vec<String>, String, String);
+/// What masking a block's canonical text gives: (masked hash, volatile kinds, unspaced hash, first_at, pictured hash).
+type Derived = (String, Vec<String>, String, String, String);
 
 /// Per-install fingerprinter: the key, the segment salt, and a cache of masked hashes (an agent sends the same
 /// system prompt and tools every turn, and masking is most of the cost).
@@ -157,8 +163,8 @@ impl Fingerprinter {
         self.key.as_deref().map(|v| v.as_slice())
     }
 
-    /// (masked hash, kinds of volatile value found, unspaced hash, first_at: "" unless `system`), memoised by
-    /// canonical hash and `system`, as `Fingerprinter._derived` is.
+    /// (masked hash, kinds of volatile value found, unspaced hash, first_at: "" unless `system`, pictured hash: ""
+    /// without an image), memoised by canonical hash and `system`, as `Fingerprinter._derived` is.
     fn derived(&self, canon: &str, canon_hash: &str, system: bool) -> Derived {
         let memo = (canon_hash.to_string(), system);
         if let Some(hit) = self.cache.lock().ok().and_then(|c| c.get(&memo).cloned()) {
@@ -181,6 +187,9 @@ impl Fingerprinter {
                 digest(unspaced.as_bytes(), self.key())
             },
             first_at,
+            images::pictured_text(canon)
+                .map(|t| digest(t.as_bytes(), self.key()))
+                .unwrap_or_default(),
         );
         if let Ok(mut c) = self.cache.lock() {
             if c.len() >= MASK_CACHE_ENTRIES {
@@ -200,7 +209,7 @@ impl Fingerprinter {
             value.clone()
         });
         let canon_hash = digest(canon.as_bytes(), self.key());
-        let (masked, kinds, unspaced, first_at) = self.derived(
+        let (masked, kinds, unspaced, first_at, pictured) = self.derived(
             &canon,
             &canon_hash,
             matches!(role, "system" | "system_dynamic"),
@@ -227,6 +236,7 @@ impl Fingerprinter {
             segments,
             head: String::new(),
             first_at,
+            pictured,
         }
     }
 

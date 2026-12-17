@@ -75,6 +75,7 @@ they compared as different.) The four hashes:
 | canonical | the content with keys sorted at every depth, fixed separators, NFC unicode, and JSON Schema set-arrays (`required`, a list `type`) sorted | the same content, possibly serialized differently |
 | masked | the canonical form with dates, times, UUIDs, hex ids, numbers and any token containing a digit (`v2`, `gpt4`) replaced by placeholders; line breaks and tabs stay as they are | the same words on the same lines: only volatile values differ |
 | unspaced | the canonical form with every Unicode whitespace character inside its strings removed (object keys included), whether written as the character or as a JSON escape (`\n`, `\r`, `\t`, `\f`, `\u000b`); an escaped backslash before an `n` is text and stays | at most the whitespace inside strings differs. It decides no cause (2.2) |
+| pictured (only a block with an image in it) | the canonical form with each image replaced by its format and size in pixels (below) | at most the bytes of images of the same format and size, in the same places, differ. It decides no cause (2.2) |
 
 The unspaced hash is memoised with the masked one, by canonical hash, so a block resent unchanged
 costs nothing more. On the wire (a remote collector or the record log) it travels as one more string
@@ -103,6 +104,19 @@ block's list of volatile kinds, `segments:<salt id>/<grain>/<end>.<digest>,...`:
 any block) and refuses a record whose entry is malformed. A remote edge's turns are compared segment
 by segment when one edge process made both; an edge restart, or two edges, give no range. The salt
 itself never leaves the edge's process.
+
+**A block with an image in it also carries a pictured hash.** An image is a whole JSON string of base64, 1 KB
+or longer (a data: URL of it too), as the masks already leave out (`_DATA_RE`), whose bytes start with a PNG,
+GIF, WebP (`VP8 `, `VP8L` or `VP8X`) or JPEG header from which its width and height can be read: in the first 30
+bytes, or for a JPEG in its frame header (SOF), after the segments before it (EXIF, ICC profile, quantization
+tables), within the first 192 KiB (`IMAGE_HEAD_BYTES`). The format comes from the bytes, never from a data:
+URL's media type. Nothing beyond that is decoded, and no picture is: two different pictures of one format and
+size read alike, which is why the detail that rests on this hash only asks whether the image was re-encoded.
+Data that is not an image so read (a PDF, a header with no size) stays in the text as it is. A block with no
+such image has no pictured hash (`""`), so the field costs nothing on the wire for text. It is keyed and
+memoised like the unspaced hash, and on the wire it travels the same way (`pictured:<digest>`, after 0.19.0): a
+collector up to 0.19.0 accepts the record and ignores the entry; a record without it gives no
+`image_reencoded` detail, nothing else.
 
 **A system block also carries where its volatile values start** (`first_at`): the position of the first value
 the masks replace, of the first date or time and of the first id, in thousandths of the block's length; numbers
@@ -384,6 +398,17 @@ Removing all whitespace makes joining or splitting words (`do not`, `donot`) cou
 It may miss a change that is only whitespace in two cases: whitespace in an object key that changes the
 keys' sorted order, and whitespace beside a combining mark that Unicode normalization then composes
 differently.
+
+**Image bytes only.** By the same rule, with the pictured hash in place of the unspaced one: when
+everything that changed in the request is the bytes of images that kept their format and size in pixels
+(each changed block, paired by position, has a different canonical hash and an equal pictured hash), the
+verdict gets the detail `image_reencoded` and its evidence says "only image bytes changed, each image with
+the same format and size (the client re-encoding or recompressing an image it resends?)". The cause is
+the table's (an earlier message: `history_edit`). A resized image, another format, or any other change in
+the request means no detail. Whitespace is checked first: a change that is only whitespace is
+`whitespace_only`. Nothing decodes the picture, so a new picture of the same format and size, put in place
+of an earlier one, gets the detail too; the note and the fix ask, and the fix says that it is an edit of
+the history if the picture is a new one.
 
 One exception: **a new conversation is not an edit of the previous one.** It is decided only when the
 walk reaches the conversation, so a change in the tools or the system prompt is named first, against

@@ -1,7 +1,7 @@
 """Canonical block fingerprinting (v2).
 
 Split a rendered request into blocks in prefix order and store four
-hashes per block:
+hashes per block (and a fifth on a block with an image in it):
 
 - ``raw``: SHA-256 (or HMAC) over the exact bytes as sent. This is the
   only hash that can see TOOL_RESERIALIZE, which is defined as
@@ -27,6 +27,14 @@ hashes per block:
   cause; it only lets a verdict say that a changed block changed in
   whitespace alone (the ``whitespace_only`` detail), as a formatter or a
   serializer does.
+- ``pictured``: only on a block with an image in it (a base64 data string
+  whose header is a PNG, JPEG, GIF or WebP image): hash over canonical
+  bytes with each such image replaced by its format and size in pixels
+  (``pictured_text``). It decides no cause either; it lets a verdict say
+  that a changed block changed only in its images' bytes, each with the
+  same format and size (the ``image_reencoded`` detail), as a client that
+  re-encodes or recompresses an image it resends does. "" on every other
+  block.
 
 A system or tool block of SEGMENT_MIN_BYTES or more also carries
 ``segments``: short digests of its lines (block_segments), keyed with a
@@ -58,6 +66,8 @@ only its type and token count.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac as hmac_mod
 import json
@@ -175,6 +185,89 @@ def _masking_json(text: str, mask) -> str:
         return masked
     parts = masked.split(_DATA_MARK)
     return "".join(p + d for p, d in zip(parts, [*data, ""]))
+
+
+# An image's format and size, read from the first bytes of its base64 data (image_shape): a PNG, GIF or WebP
+# header holds the size in its first 30 bytes; a JPEG holds it in its frame header (SOF), after the markers
+# before it (EXIF, ICC profile, quantization tables), so its data is read up to IMAGE_HEAD_BYTES. Nothing is
+# decoded beyond that, and no picture: two different pictures of one format and size are equal here (the detail
+# that rests on this asks whether the image was re-encoded; it never says so).
+IMAGE_HEAD_BYTES = 192 * 1024
+_IMAGE_MARK = "\x02image:"  # (JSON text holds no raw control character: the mark cannot be the prompt's)
+_SOF = frozenset((0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF))
+
+
+def _jpeg_size(b: bytes) -> tuple[int, int] | None:
+    i = 2
+    while i + 9 <= len(b):
+        if b[i] != 0xFF:
+            return None
+        m = b[i + 1]
+        if m == 0xFF:  # (fill bytes before a marker)
+            i += 1
+            continue
+        if m == 0x01 or 0xD0 <= m <= 0xD7:  # (markers with no length)
+            i += 2
+            continue
+        if m in _SOF:
+            return int.from_bytes(b[i + 7:i + 9], "big"), int.from_bytes(b[i + 5:i + 7], "big")
+        if m == 0xDA:  # (the image data starts: no frame header before it)
+            return None
+        i += 2 + int.from_bytes(b[i + 2:i + 4], "big")
+    return None
+
+
+def image_shape(data: str) -> str | None:
+    """An image's format and size as `png:800x600`, from a base64 data string as _DATA_RE finds it (a
+    data: URL of it, or the bare base64, standard or URL-safe alphabet); None for data that is not a PNG,
+    JPEG, GIF or WebP image, or whose size is not in its first IMAGE_HEAD_BYTES. The format is read from
+    the bytes, never from a data: URL's media type."""
+    b64 = data[data.index(",") + 1:] if data.startswith("data:") else data
+    head = b64[:IMAGE_HEAD_BYTES * 4 // 3]
+    head = head[:len(head) // 4 * 4]
+    try:
+        b = base64.b64decode(head.replace("-", "+").replace("_", "/"), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    size = None
+    if b[:8] == b"\x89PNG\r\n\x1a\n" and b[12:16] == b"IHDR":
+        kind, size = "png", (int.from_bytes(b[16:20], "big"), int.from_bytes(b[20:24], "big"))
+    elif b[:6] in (b"GIF87a", b"GIF89a") and len(b) >= 10:
+        kind, size = "gif", (int.from_bytes(b[6:8], "little"), int.from_bytes(b[8:10], "little"))
+    elif b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        kind, chunk = "webp", b[12:16]
+        if chunk == b"VP8 " and len(b) >= 30 and b[23:26] == b"\x9d\x01\x2a":
+            size = (int.from_bytes(b[26:28], "little") & 0x3FFF, int.from_bytes(b[28:30], "little") & 0x3FFF)
+        elif chunk == b"VP8L" and len(b) >= 25 and b[20] == 0x2F:
+            bits = int.from_bytes(b[21:25], "little")
+            size = ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+        elif chunk == b"VP8X" and len(b) >= 30:
+            size = (int.from_bytes(b[24:27], "little") + 1, int.from_bytes(b[27:30], "little") + 1)
+    elif b[:3] == b"\xff\xd8\xff":
+        kind, size = "jpeg", _jpeg_size(b)
+    if not size or not all(size):
+        return None
+    return f"{kind}:{size[0]}x{size[1]}"
+
+
+def pictured_text(canonical: str) -> str | None:
+    """Canonical JSON text with each image in it (a data string, _DATA_RE, that image_shape reads) replaced
+    by a mark and its format and size; None when the text holds no such image. Two blocks with the same
+    pictured text differ, if at all, only in the bytes of images of the same format and size, in the same
+    places. Data that is not an image so read stays as it is. Only ever hashed, never parsed."""
+    if len(canonical) < 1024:
+        return None
+    found = False
+
+    def shape(m: re.Match) -> str:
+        nonlocal found
+        s = image_shape(m.group(0))
+        if s is None:
+            return m.group(0)
+        found = True
+        return _IMAGE_MARK + s
+    text = _DATA_RE.sub(shape, canonical)
+    return text if found else None
 
 
 def mask_volatiles_kinds(text: str, json_text: bool = False) -> tuple[str, tuple[str, ...]]:
@@ -544,6 +637,10 @@ class BlockFingerprint:
     # A system block: where its first volatile value sits (first_volatile), as "any,date,id". Numbers only,
     # nothing of the text; "" elsewhere and from an edge older than this field (0.17.0 and before).
     first_at: str = ""
+    # A block with an image in it: the hash over its canonical bytes with each image replaced by its format and
+    # size (pictured_text), keyed like the others. Only says that a changed block changed only in its images'
+    # bytes; "" on every other block, and from an edge older than this field (0.19.0 and before).
+    pictured: str = ""
 
 
 def block_identity(fp: "BlockFingerprint") -> str:
@@ -562,9 +659,10 @@ class Fingerprinter:
     _cache_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     _segment_cache: OrderedDict = field(default_factory=OrderedDict, repr=False, compare=False)
 
-    def _derived(self, canon: bytes, canon_hash: str, system: bool = False) -> tuple[str, tuple[str, ...], str, str]:
-        """(masked hash, kinds of volatile value found, unspaced hash, first_at: "" unless `system`),
-        memoised by canonical hash."""
+    def _derived(self, canon: bytes, canon_hash: str,
+                 system: bool = False) -> tuple[str, tuple[str, ...], str, str, str]:
+        """(masked hash, kinds of volatile value found, unspaced hash, first_at: "" unless `system`,
+        pictured hash: "" without an image), memoised by canonical hash."""
         # canon_hash already depends on the key, so it is a safe cache key for either mode.
         memo = (canon_hash, system)
         with self._cache_lock:
@@ -575,11 +673,13 @@ class Fingerprinter:
         canon_text = canon.decode("utf-8", "surrogatepass")
         text, kinds = mask_volatiles_kinds(canon_text, json_text=True)
         unspaced = unspaced_text(canon_text)
+        pictured = pictured_text(canon_text)
         entry = (_hash(text.encode("utf-8", "surrogatepass"), self.hmac_key), kinds,
                  # (no whitespace in it at all: the canonical hash is the unspaced one)
                  canon_hash if unspaced == canon_text else _hash(unspaced.encode("utf-8", "surrogatepass"),
                                                                   self.hmac_key),
-                 ",".join(map(str, first_volatile(canon_text, done=(text, kinds)))) if system and kinds else "")
+                 ",".join(map(str, first_volatile(canon_text, done=(text, kinds)))) if system and kinds else "",
+                 "" if pictured is None else _hash(pictured.encode("utf-8", "surrogatepass"), self.hmac_key))
         with self._cache_lock:
             self._masked_cache[memo] = entry
             if len(self._masked_cache) > MASK_CACHE_ENTRIES:
@@ -617,7 +717,8 @@ class Fingerprinter:
         # note on privacy for why there is no length limit).
         key = self.hmac_key
         canon_hash = _hash(canon, key)
-        masked, kinds, unspaced, first_at = self._derived(canon, canon_hash, role in ("system", "system_dynamic"))
+        masked, kinds, unspaced, first_at, pictured = self._derived(canon, canon_hash,
+                                                                    role in ("system", "system_dynamic"))
         segments = (self._segments(canon, canon_hash)
                     if role in SEGMENT_ROLES and len(canon) >= SEGMENT_MIN_BYTES else "")
         return BlockFingerprint(
@@ -625,7 +726,7 @@ class Fingerprinter:
             raw=_hash(raw, key), canonical=canon_hash, masked=masked,
             byte_length=len(raw), hmac=bool(key), volatile=list(kinds), unspaced=unspaced,
             segments=segments,
-            first_at=first_at,
+            first_at=first_at, pictured=pictured,
         )
 
     def fingerprint_blocks(self, blocks: list[tuple[str, object]]) -> list[BlockFingerprint]:

@@ -22,6 +22,7 @@ docs use; none is a captured prompt.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import copy
 import io
@@ -30,7 +31,9 @@ import json
 import os
 import sys
 import time
+import struct
 import uuid
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -247,7 +250,44 @@ TOOLS = [
     {"name": "run", "description": "Run a shell command.",
      "input_schema": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]}},
 ]
-IMAGE = "iVBORw0KGgo" + "A" * 1400 + "=="
+IMAGE = "iVBORw0KGgo" + "A" * 1400 + "=="  # (a PNG signature, then zeros: no header, so not read as an image)
+# Images with a header the edge reads (fingerprint.image_shape): their blocks carry a pictured hash. Built byte for
+# byte, deterministic: a real PNG of 24 x 16 pixels (a gradient, zlib level 0 so it stays over 1 KB), and headers in
+# their formats' layouts followed by filler: a JPEG with an EXIF segment before its frame header, a GIF, and WebP's
+# three chunk kinds.
+_FILLER = bytes((i * 37 + 11) % 256 for i in range(1500))
+
+
+def _png(w, h):
+    rows = b"".join(b"\x00" + bytes((x * 9 + y * 5 + c) % 256 for x in range(w) for c in range(3)) for y in range(h))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 0)) + chunk(b"IEND", b""))
+
+
+def _jpeg(w, h):
+    exif = b"\xff\xe1" + struct.pack(">H", 2002) + b"Exif\x00\x00" + bytes(1994)
+    sof = b"\xff\xc0" + struct.pack(">HBHHB", 17, 8, h, w, 3) + b"\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+    return b"\xff\xd8" + exif + sof + b"\xff\xda" + _FILLER
+
+
+def _webp(chunk, payload):
+    body = b"WEBP" + chunk + struct.pack("<I", len(payload)) + payload + _FILLER
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def _b64(data):
+    return base64.b64encode(data).decode()
+
+
+PNG_IMAGE = _b64(_png(24, 16))
+JPEG_URL = "data:image/jpeg;base64," + _b64(_jpeg(1280, 720))
+GIF_IMAGE = _b64(b"GIF89a" + struct.pack("<HH", 320, 200) + b"\xf7\x00\x00" + _FILLER)
+WEBP_IMAGES = [_b64(_webp(b"VP8 ", b"\x00\x00\x00\x9d\x01\x2a" + struct.pack("<HH", 640, 480))),
+               base64.urlsafe_b64encode(_webp(b"VP8L", b"\x2f" + struct.pack("<I", 299 | 199 << 14))).decode(),
+               _b64(_webp(b"VP8X", bytes(4) + (4999).to_bytes(3, "little") + (3999).to_bytes(3, "little")))]
 # A long tool result (a build log), about 120 kB, with dates only at its end: a backtracking regex engine with a
 # search-wide backtrack limit stopped matching the dates there without an error (found in review of the Rust edge).
 LARGE_SOURCE = "".join(f"step {i % 10} of the run: ok\n" for i in range(4500)) + "checked on 2026-11-07 at 10:00.\n" * 3
@@ -455,6 +495,18 @@ def corpus() -> list[dict]:
                   {"messages": [{"role": "user", "content": [
                       {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": IMAGE}},
                       {"type": "text", "text": "What is in this image from 2026-12-11?"}]}]}),
+        anthropic("anthropic_image_pictured", "images the edge reads (a PNG, a GIF, three WebPs): a pictured hash",
+                  {"messages": [{"role": "user", "content": [
+                      {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG_IMAGE}},
+                      {"type": "text", "text": "and these"},
+                      {"type": "image", "source": {"type": "base64", "media_type": "image/gif", "data": GIF_IMAGE}},
+                      *({"type": "image", "source": {"type": "base64", "media_type": "image/webp", "data": w}}
+                        for w in WEBP_IMAGES)]},
+                      {"role": "assistant", "content": "a chart"},
+                      {"role": "user", "content": [{"type": "text", "text": "beside data that is no image"},
+                                                   {"type": "image", "source": {"type": "base64",
+                                                                                "media_type": "image/png",
+                                                                                "data": IMAGE}}]}]}),
         anthropic("anthropic_long_system_segments", "a system prompt over 2 kB: segment digests",
                   {"system": LONG_SYSTEM, "tools": [{**TOOLS[0], "description": "Read. " * 400}],
                    "messages": [{"role": "user", "content": "hi"}]}),
@@ -617,6 +669,10 @@ def corpus() -> list[dict]:
         # -- OpenAI Chat Completions --
         openai("openai_chat_basic", "system message then user: tools before system",
                {"messages": [{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "Hi"}]}),
+        openai("openai_chat_image_url", "a JPEG as a data: URL, its frame header after an EXIF segment",
+               {"messages": [{"role": "user", "content": [
+                   {"type": "text", "text": "what is this?"},
+                   {"type": "image_url", "image_url": {"url": JPEG_URL, "detail": "high"}}]}]}),
         openai("openai_chat_tools", "tools, a developer message, a tool call and a tool message",
                {"tools": [{"type": "function", "function": {"name": "run", "parameters": TOOLS[1]["input_schema"]}}],
                 "messages": [{"role": "developer", "content": "Be terse."},

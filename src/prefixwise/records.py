@@ -19,7 +19,7 @@ reads the record), and a block's unspaced hash, which every block carries, trave
 older collector already reads (UNSPACED_TAG), as do a large block's segment digests (SEGMENTS_TAG),
 the marker on a Responses request's top-level instructions (INSTRUCTIONS_TAG), what the conversation
 waited on (WAITED_TAG), the marker of Anthropic's async wait tool (WAIT_TOOL_TAG), where a system block's first
-volatile value sits (FIRST_AT_TAG), and the request's owner and the edge that saw it (ROW_TAGS: labels the gateway
+volatile value sits (FIRST_AT_TAG), a block's pictured hash (PICTURED_TAG), and the request's owner and the edge that saw it (ROW_TAGS: labels the gateway
 or the caller chose, and a name and version, never prompt text).
 """
 
@@ -133,6 +133,11 @@ def _take_marker(blocks: list, tag: str, at: int | None, valid, what: str) -> st
 # Such a collector accepts the record and ignores the entry; a later one takes it back out. Numbers, never text.
 FIRST_AT_TAG = "first_at:"
 _FIRST_AT = re.compile(r"(?:-1|1000|\d{1,3})(?:,(?:-1|1000|\d{1,3})){2}")
+# A block's pictured hash (BlockFingerprint.pictured, after 0.19.0: only a block with an image in it has one) travels
+# the same way: PICTURED_TAG + the 64-character digest in that block's `volatile` list, never as a block key, which a
+# collector up to 0.19.0 refuses. Such a collector accepts the record and ignores the entry (no image_reencoded detail);
+# a later one takes it back out. A digest, never text.
+PICTURED_TAG = "pictured:"
 
 # Prompt-affecting request parameters the classifier compares (RequestSnapshot.params). A change
 # in one of these re-renders the prompt without changing any block.
@@ -320,6 +325,9 @@ class TurnRecord:
             first_at = b.pop("first_at", "")
             if first_at:
                 b["volatile"] = [*b["volatile"], FIRST_AT_TAG + first_at]
+            pictured = b.pop("pictured", "")  # (after 0.19.0) likewise: see PICTURED_TAG
+            if pictured:
+                b["volatile"] = [*b["volatile"], PICTURED_TAG + pictured]
         marked = d["facts"].pop("instructions", False)  # (after 0.13.2) in `volatile`: see INSTRUCTIONS_TAG
         target = next((b for b in d["blocks"] if b.get("role") == "system"), None)
         if marked and self.api == "responses" and target is not None:  # (instructions have their block)
@@ -361,7 +369,7 @@ class TurnRecord:
         for name in ("provider", "api", "model", "session_id", "agent_id", "request_id"):
             if not isinstance(d.get(name), str) or not d[name]:
                 raise RecordError(f"record field {name!r} must be a non-empty string")
-        for name in ("segments", "head"):  # sent in `volatile` only (SEGMENTS_TAG, HEAD_TAG)
+        for name in ("segments", "head", "pictured"):  # sent in `volatile` only (SEGMENTS_TAG, HEAD_TAG, PICTURED_TAG)
             if any(isinstance(b, dict) and name in b for b in d.get("blocks") or []):
                 raise RecordError(f"unknown block field: {name}")
         if isinstance(d.get("facts"), dict):
@@ -406,6 +414,12 @@ class TurnRecord:
                 b.volatile = [k for k in b.volatile if not k.startswith(FIRST_AT_TAG)]
             if b.first_at != "" and not (isinstance(b.first_at, str) and _FIRST_AT.fullmatch(b.first_at)):
                 raise RecordError("a block's first_at is not three positions")
+            tagged = [k for k in b.volatile if k.startswith(PICTURED_TAG)]
+            if tagged:  # the pictured hash, as an edge after 0.19.0 sends it (PICTURED_TAG)
+                if len(tagged) > 1 or not _HEX64.fullmatch(tagged[0][len(PICTURED_TAG):]):
+                    raise RecordError("a block's pictured hash is not one 64-character digest")
+                b.pictured = tagged[0][len(PICTURED_TAG):]
+                b.volatile = [k for k in b.volatile if not k.startswith(PICTURED_TAG)]
             if not (b.unspaced == "" or (isinstance(b.unspaced, str) and len(b.unspaced) == 64)):
                 raise RecordError("a block's unspaced hash is not a 64-character digest")
             if not all(isinstance(getattr(b, h), str) and len(getattr(b, h)) == 64 for h in ("raw", "canonical", "masked")):

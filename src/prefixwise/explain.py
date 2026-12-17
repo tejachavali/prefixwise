@@ -54,7 +54,7 @@ class Explanation:
     cached_tokens: int | None = None
     secondary: list[str] = field(default_factory=list)
     diff: str | None = None  # --diff: the first differing block, before and after, from the files given
-    detail: str | None = None  # the classifier's detail (whitespace_only), when the blocks show one
+    detail: str | None = None  # the classifier's detail (whitespace_only, image_reencoded), when the blocks show one
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)

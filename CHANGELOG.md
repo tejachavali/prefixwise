@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+**New:**
+
+- **An image resent in other bytes says so** (#380). When everything that changed in the request between two turns is the bytes of base64 images that kept their format and size in pixels (PNG, JPEG, GIF, WebP, read from each image's header), the verdict keeps its cause (an earlier message rewritten: `history_edit`) and gets the detail `image_reencoded`, with a fix: resend the image's bytes as first sent, instead of loading, resizing or compressing it again. A client that decodes and re-encodes an image it resends (a screenshot tool, an image library, a file read again) breaks the prefix with a picture that looks the same. Nothing decodes the picture, so a new picture of the same format and size reads alike: the note asks. A resized image or another format gets no detail.
+  - **How:** a fifth block hash, `pictured`, only on a block with such an image: the canonical form with each image replaced by its format and size. Keyed and memoised like the others; `prefixwise explain` names the first changed block's kind as "only image bytes changed".
+  - **Records on the wire:** the hash travels as `pictured:<digest>` in that block's list of volatile kinds. A collector up to 0.19.0 accepts the record and ignores it; a record from an edge up to 0.19.0 gets no `image_reencoded` detail, nothing else. The Rust edge crate computes the same hash (new conformance fixtures `anthropic_image_pictured` and `openai_chat_image_url`).
+
 ## 0.19.0: 2026-12-17
 
 NVIDIA Dynamo: `--engine dynamo` confirms routing misses and evictions behind Dynamo's frontend from its vLLM workers' KV events, keyed on the session Dynamo reads from request headers. Claude Code's session headers, `x-session-affinity` and `x-dynamo-*` now reach a self-hosted engine.

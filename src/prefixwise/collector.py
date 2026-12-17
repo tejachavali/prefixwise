@@ -912,7 +912,7 @@ class Collector:
                                             prompt_served=prev is not None and served_all(prev, curr),
                                             system_blocks=[b for b in fps if b.role in ("system", "system_dynamic")])
         if detail is None:
-            # The classifier's own, from the blocks alone (whitespace_only), when the facts name none:
+            # The classifier's own, from the blocks alone (whitespace_only, image_reencoded), when the facts name none:
             # one the facts name explains the miss better (markers ignored: nothing was cached at all).
             detail = result.detail
         if new_cause:

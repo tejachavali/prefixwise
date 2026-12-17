@@ -126,7 +126,8 @@
     "unspaced": "51bfd65fa2a26460a90fcf0c144868cc58094503a1636d45f5531b5d48b8a75e",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    },
    {
     "role": "tools",
@@ -145,7 +146,8 @@
     "unspaced": "1b6b1aff9f6a384dc084af4a5dbfd788a2a09c646d194f44a9575a77f9c3b09f",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    },
    {
     "role": "messages",
@@ -162,7 +164,8 @@
     "unspaced": "3739ae7b73e1bffb623aa2edd19778b8e556902e9705d738938062d8dbee4d07",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    }
   ],
   "facts": {

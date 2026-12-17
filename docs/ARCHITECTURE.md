@@ -118,10 +118,10 @@ flowchart LR
   tool block's segment digests (keyed with a salt that never leaves the edge's process), and what the
   conversation waited on (a label, or a tool's name). A system block also carries `first_at`, three
   numbers for where its first volatile value, first date and first id sit (`docs/ALGORITHM.md`), nothing
-  of the text.
+  of the text, and a block with an image in it its `pictured` hash (each image as its format and size).
   It is versioned, and a collector refuses a version it does not read; a field added later rides
   inside one an older collector already reads (`UNSPACED_TAG`, `SEGMENTS_TAG`, `INSTRUCTIONS_TAG`,
-  `WAITED_TAG`, `WAIT_TOOL_TAG`, `FIRST_AT_TAG` in a block's volatile kinds), so an edge can be upgraded before its collector.
+  `WAITED_TAG`, `WAIT_TOOL_TAG`, `FIRST_AT_TAG`, `PICTURED_TAG` in a block's volatile kinds), so an edge can be upgraded before its collector.
 - **The collector** (`collector.py`) owns the conversation state (lanes per session and model,
   Responses snapshots, per-session facts), compares each record with its conversation's previous
   turn, names the cause, scores it against the provider's reason, prices it and writes the ledger;
@@ -188,7 +188,7 @@ sequenceDiagram
 3. **`finalize`** runs when the response is complete (under one lock, so each turn is compared
    with the turn recorded just before it):
    - **fingerprint** the request as the provider received it into blocks in prefix order,
-     four hashes each (`raw`, `canonical`, `masked`, `unspaced`);
+     four hashes each (`raw`, `canonical`, `masked`, `unspaced`), and `pictured` on a block with an image;
    - take the **engine verdict** from the KV events, if any;
    - build a **snapshot** and **classify** it against the previous snapshot of the same lane
      (session, model);
@@ -214,7 +214,7 @@ sequenceDiagram
 | `threads.py` | Anthropic message threads: each thread's conversation by response id, held in memory on the edge as compact JSON (an hour after its last use at most, LRU: `PREFIXWISE_THREAD_SECONDS`, `PREFIXWISE_THREADS`, `PREFIXWISE_THREAD_BYTES`), so a continue request is judged as the conversation it stands for; reads a server-side fallback's `fallback_message` entry |
 | `fingerprint.py` | splits a request into blocks in the provider's prefix order; `raw` (the content as sent), `canonical` (sorted keys, NFC, fixed separators), `masked` (dates, ids, numbers masked) and `unspaced` (whitespace inside strings removed) hashes; HMAC for all of them when a key is set |
 | `classifier.py` | `RequestSnapshot` → one `MissCause`, `legit` (waste or expected), evidence text, secondary causes |
-| `details.py` | sub-reasons (`ttl_shortened`, `lookback_exceeded`, `markers_ignored`, `sent_before_cache_written`, `shared_prefix_not_reused`, `thinking_stripped`, `cache_key_changed`, `host_restored`, `output_rerendered`, `session_header_dropped`, `volatile_prefix_at_start`, `wait_tool_added`, `wait_outlasted_cache`), each with strict preconditions (`whitespace_only` and `read_step_inferred` come from `classifier.py`, `provider_switched` from `collector.py`) |
+| `details.py` | sub-reasons (`ttl_shortened`, `lookback_exceeded`, `markers_ignored`, `sent_before_cache_written`, `shared_prefix_not_reused`, `thinking_stripped`, `cache_key_changed`, `host_restored`, `output_rerendered`, `session_header_dropped`, `volatile_prefix_at_start`, `wait_tool_added`, `wait_outlasted_cache`), each with strict preconditions (`whitespace_only`, `image_reencoded` and `read_step_inferred` come from `classifier.py`, `provider_switched` from `collector.py`) |
 | `diagnostics.py` | maps Anthropic's 6 and OpenAI's 9 native miss reasons onto the taxonomy; scores agreement (provider "no verdict" answers are not scored) |
 | `engines.py` | the engine join: `EngineEvents` (one vLLM cache), `SGLangEvents` (SGLang), `EngineFleet` (several caches: vLLM ranks or replicas, SGLang ranks) |
 | `fixes.py` | the opt-in fixes (`canonical_tools`, `auto_breakpoints`, `cache_key`), their evidence, and the fix advice per cause |
@@ -398,7 +398,7 @@ fails when the Python edge changes a record and the fixtures were not regenerate
 fixture and compare.
 
 It ports so far: block extraction for Anthropic Messages and OpenAI Chat Completions and Responses, the four hashes
-with their volatile kinds and segment digests, the request facts and the turn record with its wire form (the
+(and the pictured hash of a block with an image) with their volatile kinds and segment digests, the request facts and the turn record with its wire form (the
 fixture tests compare the bytes sent to the collector), and a sender like `transport.Sender` (one tokio task, a
 bounded queue, batches to `POST /api/v1/ingest`, retries with backoff, drops counted, never blocking the caller),
 a stream reader, what a turn's record says about the edge's other requests (in flight with the same prefix, other

@@ -254,7 +254,7 @@ class Classification:
     # verdict rests on this request's own read: no detail, no lifetime evidence, no "first changed"
     # block belongs on such a row.
     own_read: bool = False
-    # The why behind a changed-block cause, where the blocks alone show it (WHITESPACE_ONLY); the
+    # The why behind a changed-block cause, where the blocks alone show it (WHITESPACE_ONLY, IMAGE_REENCODED); the
     # collector keeps it unless prefixwise.details names one of its own.
     detail: str | None = None
 
@@ -268,27 +268,35 @@ READ_STEP_INFERRED = "read_step_inferred"
 # The detail of a model_switch the client did not make: the same model id answered by another model (#259).
 PROVIDER_SWITCHED = "provider_switched"
 WHITESPACE_NOTE = "only whitespace changed (a formatter or serializer re-formatting it?)"
+# A changed block that is the same once each image in it is replaced by its format and size in pixels
+# (fingerprint.pictured_text): only image bytes changed. The cause stays what the change is, as above.
+IMAGE_REENCODED = "image_reencoded"
+IMAGE_NOTE = ("only image bytes changed, each image with the same format and size (the client re-encoding "
+              "or recompressing an image it resends?)")
 
 
 def _whitespace_only(prev_blocks: list[BlockFingerprint], curr_blocks: list[BlockFingerprint],
-                     append: bool = False) -> bool:
+                     append: bool = False, by: str = "unspaced") -> bool:
     """The blocks of one part of the prompt that changed, paired by position, changed only in
     whitespace inside their strings: each has a different canonical hash and an equal unspaced hash.
     A block changed any other way (key order alone, other content, another role), one with no
     unspaced hash (an edge from before it, 0.13.0 and earlier), or a different number of blocks
     (`append`: the previous turn's may be followed by new ones) means no. Called on a part that
-    changed (`_whitespace_only_prompt`)."""
+    changed (`_whitespace_only_prompt`). by="pictured": changed only in the bytes of their images, each
+    with the same format and size (the pictured hash, which only a block with an image in it has)."""
     if len(prev_blocks) != len(curr_blocks) and not (append and len(prev_blocks) <= len(curr_blocks)):
         return False
     for a, b in zip(prev_blocks, curr_blocks):
         if a.role != b.role:
             return False  # (a role is part of what the block is: "tool" and "tool " are other roles)
-        if not _same(a, b) and not (a.unspaced and a.unspaced == b.unspaced and a.canonical != b.canonical):
+        h = getattr(a, by)
+        if not _same(a, b) and not (h and h == getattr(b, by) and a.canonical != b.canonical):
             return False
     return True
 
 
-def _whitespace_only_prompt(prev: "RequestSnapshot", curr: "RequestSnapshot", conversation: bool = True) -> bool:
+def _whitespace_only_prompt(prev: "RequestSnapshot", curr: "RequestSnapshot", conversation: bool = True,
+                            by: str = "unspaced") -> bool:
     """Everything that changed in the request changed only in whitespace inside its strings: every part
     of the prompt (each head role, the conversation walked as it was sent, wire records' user blocks) is
     unchanged or `_whitespace_only`, at least one is not unchanged, and the prompt-affecting parameters
@@ -307,7 +315,7 @@ def _whitespace_only_prompt(prev: "RequestSnapshot", curr: "RequestSnapshot", co
     for role, p, c in parts:
         if _role_unchanged(role, p, c):
             continue
-        if not _whitespace_only(p, c, append=role in _APPEND_ROLES):
+        if not _whitespace_only(p, c, append=role in _APPEND_ROLES, by=by):
             return False
         changed = True
     return changed
@@ -316,10 +324,13 @@ def _whitespace_only_prompt(prev: "RequestSnapshot", curr: "RequestSnapshot", co
 def _noting_whitespace(result: Classification, prev: "RequestSnapshot", curr: "RequestSnapshot",
                        conversation: bool = True) -> Classification:
     """The verdict, with the whitespace_only detail and its note when the request changed only in
-    whitespace (`_whitespace_only_prompt`)."""
-    if _whitespace_only_prompt(prev, curr, conversation):
-        result.detail = WHITESPACE_ONLY
-        result.evidence = f"{result.evidence}; {WHITESPACE_NOTE}"
+    whitespace (`_whitespace_only_prompt`), or the image_reencoded detail and its note when it changed only
+    in the bytes of its images, each with the same format and size."""
+    for by, detail, note in (("unspaced", WHITESPACE_ONLY, WHITESPACE_NOTE), ("pictured", IMAGE_REENCODED, IMAGE_NOTE)):
+        if _whitespace_only_prompt(prev, curr, conversation, by=by):
+            result.detail = detail
+            result.evidence = f"{result.evidence}; {note}"
+            break
     return result
 
 
@@ -1255,6 +1266,8 @@ def first_divergence(prev: list, curr: list, engine: bool = False) -> dict | Non
             kind = "same content, different bytes (key order / serialization)"
         elif a.unspaced and a.unspaced == b.unspaced:
             kind = "only whitespace inside its text changed (a formatter or serializer?)"
+        elif getattr(a, "pictured", "") and a.pictured == getattr(b, "pictured", ""):
+            kind = "only image bytes changed, same format and size (re-encoded?)"
         elif a.masked == b.masked:
             kind = "only volatile values changed (dates, times, ids, numbers)"
         else:

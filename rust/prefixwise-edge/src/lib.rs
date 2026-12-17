@@ -10,6 +10,7 @@ mod edge;
 mod facts;
 mod fingerprint;
 mod handle;
+mod images;
 pub mod json;
 #[cfg(feature = "tower")]
 pub mod layer;

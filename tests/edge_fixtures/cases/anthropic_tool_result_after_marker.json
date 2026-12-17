@@ -148,7 +148,8 @@
     "unspaced": "80ba572ac621f7ae8461dd49b7efd256aaaa427200c5598a9d9932c88a0d80d6",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    },
    {
     "role": "messages",
@@ -168,7 +169,8 @@
     "unspaced": "e51f8f7fe02ec6596ac8dbbcff517153f8ac93f9acaa6dee12e8362780d6b5e6",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    },
    {
     "role": "messages",
@@ -187,7 +189,8 @@
     "unspaced": "44f5df35bdb0434a5197468e1c9297b00a8533d64461bc30c4dc8dd7ee67a2c3",
     "segments": "",
     "head": "66a82eebda45313207573d45bb22e67c15c0392a581bd5879732d8152b92c63b",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    }
   ],
   "facts": {

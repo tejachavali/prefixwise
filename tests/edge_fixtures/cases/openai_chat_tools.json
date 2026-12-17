@@ -190,7 +190,8 @@
     "unspaced": "a63e1e3b1c3e74d4e266387ab628f4826ee2d2930b8d51f755e5fe690e295450",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    },
    {
     "role": "system",
@@ -207,7 +208,8 @@
     "unspaced": "b54cb4453528344ed0dffaf82746e0fcd2f03ace9691c42901a426c48c90f1e4",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    },
    {
     "role": "system",
@@ -226,7 +228,8 @@
     "unspaced": "82e890e1db57842115afe16c2eef326e39d767bb67253df42f4bef2a52da9494",
     "segments": "",
     "head": "",
-    "first_at": "357,357,-1"
+    "first_at": "357,357,-1",
+    "pictured": ""
    },
    {
     "role": "messages",
@@ -243,7 +246,8 @@
     "unspaced": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    },
    {
     "role": "messages",
@@ -262,7 +266,8 @@
     "unspaced": "bb8348dc2ac67b789bde6c42a65a7a8e404aa91a3ab585cacb022e579e50ba55",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    },
    {
     "role": "tool_results",
@@ -281,7 +286,8 @@
     "unspaced": "13ce226ab369210b92ddfa19b5cdb7010aa39e628f3d64ef933c723db13316f1",
     "segments": "",
     "head": "",
-    "first_at": ""
+    "first_at": "",
+    "pictured": ""
    }
   ],
   "facts": {

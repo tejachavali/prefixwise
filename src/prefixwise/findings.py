@@ -62,6 +62,8 @@ DETAIL_PLAIN = {
     "session_header_dropped": "the worker runs session radix cache, but the session was sent only in an "
                               "x-session-id header, which SGLang does not read, so its KV was evicted first",
     "whitespace_only": "only whitespace changed (a formatter or serializer re-formatting it?)",
+    "image_reencoded": "only image bytes changed, each image with the same format and size (re-encoded or "
+                       "recompressed when resent?)",
     "provider_switched": "the same model id was answered by another model: the provider or a gateway switched it, "
                          "not the request",
     "wait_tool_added": "the async tools wait tool was added to tools partway through the conversation",
