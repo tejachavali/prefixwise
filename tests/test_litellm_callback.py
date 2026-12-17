@@ -834,23 +834,39 @@ def test_claude_on_bedrock_through_completion_is_classified_from_the_converse_bo
     assert "cache_markers_from" not in spy.calls[0][3]
 
 
+# What LiteLLM 1.111.0 sent to Bedrock's /converse, verbatim (test_a_changed_output_config_on_bedrock_...).
+_LITELLM_BEDROCK_SCHEMA = (
+    '{"messages": [{"role": "user", "content": [{"text": "q1"}]}], "inferenceConfig": {"maxTokens": 20}, '
+    '"system": [{"text": "SYSTEM PROMPT"}], "outputConfig": {"textFormat": {"type": "json_schema", "structure": '
+    '{"jsonSchema": {"schema": "{\\"type\\": \\"object\\", \\"properties\\": {\\"a\\": {\\"type\\": \\"integer\\"}}, '
+    '\\"additionalProperties\\": false}", "name": "out"}}}}}')
+_LITELLM_BEDROCK_SCHEMA_REQUIRED = (
+    '{"messages": [{"role": "user", "content": [{"text": "q1"}]}], "inferenceConfig": {"maxTokens": 20}, '
+    '"system": [{"text": "SYSTEM PROMPT"}], "outputConfig": {"textFormat": {"type": "json_schema", "structure": '
+    '{"jsonSchema": {"schema": "{\\"type\\": \\"object\\", \\"properties\\": {\\"a\\": {\\"type\\": \\"integer\\"}}, '
+    '\\"required\\": [\\"a\\"], \\"additionalProperties\\": false}", "name": "out"}}}}}')
+
+
 @pytest.mark.parametrize("call_type", ["completion", "anthropic_messages"])
 def test_a_changed_output_config_on_bedrock_is_a_parameter_change(call_type):
     """LiteLLM sends `outputConfig.textFormat` to Bedrock for response_format=json_schema on Claude. It is read
     as prefixwise.wrap reads a boto3 call (bedrock.converse_request: Anthropic's output_config), so a schema
-    changed between turns is param_rendered here too, not a routing_miss."""
+    changed between turns is param_rendered here too, not a routing_miss.
+
+    The two bodies are what LiteLLM 1.111.0 sent, verbatim, captured on 2026-12-17: litellm.completion() with
+    model bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0, a system and a user message, max_tokens=20 and
+    response_format json_schema "out", posted to a local stand-in for the Bedrock runtime endpoint. LiteLLM adds
+    `additionalProperties: false` to the schema it is given."""
     c = PrefixwiseCallback(recorder=Recorder(":memory:"))
     caller = [{"role": "user", "content": "q1"}]
 
-    def turn(schema, usage):
-        sent = {**_CONVERSE, "outputConfig": {"textFormat": {"type": "json_schema", "structure": {
-            "jsonSchema": {"name": "out", "schema": json.dumps(schema)}}}}}
+    def turn(sent, usage):
         c._record(_kwargs(model="bedrock/anthropic.claude-sonnet-4-5", messages=caller, call_type=call_type,
-                          additional_args={"complete_input_dict": json.dumps(sent)},
+                          additional_args={"complete_input_dict": sent},
                           litellm_params={"custom_llm_provider": "bedrock", "metadata": {"session_id": "s"}}),
                   _response({"prompt_tokens": 2000, "completion_tokens": 1, **usage}), None, None)
-    turn({"type": "object"}, {"cache_creation_input_tokens": 1900, "cache_read_input_tokens": 0})
-    turn({"type": "object", "required": ["a"]}, {"cache_creation_input_tokens": 1900, "cache_read_input_tokens": 0})
+    turn(_LITELLM_BEDROCK_SCHEMA, {"cache_creation_input_tokens": 1900, "cache_read_input_tokens": 0})
+    turn(_LITELLM_BEDROCK_SCHEMA_REQUIRED, {"cache_creation_input_tokens": 1900, "cache_read_input_tokens": 0})
     assert [r[4] for r in rows(c, 2)] == ["first_write", "param_rendered"]
 
 

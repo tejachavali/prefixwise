@@ -1007,7 +1007,7 @@ class PrefixwiseCallback(_Base):
             if claude:
                 if messages_api or _is_anthropic_body(sent):
                     body = sent
-                elif isinstance(sent, dict) and isinstance(sent.get("messages"), list) and _converse_shaped(sent):
+                elif provider == "bedrock" and isinstance(sent, dict) and isinstance(sent.get("messages"), list):
                     # Claude on Bedrock through completion(): judged from the Converse body LiteLLM sent, as on
                     # the Messages route and as prefixwise.wrap judges a boto3 call, not from the caller's
                     # messages rebuilt (which can differ from what reached Bedrock in its blocks' sizes and in
