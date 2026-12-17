@@ -303,3 +303,29 @@ def test_a_response_logged_as_its_usage_alone_gives_the_same_rows(seed, tmp_path
         replay(entries, str(tmp_path / f"{name}.db"))
     full, usage = _rows(str(tmp_path / "full.db")), _rows(str(tmp_path / "usage.db"))
     assert usage == full and all(r[3] > 0 for r in usage)  # prompt tokens read
+
+
+def test_a_count_tokens_reply_is_not_read_as_a_calls_usage(tmp_path):
+    """From the review of #346: Anthropic's count_tokens reply is {"input_tokens": N}, which looks like a usage
+    object. Only a response with output tokens is read as a stream's final usage, so a count_tokens line after a
+    real call gives the row a response with no usage gives (0 tokens, no cost), as before, not a call priced and
+    judged at N tokens."""
+    body = {"model": "claude-sonnet-5-5", "system": "You are careful. " * 300,
+            "messages": [{"role": "user", "content": "how many tokens is this?"}]}
+    call = {"start_time": T0, "end_time": T0 + 1, "request": body, "request_headers": {"x-prefixwise-session-id": "s"},
+            "response": {"id": "msg_1", "model": "claude-sonnet-5-5", "usage": {
+                "input_tokens": 10, "cache_creation_input_tokens": 2085, "cache_read_input_tokens": 0,
+                "output_tokens": 5}}}
+    got = {}
+    for name, response in (("count_tokens", {"input_tokens": 2095}), ("no usage", {})):
+        log = tmp_path / f"{name}.jsonl"
+        log.write_text(json.dumps(call) + "\n" + json.dumps({**call, "start_time": T0 + 30, "end_time": T0 + 30.2,
+                                                             "response": response}) + "\n")
+        entries, bad = read_log(log)
+        assert bad == 0
+        replay(entries, str(tmp_path / f"{name}.db"))
+        with Ledger(str(tmp_path / f"{name}.db")).reader() as conn:
+            got[name] = [tuple(r) for r in conn.execute(
+                "SELECT cause, prompt_tokens, cached_tokens, cost FROM entries ORDER BY recorded_at, id")]
+    assert got["count_tokens"] == got["no usage"]
+    assert got["count_tokens"][1][1:] == (0, 0, None)

@@ -56,9 +56,6 @@ TTFT_MS_KEYS = ("ttft_ms", "time_to_first_token_ms")
 FIRST_BYTE_KEYS = ("completion_start_time", "completionstarttime", "first_token_time")
 STATUS_KEYS = ("status", "status_code")
 EDGE = "import-gateway"  # the edge an imported row is recorded as (GLOSSARY.md: Edge)
-# A response that is only a usage object (a stream's final usage, logged on its own) has one of these at its top.
-USAGE_FIELDS = frozenset(("prompt_tokens", "input_tokens", "completion_tokens", "output_tokens",
-                          "cache_read_input_tokens", "prompt_tokens_details", "input_tokens_details"))
 
 
 def headers_key(raw: dict):
@@ -221,8 +218,10 @@ def entry_of(raw, where: str = "") -> dict | None:
         response = {}  # a failed call's error body may be text, or absent: it is still a failed request's row
     if not isinstance(body, dict) or not isinstance(response, dict) or start is None:
         return None
-    if "usage" not in response and USAGE_FIELDS & set(response):
-        response = {"usage": response}  # a stream's final usage object, logged on its own
+    if "usage" not in response and ("completion_tokens" in response or "output_tokens" in response):
+        # A stream's final usage object, logged on its own (#166). Only one with output tokens: Anthropic's
+        # count_tokens reply, {"input_tokens": N}, is no call's usage and stays a response without one.
+        response = {"usage": response}
     from .pricing import usage_problem
     if usage_problem(response.get("usage")):  # (a count that is not one would forge the row's tokens and cost)
         return None
