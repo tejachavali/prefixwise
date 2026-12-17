@@ -209,7 +209,7 @@ prefixwise serve --upstream http://router:8080 --engine vllm \
   Prefixwise never sends a session header itself (unless asked: `--dynamo-session-header`), and passes the client's routing keys through
   unchanged: `x-session-id` (llm-d, AIBrix, sgl-router's session-aware policy), `x-sgl-routing-key`
   (sgl-router's sticky policy), `x-smg-routing-key` and `x-smg-target-worker` (SGLang Model
-  Gateway), `x-dynamo-session-id` (Dynamo) and `x-data-parallel-rank` (vLLM and SGLang pin a rank
+  Gateway), `x-dynamo-session-id` (Dynamo; to a self-hosted engine also the other headers Dynamo routes and names a session by: Claude Code's `x-claude-code-*`, `x-session-affinity`, `x-dynamo-*`) and `x-data-parallel-rank` (vLLM and SGLang pin a rank
   by it). To a self-hosted engine (`--engine` set or detected), also `x-forwarded-for` and `cookie`,
   which the Gateway's consistent hashing falls back to when no routing key is sent; never to a
   hosted API. A router with its own header name (sgl-router `--session-id-header`), or the Gateway

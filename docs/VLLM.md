@@ -49,7 +49,7 @@ engine's verdicts do not hold behind a router) or list the replicas' event endpo
   With more than one cache known, Prefixwise no longer infers an eviction; the events decide
   between `evicted` and `routing_miss`, and a request no cache can be attributed to is
   `unknown`. The router must pass the body's `session_id` and `vllm_xargs` through (llm-d,
-  production-stack, AIBrix and the current SGLang model gateway do; Dynamo does not):
+  production-stack, AIBrix and the current SGLang model gateway do; Dynamo takes the session from headers: `--engine dynamo`):
   [ENGINES.md](ENGINES.md) has the table.
 
 ## Inside vLLM, without a proxy

@@ -396,6 +396,8 @@ def dynamo_session(headers: dict) -> str | None:
     counts only beside its session id, as in Dynamo."""
     for name in DYNAMO_SESSION_HEADERS:
         value = (headers.get(name) or "").strip()
+        if not (value.isascii() and value.isprintable()):  # Dynamo's to_str() fails on these: it reads the next
+            continue
         if value and (name != "x-claude-code-agent-id" or (headers.get("x-claude-code-session-id") or "").strip()):
             return value
     return None
@@ -405,6 +407,10 @@ def dynamo_session(headers: dict) -> str | None:
 # x-forwarded-for, then the cookie. Passed to a self-hosted engine (or its router) only: to a hosted
 # API they could carry a login cookie or an internal address meant for Prefixwise's own ingress.
 ENGINE_ONLY_HEADERS = ("x-forwarded-for", "cookie")
+# Also to a self-hosted engine only: the session and affinity headers NVIDIA Dynamo routes and names a session
+# by (DYNAMO_SESSION_HEADERS, Claude Code's x-claude-code-*, its own x-dynamo-*). Dropping them would leave
+# Dynamo with no session (no claim) and change its session-affinity routing.
+ENGINE_ONLY_PREFIXES = ("x-claude-code-", "x-dynamo-")
 # Cookie names reserved for Prefixwise's own credentials, never forwarded: pw_*, and the same behind the browser's
 # __Host- and __Secure- prefixes (__Host-pw_session).
 RESERVED_COOKIE = re.compile(r"(?:__host-|__secure-)?pw_", re.IGNORECASE)
@@ -1055,7 +1061,7 @@ class PrefixwiseProxy:
         self._mock_calls: OrderedDict = OrderedDict()  # (session, model) -> was the last mock answer a tool call
         self.mock_first_turn_delay = 0.0
         self.engine_notes: list[str] = []  # what the engine check found; printed by serve()
-        if self.engine == "dynamo":
+        if self.engine == "dynamo" and kv_events:
             self.engine_notes.append(
                 "Dynamo: KV events are joined on the session Dynamo reads from x-dynamo-session-id (or Claude "
                 "Code's, Codex's thread-id, x-session-id, x-session-affinity); a request with none gets no engine "
@@ -1450,6 +1456,7 @@ class PrefixwiseProxy:
         # vLLM and SGLang put a body session_id on their KV events, so the engine
         # join can attribute blocks to sessions. Hosted APIs reject unknown fields.
         engine_token = None
+        dynamo_header_added = False
         injected: dict = {}  # field -> the client's own value (_MISSING if none): undone if rejected
         # An Anthropic message thread (prefixwise.threads) goes upstream unchanged:
         # nothing added, nothing rewritten. A create request's system prompt, tools, fixed fields and
@@ -1499,6 +1506,7 @@ class PrefixwiseProxy:
                     and inject("vllm_xargs", {**(xargs or {}), "kv_cache_report_mode": "full"}):
                 if ours:  # only with the join on: a pinned session for no claim would change routing for nothing
                     headers["x-dynamo-session-id"] = dyn
+                    dynamo_header_added = True
                 engine_token = self.engine_events.request_sent(dyn)
                 issued.append(engine_token)
         if engine == "sglang" and self.sglang_session_radix and "session_id" not in forward_body \
@@ -1652,6 +1660,7 @@ class PrefixwiseProxy:
             # a thread's request as judged (prefixwise.threads), and where it stands in its thread
             "judge_body": judge_body, "thread": thread_ctx, "thread_lane": thread_lane,
             "upstream_session_id": upstream_session_id, "engine_token": engine_token,
+            "dynamo_header_added": dynamo_header_added,
             "injected": injected,
             "unmarked_body": unmarked,  # the client's request before auto_breakpoints: resent on a 400
             "credential": credential,
@@ -2282,7 +2291,8 @@ class PrefixwiseProxy:
         engine = self.engine_for(provider) is not None
         passed = {k: v for k, v in client_headers.items()
                   if (k in PASSTHROUGH_HEADERS or k.startswith(PASSTHROUGH_PREFIXES) or k in extra
-                      or (engine and k in ENGINE_ONLY_HEADERS) or (google and k.startswith("x-goog-"))
+                      or (engine and (k in ENGINE_ONLY_HEADERS or k in DYNAMO_SESSION_HEADERS
+                                     or k.startswith(ENGINE_ONLY_PREFIXES))) or (google and k.startswith("x-goog-"))
                       or (azure and k == "api-key"))}
         if google:  # Google authenticates the client's Google token: an Anthropic key never goes there
             passed.pop("x-api-key", None)
@@ -2494,6 +2504,8 @@ class PrefixwiseProxy:
             if field in ("session_id", "vllm_xargs") and self.engine_events is not None:
                 self.engine_events.discard(ctx.get("engine_token"))
                 ctx["engine_token"] = None
+            if field == "vllm_xargs" and ctx.get("dynamo_header_added"):  # no claim: no pinned session either
+                ctx["headers"].pop("x-dynamo-session-id", None)
             if field == "prompt_cache_key":  # the cache_key fix did not reach the provider
                 ctx["fixes_applied"] = [f for f in ctx.get("fixes_applied") or [] if f != "cache_key"]
                 if ctx.get("facts") is not None:  # the record says what was sent: no key (or the client's)
