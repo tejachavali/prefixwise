@@ -1322,7 +1322,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the engine's KV-event stream, e.g. tcp://127.0.0.1:5557, to confirm evictions "
                         "or rule them out (vLLM, or SGLang >= 0.5.20; needs: pip install 'prefixwise[engines]'). "
                         "Several KV caches: 'auto' (every data-parallel rank, from the upstream: vLLM or SGLang), or "
-                        "for vLLM comma-separated endpoints, one per replica behind a router; then a request sent "
+                        "for vLLM comma-separated endpoints, one per replica behind a router, or dns+tcp://NAME:PORT to follow "
+                        "replicas that come and go (a Kubernetes headless Service, looked up again every "
+                        "PREFIXWISE_KV_DNS_SECONDS, default 10); then a request sent "
                         "away from its cached prefix is a confirmed routing miss (on SGLang with --full-attention)")
     p.add_argument("--full-attention", action="store_true", default=None,
                    help="SGLang: the model has no sliding-window or Mamba layers, so KV events can also "

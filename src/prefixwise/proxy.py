@@ -812,12 +812,23 @@ class StreamAccumulator:
 
 def _sources_of(events) -> list:
     """The per-cache event readers: a fleet's sources, or the one reader."""
-    return list(getattr(events, "sources", None) or [events])
+    sources = getattr(events, "sources", None)
+    return list(sources) if sources is not None else [events]  # a dynamic fleet may hold none
 
 
 def _endpoint_label(endpoint: str) -> str:
     """tcp://10.0.0.5:5557 -> 10.0.0.5:5557: how a cache is named in verdicts."""
     return endpoint.split("://", 1)[-1]
+
+
+def _dns_name(endpoint: str) -> tuple[str, int]:
+    """dns+tcp://vllm.ns.svc:5557 -> ("vllm.ns.svc", 5557)."""
+    scheme, _, rest = endpoint.partition("://")
+    host, _, port = rest.rpartition(":")
+    host = host.strip("[]")
+    if scheme != "dns+tcp" or not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise ValueError(f"--kv-events {endpoint}: expected dns+tcp://NAME:PORT")
+    return host, int(port)
 
 
 def _reachable(endpoint: str, host: str) -> str:
@@ -948,11 +959,16 @@ class PrefixwiseProxy:
         self.engine_caches = 1  # KV caches behind the upstream, as far as known (data-parallel ranks, replicas)
         self._kv_auto = kv_events == "auto"
         endpoints = [e.strip() for e in kv_events.split(",") if e.strip()] if kv_events and not self._kv_auto else []
+        dns = [_dns_name(e) for e in endpoints if e.startswith("dns+")]
+        if dns and self.engine != "vllm":
+            raise ValueError("--kv-events dns+tcp:// is for vLLM replicas behind a router")
         if len(endpoints) > 1 and self.engine == "sglang":
             raise ValueError("several SGLang --kv-events endpoints: for one server's data-parallel ranks use "
                              "--kv-events auto; SGLang replicas behind a router are not supported yet")
         self._full_attention = full_attention
-        if endpoints:
+        if dns:
+            self._start_dns([e for e in endpoints if not e.startswith("dns+")], dns)
+        elif endpoints:
             self._start_events([(_endpoint_label(e), e) for e in endpoints], full_attention)
         # Opt-in request rewrites (see fixes.py). Off unless named here or
         # in PREFIXWISE_FIXES; turning them off restores pass-through.
@@ -1013,6 +1029,14 @@ class PrefixwiseProxy:
         self._mock_calls: OrderedDict = OrderedDict()  # (session, model) -> was the last mock answer a tool call
         self.mock_first_turn_delay = 0.0
         self.engine_notes: list[str] = []  # what the engine check found; printed by serve()
+        if url and collector is None and self.engine in ("vllm", "sglang"):
+            # Several edges (pods, sidecars, API-server processes) may share this collector, each seeing
+            # only its own engine's KV events: a turn served by another pod finds nothing here, which
+            # with one cache would read as an eviction. Judge as several caches: never infer one.
+            self.engine_caches = 2
+            self.engine_notes.append("a shared collector: turns may be served by other pods' KV caches, so "
+                                     "evictions are never inferred (confirmed ones still are). To also catch "
+                                     "routing misses, give every pod all replicas' events: --kv-events dns+tcp://")
         # Fields Prefixwise adds to requests that an upstream rejected, by provider: they are
         # not sent again (a gateway or compatible server that rejects unknown fields).
         self.rejected_fields: set[tuple[str, str]] = set()
@@ -1153,8 +1177,22 @@ class PrefixwiseProxy:
         for source, rank in zip(_sources_of(events), ranks or []):
             source.rank = rank  # each batch must carry this rank: a crossed endpoint is caught
         self.engine_events = events
-        self.engine_caches = len(sources)
+        self.engine_caches = max(self.engine_caches, len(sources))
         events.start()
+
+    def _start_dns(self, endpoints: list[str], names: list[tuple[str, int]]) -> None:
+        """--kv-events dns+tcp://NAME:PORT: replicas that come and go (autoscaling). Always judged as
+        several caches, even while one replica is up, so scaling 1 -> 2 never turns a routing miss
+        into an inferred eviction."""
+        from .engines import EngineFleet
+        every = float(os.environ.get("PREFIXWISE_KV_DNS_SECONDS") or 10)
+        if not every > 0:
+            raise ValueError("PREFIXWISE_KV_DNS_SECONDS must be a positive number of seconds")
+        fleet = EngineFleet([(_endpoint_label(e), e) for e in endpoints], dynamic=True)
+        # shortcut: "N KV caches" evidence says 2 while one replica is up; fine until someone reads it as a count.
+        fleet.watch_dns(names, every=every, on_change=lambda n: setattr(self, "engine_caches", max(2, n)))
+        self.engine_events = fleet
+        fleet.start()
 
     def _engine_auth(self) -> dict:
         """The engine endpoints' Authorization: the proxy's key, never on a Google or Azure upstream (an
@@ -4027,7 +4065,7 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
         if proxy.engine:
             if proxy.engine_events is None:
                 ev = "none (evictions are inferred)"
-            elif proxy.engine_caches > 1:
+            elif hasattr(proxy.engine_events, "labels"):  # a fleet (one stream can still count as several caches)
                 ev = ", ".join(f"{label} {s.endpoint}" for label, s in
                                zip(proxy.engine_events.labels, proxy.engine_events.sources))
             else:

@@ -9,6 +9,7 @@
 **New:**
 
 - **Prices:** gpt-6.3-astra, at gpt-6.2-astra's rates. Gemini 4's cache writes on the Gemini API cost 1.25x input from January 12, 2027: noted on its rows, not priced (Gemini's usage reports no written tokens; #337).
+- **Replicas that come and go.** `--kv-events dns+tcp://NAME:PORT` (vLLM) follows every address a DNS name resolves to, such as a Kubernetes headless Service in front of an autoscaled workload, and looks it up again every 10 seconds (`PREFIXWISE_KV_DNS_SECONDS`). A replica that appears is followed once its stream connects; one that leaves is forgotten; a failed lookup keeps the replicas found before. The upstream is always judged as several caches, so one replica up never turns a routing miss into an inferred eviction. `/engine` and `/metrics` add joins, leaves, lookup failures and replicas still joining (no event claims while any is).
 - **The GUIDE on LangChain and LangSmith Gateway.** The `prompt_cache_key` advice names `langchain-openai` 1.8.10's `OpenAIPromptCachingMiddleware` (langchain-ai/langchain#42415); the longer-TTL advice for `ttl_expired` says LangSmith Gateway keeps Anthropic's five-minute default in Chat Completions and Responses format.
 - **The advice for a date or id in the system prompt no longer says to move it to the end when it is already there** (#251). Verdicts, token counts and the ledger's columns do not change.
   - **Where it says so:** a `volatile_system` verdict's evidence, the `volatile_prefix_at_start` detail, and `prefixwise check`'s warning. When the first value that can have changed sits in the last tenth of the system prompt, they say about how far in it is and give the other options: a date set once per day, or the value moved to the latest user message (the first one, when it changes per session). On Anthropic, which reuses whole blocks, they also suggest putting the stable part in a system block of its own with `cache_control`.
@@ -21,6 +22,10 @@
 
 **Fixed:**
 
+- **A KV-event stream that never connects says so.** After 30 seconds without a connection, Prefixwise names the endpoint on stderr with the usual causes: vLLM given a non-wildcard address (it then connects instead of binding), a blocked port, or the wrong port. Before, every verdict was quietly `unknown`.
+- **One unreachable replica no longer stops every claim.** With `dns+tcp://`, a replica whose events port never answers counted as joining forever, and no request was judged from events. After 30 seconds it is counted as stalled (`/engine` `stalled`, `prefixwise_kv_events_stalled`) and the other replicas are judged without it.
+- **`serve` starts with one KV stream and a collector.** A sidecar `prefixwise serve --kv-events tcp://127.0.0.1:5557 --collector URL` crashed at startup.
+- **A shared collector no longer infers evictions.** With several pods, each running Prefixwise (the vLLM middleware or a sidecar `serve`) and watching only its own engine's KV events, and all sending to one collector, a turn that landed on another pod read as an inferred `evicted`: 3 of 3 in a two-pod test. A self-hosted vLLM or SGLang edge with `--collector` / `PREFIXWISE_COLLECTOR` is now judged as several caches: such a turn is `unknown`, and confirmed evictions are still named. To name it a confirmed `routing_miss`, give every pod all replicas' events (`dns+tcp://`; docs/ENGINES.md). One pod with a collector loses inferred evictions too.
 - **`thinking_stripped` names a known cause.** Claude Code before 2.1.346 removed earlier thinking, and so lost the cache, when resuming a conversation behind a gateway with its own model names (its changelog, 2.1.346). The detail's evidence now says: if this is that case, upgrade Claude Code.
 
 ## 0.17.0: 2026-12-13

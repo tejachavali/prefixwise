@@ -283,3 +283,291 @@ def test_ipv6_endpoints_are_bracketed():
     assert _reachable("tcp://*:5558", "::1") == "tcp://[::1]:5558"
     assert _reachable("tcp://*:5558", "10.0.0.5") == "tcp://10.0.0.5:5558"
     assert _reachable("tcp://10.0.0.9:5557", "10.0.0.5") == "tcp://10.0.0.9:5557"
+
+
+# -- a replica the fleet does not watch (autoscaled in later, or left out of --kv-events) -----------
+# Its turns arrive as requests no watched cache reports. Nothing may be claimed on them, nor on the
+# turn after, whichever cache serves it.
+
+
+def test_a_turn_on_an_unwatched_replica_gets_no_claim():
+    f = fleet()
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    assert turn(f, "s", 0, 0) == NOTHING  # served by the unwatched replica: no watched cache reported it
+
+
+def test_the_turn_back_from_an_unwatched_replica_gets_no_claim():
+    for back_on in (0, 1):  # the cache that served turn 1, or the other watched one
+        f = fleet()
+        turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+        turn(f, "s", 0, 0)  # unwatched replica
+        assert turn(f, "s", 0, back_on, stored([1, 2, 3, 4, 5], "s")) == NOTHING
+
+
+def test_a_session_that_starts_on_an_unwatched_replica_gets_no_claim():
+    f = fleet()
+    turn(f, "s", 0, 0)  # unwatched replica
+    assert turn(f, "s", 0, 1, stored([1, 2, 3, 4], "s")) == NOTHING
+
+
+def test_one_watched_cache_with_an_unwatched_replica_beside_it_makes_a_wrong_claim():
+    """Misuse, pinned so it is not mistaken for safe: one --kv-events stream behind a router with
+    more replicas is judged as one engine. A turn sent to the unwatched replica comes out as
+    'still resident' (the prefix changed) although it was a routing miss. List every replica."""
+    from prefixwise.engines import EngineEvents
+    one = EngineEvents("tcp://127.0.0.1:5557")
+    token = one.request_sent("s")
+    one.handle(decoded(stored([1, 2, 3, 4], "s")))
+    one.request_done(token, 0)
+    token = one.request_sent("s")  # the unwatched replica serves it: no events here
+    assert one.request_done(token, 0, 4000) == (0, 4)
+
+
+# -- a fleet whose replicas come and go (autoscaling: --kv-events dns+tcp://) ------------------------
+
+
+def dynamic(*labels):
+    f = EngineFleet([(label, f"tcp://127.0.0.1:{6100 + i}") for i, label in enumerate(labels)], dynamic=True)
+    return f
+
+
+def src(f, label):
+    return f.sources[f.labels.index(label)]
+
+
+def test_a_dynamic_fleet_may_start_with_no_cache_or_one():
+    empty = dynamic()
+    assert empty.request_done(empty.request_sent("s"), 0, 4000) == NOTHING
+    f = dynamic("a")
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    f.sources[0].handle(decoded(BlockRemoved(block_hashes=[1], medium="GPU")))
+    assert turn(f, "s", 0, 0, stored([1, 2, 3, 4, 5], "s")) == (1, 0)  # it reported the request: its own verdict
+    assert turn(f, "s", 0, 0) == NOTHING  # no watched cache reported it: never a one-engine guess
+
+
+def test_a_replica_that_joins_is_judged_from_the_next_request():
+    f = dynamic("a", "b")
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    f.add("c", "tcp://127.0.0.1:6199")
+    assert turn(f, "s", 0, f.labels.index("c"), stored([1, 2, 3, 4, 5], "s")) == (None, None, ("a", "c", 4))
+
+
+def test_a_request_in_flight_when_a_replica_joins_or_leaves_gets_no_claim():
+    f = dynamic("a", "b")
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    token = f.request_sent("s")
+    f.add("c", "tcp://127.0.0.1:6199")
+    src(f, "c").handle(decoded(stored([1, 2, 3, 4, 5], "s")))
+    assert f.request_done(token, 0) == NOTHING
+    g = dynamic("a", "b", "c")
+    turn(g, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    token = g.request_sent("s")
+    src(g, "b").handle(decoded(stored([1, 2, 3, 4, 5], "s")))
+    g.remove("c")
+    assert g.request_done(token, 0) == NOTHING
+
+
+def test_a_replica_that_leaves_and_comes_back_starts_empty():
+    f = dynamic("a", "b")
+    turn(f, "s", 0, f.labels.index("b"), stored([1, 2, 3, 4], "s"))
+    f.remove("b")
+    f.add("b", "tcp://127.0.0.1:6101")  # a pod IP reused by a new replica
+    assert turn(f, "s", 0, f.labels.index("a"), stored([1, 2, 3, 4, 5], "s")) == NOTHING
+
+
+def test_a_joining_replica_counts_only_once_connected():
+    f = dynamic("a")
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    f.add("c", "tcp://127.0.0.1:6199")
+    c = src(f, "c")
+    c._thread, c._connected = threading.Thread(target=lambda: None), False  # subscribing, not connected yet
+    c._drained_at = f.sources[0]._drained_at = time.time() + 60
+    assert turn(f, "s", 0, f.labels.index("c"), stored([1, 2, 3, 4, 5], "s")) == NOTHING
+    c._connected = True
+    turn(f, "t", 0, 0, stored([11, 12, 13], "t"))
+    assert turn(f, "t", 0, f.labels.index("c"), stored([11, 12, 13, 14], "t")) == (None, None, ("a", "c", 3))
+
+
+def test_a_static_fleet_still_needs_two_caches_and_add_and_remove_are_counted():
+    with pytest.raises(ValueError):
+        EngineFleet([("a", "tcp://127.0.0.1:1")])
+    f = dynamic("a", "b")
+    f.add("c", "tcp://127.0.0.1:6199")
+    f.add("c", "tcp://127.0.0.1:6199")  # already watched: no-op
+    f.remove("a")
+    f.remove("zz")  # unknown: no-op
+    snap = f.snapshot()
+    assert [c["label"] for c in snap["caches"]] == ["b", "c"] and (snap["joins"], snap["leaves"], snap["joining"]) == (1, 1, 0)
+
+
+# -- --kv-events dns+tcp://NAME:PORT: replicas found by DNS (a Kubernetes headless Service) ----------
+
+
+def watched(f):
+    return sorted(f.labels)
+
+
+def test_dns_names_are_resolved_again_and_replicas_follow():
+    answers = {"vllm.ns.svc": {"10.0.0.1"}}
+    changes = []
+    f = EngineFleet([], dynamic=True)
+    f.watch_dns([("vllm.ns.svc", 5557)], lookup=lambda host, port: set(answers[host]),
+                on_change=lambda n: changes.append(n))
+    assert watched(f) == ["10.0.0.1:5557"] and f.sources[0].endpoint == "tcp://10.0.0.1:5557"
+    answers["vllm.ns.svc"] = {"10.0.0.1", "10.0.0.2"}  # scaled up
+    f.refresh_dns()
+    assert watched(f) == ["10.0.0.1:5557", "10.0.0.2:5557"]
+    answers["vllm.ns.svc"] = {"10.0.0.2"}  # scaled down
+    f.refresh_dns()
+    assert watched(f) == ["10.0.0.2:5557"] and changes == [1, 2, 1]
+    snap = f.snapshot()
+    assert (snap["joins"], snap["leaves"], snap["lookup_failures"]) == (2, 1, 0)
+
+
+def test_a_failed_lookup_keeps_the_replicas_it_had():
+    def lookup(host, port):
+        raise OSError("no answer")
+    f = EngineFleet([], dynamic=True)
+    answers = {"a.svc": {"10.0.0.1"}}
+    f.watch_dns([("a.svc", 5557)], lookup=lambda h, p: set(answers[h]))
+    f._dns_lookup = lookup
+    f.refresh_dns()
+    assert watched(f) == ["10.0.0.1:5557"] and f.snapshot()["lookup_failures"] == 1
+
+
+def test_an_empty_answer_removes_the_replicas_and_ipv6_is_bracketed():
+    answers = {"a.svc": {"fd00::1"}}
+    f = EngineFleet([], dynamic=True)
+    f.watch_dns([("a.svc", 5557)], lookup=lambda h, p: set(answers[h]))
+    assert watched(f) == ["[fd00::1]:5557"] and f.sources[0].endpoint == "tcp://[fd00::1]:5557"
+    answers["a.svc"] = set()  # scaled to zero (a headless Service lists ready pods only)
+    f.refresh_dns()
+    assert watched(f) == []
+
+
+def test_fixed_endpoints_beside_dns_names_are_never_removed():
+    answers = {"a.svc": {"10.0.0.1"}}
+    f = EngineFleet([("10.9.9.9:5557", "tcp://10.9.9.9:5557")], dynamic=True)
+    f.watch_dns([("a.svc", 5557)], lookup=lambda h, p: set(answers[h]))
+    answers["a.svc"] = set()
+    f.refresh_dns()
+    assert watched(f) == ["10.9.9.9:5557"]
+
+
+def test_the_proxy_follows_dns_names_and_never_infers_an_eviction_from_one_replica(publishers, monkeypatch):
+    import prefixwise.engines as engines
+    a, b = publishers(), publishers()
+    answers = {"ra.test": {"127.0.0.1"}, "rb.test": {"127.0.0.1"}}
+    monkeypatch.setattr(engines, "_lookup", lambda host, port: set(answers[host]))
+    p = PrefixwiseProxy(upstream_url="http://unused", api_key="k", engine="vllm",
+                        kv_events=f"dns+tcp://ra.test:{a.port},dns+tcp://rb.test:{b.port}")
+    assert p.engine_caches == 2 and p.engine_events.dynamic
+    res = run_two_turns(p, a, b)
+    assert res["cause"] == "routing_miss" and f"served by 127.0.0.1:{b.port}" in res["evidence"]
+    answers["rb.test"] = set()
+    p.engine_events.refresh_dns()
+    assert len(p.engine_events.sources) == 1 and p.engine_caches == 2  # one replica now, still several caches
+    p.engine_events.stop()
+    with pytest.raises(ValueError):
+        PrefixwiseProxy(upstream_url="http://unused", engine="sglang", kv_events="dns+tcp://a.svc:5557")
+    with pytest.raises(ValueError):
+        PrefixwiseProxy(upstream_url="http://unused", engine="vllm", kv_events="dns+tcp://a.svc")  # no port
+
+
+def test_metrics_show_joins_leaves_and_joining():
+    from prefixwise.prom import Metrics
+    out = Metrics().render("vllm", {"connected": True, "joins": 3, "leaves": 1, "joining": 1, "lookup_failures": 2})
+    assert "prefixwise_kv_events_joins_total 3" in out and "prefixwise_kv_events_leaves_total 1" in out
+    assert "prefixwise_kv_events_joining 1" in out and "prefixwise_kv_events_lookup_failures_total 2" in out
+
+
+def test_a_replica_that_never_connects_stops_blocking_claims_after_the_time_limit(monkeypatch):
+    """One pod whose events port is blocked (a NetworkPolicy, a wrong port) must not turn off every
+    claim for good: after JOIN_LIMIT seconds it stops counting as joining, and is counted as stalled.
+    Its own turns still get no claim (it reports nothing)."""
+    f = dynamic("a", "b")
+    f.add("c", "tcp://127.0.0.1:6199")
+    c = src(f, "c")
+    c._thread, c._connected = threading.Thread(target=lambda: None), False
+    for s in f.sources:
+        s._drained_at = time.time() + 60
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    assert turn(f, "s", 0, 1, stored([1, 2, 3, 4, 5], "s")) == NOTHING  # c still joining: no claims anywhere
+    assert f.snapshot()["joining"] == 1 and f.snapshot()["stalled"] == 0
+    monkeypatch.setattr(EngineFleet, "JOIN_LIMIT", 0.0)
+    turn(f, "t", 0, 0, stored([11, 12, 13], "t"))
+    assert turn(f, "t", 0, 1, stored([11, 12, 13, 14], "t")) == (None, None, ("a", "b", 3))
+    assert f.snapshot()["joining"] == 0 and f.snapshot()["stalled"] == 1
+    assert turn(f, "t", 0, f.labels.index("c")) == NOTHING  # served by the stalled pod: nothing reported, no claim
+    c._connected = True  # it comes up after all: no longer stalled
+    assert f.snapshot()["stalled"] == 0
+
+
+def test_a_stream_that_never_connects_says_so_on_stderr(monkeypatch, capsys):
+    """The first GPU run's failure: vLLM connected instead of binding, no event ever arrived, and every
+    verdict was quietly unknown. Now the endpoint is named, with the usual causes."""
+    from prefixwise.engines import EngineEvents
+    monkeypatch.setattr(EngineEvents, "WARN_AFTER", 0.2)
+    ev = EngineEvents("tcp://127.0.0.1:6198").start()  # nobody publishes there
+    err = []
+    try:
+        assert wait_for(lambda: err.append(capsys.readouterr().err) or "not connected" in "".join(err), timeout=3)
+    finally:
+        ev.stop()
+    text = "".join(err)
+    assert "tcp://127.0.0.1:6198" in text and "tcp://*:" in text  # names the endpoint and the usual fix
+
+
+def test_metrics_show_stalled_replicas():
+    from prefixwise.prom import Metrics
+    out = Metrics().render("vllm", {"connected": False, "joins": 2, "leaves": 0, "joining": 0, "stalled": 1,
+                                    "lookup_failures": 0})
+    assert "prefixwise_kv_events_stalled 1" in out
+
+
+def test_the_warning_is_for_a_stream_that_never_connected(monkeypatch, capsys):
+    """Said once, then once more when it connects; a stream that connected and later drops (a pod restart)
+    gets no never-connected advice."""
+    from prefixwise.engines import EngineEvents
+    monkeypatch.setattr(EngineEvents, "WARN_AFTER", 30.0)
+    ev = EngineEvents("tcp://127.0.0.1:6197")
+    ev._watchdog(31)
+    ev._watchdog(60)
+    assert capsys.readouterr().err.count("not connected after 30 s") == 1
+    ev._connected = True
+    ev._watchdog(61)
+    ev._watchdog(62)
+    assert capsys.readouterr().err.count("connected") == 1
+    ev._connected = False  # dropped later
+    ev._watchdog(500)
+    assert capsys.readouterr().err == ""
+    up = EngineEvents("tcp://127.0.0.1:6196")
+    up._connected = True
+    up._watchdog(1)
+    up._connected = False
+    up._watchdog(500)
+    assert capsys.readouterr().err == ""
+
+
+def test_a_replica_found_before_start_gets_the_whole_limit_from_start():
+    """DNS resolves before the fleet starts: the time limit counts from start, not from that lookup."""
+    f = dynamic("a", "b")
+    f.add("c", "tcp://127.0.0.1:6199")
+    c = src(f, "c")
+    c._joined_at -= 100  # found long before the fleet started
+    c._thread, c._connected = threading.Thread(target=lambda: None), False
+    f._started, f._started_at = True, time.monotonic()
+    assert f.snapshot()["joining"] == 1 and f.snapshot()["stalled"] == 0
+
+
+def test_the_turn_after_a_stalled_replica_gets_no_claim(monkeypatch):
+    f = dynamic("a", "b")
+    f.add("c", "tcp://127.0.0.1:6199")
+    c = src(f, "c")
+    c._thread, c._connected = threading.Thread(target=lambda: None), False
+    for s in f.sources:
+        s._drained_at = time.time() + 60
+    monkeypatch.setattr(EngineFleet, "JOIN_LIMIT", 0.0)
+    turn(f, "s", 0, 0, stored([1, 2, 3, 4], "s"))
+    assert turn(f, "s", 0, f.labels.index("c")) == NOTHING  # on the stalled pod: nothing reported
+    assert turn(f, "s", 0, 1, stored([1, 2, 3, 4, 5, 6], "s")) == NOTHING  # where was the previous turn? unknown

@@ -146,4 +146,19 @@ class Metrics:
                 name = f"prefixwise_kv_events_{field}_total"
                 out += [f"# HELP {name} {help_}", f"# TYPE {name} counter",
                         f"{name} {int(kv_events.get(field) or 0)}"]
+            if "joins" in kv_events:  # replicas followed by DNS (--kv-events dns+tcp://)
+                for field, help_ in (("joins", "Replicas that appeared in DNS and are now followed."),
+                                     ("leaves", "Replicas that left DNS: what they held is forgotten."),
+                                     ("lookup_failures", "DNS lookups that failed: the replicas found before are kept.")):
+                    name = f"prefixwise_kv_events_{field}_total"
+                    out += [f"# HELP {name} {help_}", f"# TYPE {name} counter",
+                            f"{name} {int(kv_events.get(field) or 0)}"]
+                out += ["# HELP prefixwise_kv_events_joining Replicas whose KV-event stream is not connected yet: "
+                        "no cause is claimed from events while above 0.",
+                        "# TYPE prefixwise_kv_events_joining gauge",
+                        f"prefixwise_kv_events_joining {int(kv_events.get('joining') or 0)}",
+                        "# HELP prefixwise_kv_events_stalled Replicas in DNS whose KV-event stream never connected "
+                        "within 30 s (a blocked or wrong port): causes are claimed without them.",
+                        "# TYPE prefixwise_kv_events_stalled gauge",
+                        f"prefixwise_kv_events_stalled {int(kv_events.get('stalled') or 0)}"]
         return "\n".join(out) + "\n"

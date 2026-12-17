@@ -237,9 +237,36 @@ prefixwise serve --upstream http://router:8080 --engine vllm \
     the block too, a stream behind or with lost messages, a hybrid model, and concurrent requests
     of one session. Each request is judged by its own reports, even when the next one was sent
     before it was judged (streaming).
+- **Replicas that come and go (autoscaling):** `--kv-events dns+tcp://vllm-events.my-ns.svc.cluster.local:5557`
+  follows every address the name resolves to, each one cache at that port, and looks the name up
+  again every `PREFIXWISE_KV_DNS_SECONDS` (10). A Kubernetes headless Service (`clusterIP: None`)
+  over the vLLM pods gives one address per ready pod. Fixed `tcp://` entries may sit beside it and
+  are never removed. Rules: a request in flight while a replica joins or leaves gets no claim; a
+  replica that appeared counts once its stream connects, and until then no request is judged from
+  events (`/engine` `joining` above 0), for at most 30 seconds: a pod whose events port never answers
+  (blocked, or the wrong port) then moves to `stalled`, and the others are judged without it (its own
+  turns, and the turn after, get no claim); a failed lookup keeps what was found; a pod IP reused by a new pod
+  starts empty. With a DNS name the upstream is always judged as several caches, even while one
+  replica is up. vLLM only, one stream per pod (data-parallel ranks inside a pod are not followed).
+  Each pod's vLLM must bind its events on a wildcard (`"endpoint": "tcp://*:5557"`): vLLM binds only
+  endpoints with `*` (or `::`, `ipc://`, `inproc://`) and *connects* to any other address, so a pod
+  given its own IP there publishes to nobody, and `/engine` shows it never connected.
 - **A replica that goes away** (crashed, replaced, scaled down): the subscriber sees its
   connection drop, forgets what that replica held, and claims nothing across the gap, so a
   failover is never reported as a routing miss.
+- **List every replica.** One `--kv-events` stream behind a router with more replicas is judged as one
+  engine: a turn sent to an unwatched replica comes out as still resident (the prefix changed), not as a
+  routing miss. With two or more listed, a replica left out only costs claims: its turns, and the turn
+  after, get none (`tests/test_engine_fleet.py`).
+- **A Prefixwise in every pod** (the vLLM middleware, or a sidecar `serve`) sending to one shared collector:
+  give each pod all replicas' events (`PREFIXWISE_KV_EVENTS=dns+tcp://...`), so a turn that lands on another
+  pod is a confirmed routing miss (5 of 5 in a two-pod test). A pod watching only its
+  own engine cannot see the cache that served the turn before; since any edge with a collector is judged as
+  several caches, such a turn is `unknown`, not an inferred eviction.
+  A pod that scales up starts its Prefixwise with no history: a session whose previous turn was served
+  before that pod existed comes out `unknown` there, not `routing_miss`. One Prefixwise in front of the
+  engine Service has no such gap (Kubernetes test: 9 of 9 routing misses confirmed in front, 3 of 10 by
+  sidecars, the other 7 `unknown`, none wrong).
 - One subscriber thread per cache; `/metrics` sums their counters, and `GET /engine` lists each
   cache. A hit adds no wait; otherwise all streams share one catch-up deadline.
 

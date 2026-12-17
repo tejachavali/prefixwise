@@ -47,6 +47,8 @@ Needs `pip install "prefixwise[engines]"` (pyzmq, msgspec).
 from __future__ import annotations
 
 import itertools
+import socket
+import sys
 import threading
 import time
 from array import array
@@ -99,6 +101,8 @@ class _Window:
 
 
 class EngineEvents:
+    WARN_AFTER = 30.0  # seconds: a stream not connected by then is named on stderr
+
     def __init__(self, endpoint: str | None = None, max_sessions: int = 1000, max_chain: int = 4096,
                  max_alive: int = 1_000_000, settle_seconds: float = 0.05):
         self.endpoint = endpoint
@@ -394,6 +398,23 @@ class EngineEvents:
         if self._thread:
             self._thread.join(2)
 
+    def _watchdog(self, elapsed: float) -> None:
+        """A stream that never connected is named once, after WARN_AFTER seconds, and once more when it
+        connects. One that connected and later drops (an engine restart) is not: `disconnects` counts it."""
+        state = getattr(self, "_watch_state", "waiting")
+        if state == "waiting" and self._connected:
+            self._watch_state = "done"
+        elif state == "waiting" and elapsed > self.WARN_AFTER:
+            self._watch_state = "warned"
+            _warn(f"KV events from {self.endpoint} not connected after {self.WARN_AFTER:g} s: no cause is "
+                  "confirmed from this engine. Check that it publishes there. vLLM binds only a wildcard "
+                  "endpoint (\"endpoint\": \"tcp://*:5557\") and connects to any other address; the port "
+                  "must be open from here (a firewall or NetworkPolicy); vLLM adds the data-parallel rank "
+                  "to the port")
+        elif state == "warned" and self._connected:
+            self._watch_state = "done"
+            _warn(f"KV events from {self.endpoint} connected")
+
     def _run(self, ready: threading.Event) -> None:
         import msgspec
         import zmq
@@ -413,8 +434,11 @@ class EngineEvents:
         poller.register(monitor, zmq.POLLIN)
         sock.connect(self.endpoint)
         ready.set()
+        began = time.monotonic()
+        self._watch_state = "waiting"
         try:
             while not self._stop.is_set():
+                self._watchdog(time.monotonic() - began)
                 ready_socks = dict(poller.poll(10))
                 if monitor in ready_socks:
                     event = recv_monitor_message(monitor)["event"]
@@ -441,6 +465,19 @@ class EngineEvents:
             sock.close(0)
 
 
+def _warn(text: str) -> None:
+    print(f"prefixwise: {text}", file=sys.stderr, flush=True)
+
+
+def _lookup(host: str, port: int) -> set:
+    """The addresses a DNS name has now (a Kubernetes headless Service: one per ready pod)."""
+    return {ai[4][0] for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
+
+
+def _address(ip: str, port: int) -> str:
+    return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+
+
 class EngineFleet:
     """Several KV caches behind one upstream: vLLM data-parallel ranks or replicas behind a
     router, or SGLang data-parallel ranks. One events reader per cache (`make`), the same
@@ -458,18 +495,116 @@ class EngineFleet:
       (None, None, (previous cache, serving cache, blocks still resident there));
     - anything else (a cache that cannot be told, a stream behind, lost messages, concurrent
       requests of the session): nothing, and the classifier makes no engine claim.
+
+    `dynamic=True`: caches join (`add`) and leave (`remove`) while it runs, and it may hold none
+    or one. A request is judged only if no cache joined or left while it was in flight, and no
+    joining cache was still unconnected when it was sent (its stream may have missed events).
     """
 
-    def __init__(self, sources: list[tuple[str, str]], max_sessions: int = 1000, make=None, **kw):
-        if len(sources) < 2:
+    JOIN_LIMIT = 30.0  # seconds a joining cache may stay unconnected before claims resume without it
+
+    def __init__(self, sources: list[tuple[str, str]], max_sessions: int = 1000, make=None,
+                 dynamic: bool = False, **kw):
+        if len(sources) < 2 and not dynamic:
             raise ValueError("EngineFleet needs at least two KV-event sources")
+        self.dynamic = dynamic
+        self._make = make or (lambda endpoint: EngineEvents(endpoint, max_sessions=max_sessions, **kw))
+        # Replaced, never changed in place: a reader holding the old lists stays consistent.
         self.labels = [label for label, _ in sources]
-        make = make or (lambda endpoint: EngineEvents(endpoint, max_sessions=max_sessions, **kw))
-        self.sources = [make(endpoint) for _, endpoint in sources]
+        self.sources = [self._make(endpoint) for _, endpoint in sources]
         self.max_sessions = max_sessions
         self._lock = threading.Lock()
-        self._checks: OrderedDict = OrderedDict()  # token -> (session, per-source tokens)
+        self._checks: OrderedDict = OrderedDict()  # token -> (session, per-source tokens, sources, judgeable)
         self._tokens = itertools.count(1)
+        self._started = False
+        self._started_at = 0.0  # monotonic
+        self._joining: set = set()  # sources added while running, not yet seen connected
+        self.joins = self.leaves = self.lookup_failures = 0
+        self._fixed = set(self.labels)  # given at start: DNS never removes them
+        self._dns_names: list = []  # (host, port) re-resolved every _dns_every seconds (watch_dns)
+        self._dns_found: dict = {}  # (host, port) -> labels it resolved to last
+        self._dns_lookup = None
+        self._dns_every = 10.0
+        self._on_change = None
+        self._dns_stop = threading.Event()
+
+    def watch_dns(self, names: list, lookup=None, every: float = 10.0, on_change=None) -> None:
+        """Follow DNS names (dynamic fleets): each address a name resolves to is one cache, at the
+        name's port. Resolved now, then every `every` seconds once started. `on_change(caches)`
+        after each refresh."""
+        self._dns_names, self._dns_lookup, self._dns_every = list(names), lookup, every
+        self._on_change = on_change
+        self.refresh_dns()
+
+    def refresh_dns(self) -> None:
+        """Resolve every name again: new addresses join, addresses gone leave. A failed lookup
+        keeps what that name had (a DNS hiccup must not empty the fleet)."""
+        lookup = self._dns_lookup or _lookup
+        for host, port in self._dns_names:
+            try:
+                found = {_address(ip, port) for ip in lookup(host, port)}
+            except (OSError, UnicodeError):
+                self.lookup_failures += 1
+                continue
+            old = self._dns_found.get((host, port), set())
+            self._dns_found[(host, port)] = found
+            for label in sorted(found - old):
+                self.add(label, f"tcp://{label}")
+            others = set().union(*(v for k, v in self._dns_found.items() if k != (host, port)))
+            for label in sorted(old - found - others - self._fixed):
+                self.remove(label)
+        if self._on_change is not None:
+            self._on_change(len(self.sources))
+
+    def _watch(self) -> None:
+        while not self._dns_stop.wait(self._dns_every):
+            self.refresh_dns()
+
+    def add(self, label: str, endpoint: str) -> None:
+        """A cache joins (dynamic fleets). A label already watched is left as it is."""
+        with self._lock:
+            if label in self.labels:
+                return
+            source = self._make(endpoint)
+            source.hybrid = self.hybrid  # sliding-window layers seen on one replica hold for all
+            self.labels, self.sources = [*self.labels, label], [*self.sources, source]
+            source._joined_at = time.monotonic()
+            self._joining.add(source)
+            self.joins += 1
+            started = self._started
+        if started:
+            source.start()
+
+    def _unconnected(self, sources) -> set:
+        """Of these joined caches, those whose stream is not connected yet (started, or about to be)."""
+        return {s for s in sources if not s._connected and (self._started or s._thread is not None)}
+
+    def _late(self, s) -> bool:
+        """Joined more than JOIN_LIMIT seconds ago (counted from start, for caches joined before it)."""
+        return time.monotonic() - max(getattr(s, "_joined_at", 0.0), self._started_at) > self.JOIN_LIMIT
+
+    def _still_joining(self) -> set:
+        """Joined caches not connected yet, within the time limit: no claims while any is. Under the lock.
+        One that never connects (a blocked port) stops counting after JOIN_LIMIT: its own turns and
+        the turn after still get no claim, as for any unwatched replica, but the rest are judged."""
+        return {s for s in self._unconnected(self._joining) if not self._late(s)}
+
+    def _stalled(self) -> list:
+        """Joined caches still not connected after the time limit. Under the lock."""
+        joined = [s for s in self.sources if hasattr(s, "_joined_at")]
+        return [s for s in self._unconnected(joined) if self._late(s)]
+
+    def remove(self, label: str) -> None:
+        """A cache leaves (dynamic fleets): its reader stops and what it knew is dropped. Unknown: no-op."""
+        with self._lock:
+            if label not in self.labels:
+                return
+            i = self.labels.index(label)
+            source = self.sources[i]
+            self.labels, self.sources = self.labels[:i] + self.labels[i + 1:], self.sources[:i] + self.sources[i + 1:]
+            self._joining.discard(source)
+            self.leaves += 1
+        source.stop()
 
     @property
     def hybrid(self) -> bool:
@@ -488,22 +623,32 @@ class EngineFleet:
         return sizes.pop() if len(sizes) == 1 else None
 
     def start(self) -> "EngineFleet":
-        for s in self.sources:
+        with self._lock:
+            self._started, self._started_at = True, time.monotonic()
+            sources = self.sources
+        for s in sources:
             s.start()
+        if self._dns_names:
+            threading.Thread(target=self._watch, name="prefixwise-kv-dns", daemon=True).start()
         return self
 
     def stop(self) -> None:
+        self._dns_stop.set()
         for s in self.sources:
             s.stop()
 
     def request_sent(self, session_id: str) -> int:
-        tokens = [s.request_sent(session_id) for s in self.sources]
+        with self._lock:
+            sources = self.sources
+            self._joining = self._still_joining()
+            judgeable = not self._joining
+        tokens = [s.request_sent(session_id) for s in sources]
         with self._lock:
             token = next(self._tokens)
-            self._checks[token] = (session_id, tokens)
+            self._checks[token] = (session_id, tokens, sources, judgeable)
             while len(self._checks) > self.max_sessions:
-                _, (_, stale) = self._checks.popitem(last=False)
-                for s, t in zip(self.sources, stale):
+                _, (_, stale, old, _) = self._checks.popitem(last=False)
+                for s, t in zip(old, stale):
                     s.discard(t)
             return token
 
@@ -513,7 +658,7 @@ class EngineFleet:
         with self._lock:
             entry = self._checks.pop(token, None)
         if entry is not None:
-            for s, t in zip(self.sources, entry[1]):
+            for s, t in zip(entry[2], entry[1]):
                 s.discard(t)
 
     def request_done(self, token: int, cached_tokens: int | None, prompt_tokens: int | None = None) -> tuple:
@@ -521,47 +666,59 @@ class EngineFleet:
             entry = self._checks.pop(token, None)
         if entry is None:
             return NOTHING
-        session, tokens = entry
+        session, tokens, sources, judgeable = entry
+        labels = self.labels
+        if not judgeable or sources is not self.sources:  # a cache joined or left meanwhile
+            for s, t in zip(sources, tokens):
+                s.discard(t)
+            return NOTHING
         verdict = NOTHING
         hit = cached_tokens is None or bool(prompt_tokens and cached_tokens >= prompt_tokens * 0.5)
         # Every stream caught up with now (one deadline for all), so this request's own reports
         # have arrived. A hit, or no cached_tokens, is never examined: no wait.
         stop = max(0, cached_tokens or 0)
         # Which cache served the previous turn is fixed at the send (chains are frozen then).
-        before = [i for i, (s, t) in enumerate(zip(self.sources, tokens)) if s._served_previous(t)]
-        if not hit and len(before) == 1 and all(s._thread is not None for s in self.sources):
+        before = [i for i, (s, t) in enumerate(zip(sources, tokens)) if s._served_previous(t)]
+        if not hit and len(before) == 1 and all(s._thread is not None for s in sources):
             # SGLang publishes a request's store after its first output: wait for one, but only
             # when a claim is possible at all (one cache served the previous turn).
-            wait = time.time() + max(getattr(s, "barrier_seconds", 0.0) for s in self.sources)
-            while time.time() < wait and not any(s._stored_at(t, stop) for s, t in zip(self.sources, tokens)):
+            wait = time.time() + max(getattr(s, "barrier_seconds", 0.0) for s in sources)
+            while time.time() < wait and not any(s._stored_at(t, stop) for s, t in zip(sources, tokens)):
                 time.sleep(0.002)
         asked = time.time()
-        end = asked + max(s.settle_seconds for s in self.sources)
-        if not hit and len(before) <= 1 and all(s._settle(asked, end) for s in self.sources):
-            now = [i for i, (s, t) in enumerate(zip(self.sources, tokens)) if s._stored_at(t, stop)]
+        end = asked + max((s.settle_seconds for s in sources), default=0.0)
+        if not hit and len(before) <= 1 and all(s._settle(asked, end) for s in sources):
+            now = [i for i, (s, t) in enumerate(zip(sources, tokens)) if s._stored_at(t, stop)]
             if len(now) == 1:
                 c = now[0]
                 if not before or before[0] == c:
-                    verdict = self.sources[c].request_done(tokens[c], cached_tokens, prompt_tokens)
+                    verdict = sources[c].request_done(tokens[c], cached_tokens, prompt_tokens)
                 else:
                     p = before[0]
-                    needed = self.sources[c]._reported(tokens[c], cached_tokens)
-                    held = self.sources[p].held_here(tokens[p], cached_tokens, prompt_tokens, needed)
+                    needed = sources[c]._reported(tokens[c], cached_tokens)
+                    held = sources[p].held_here(tokens[p], cached_tokens, prompt_tokens, needed)
                     if held:
-                        verdict = (None, None, (self.labels[p], self.labels[c], held))
-        for s, t in zip(self.sources, tokens):
+                        verdict = (None, None, (labels[p], labels[c], held))
+        for s, t in zip(sources, tokens):
             s.discard(t)  # no-op for the token already judged
         return verdict
 
     def snapshot(self) -> dict:
-        snaps = [s.snapshot() for s in self.sources]
+        labels, sources = self.labels, self.sources
+        snaps = [s.snapshot() for s in sources]
         total = {k: sum(int(x.get(k) or 0) for x in snaps)
                  for k in ("batches", "stored", "removed", "cleared", "engine_restarts", "dropped_messages",
                            "decode_errors", "overflows", "disconnects", "wrong_rank", "gpu_blocks_tracked",
                            "requests_in_flight")}
-        return {"endpoint": ", ".join(str(x["endpoint"]) for x in snaps),
-                "connected": all(x["connected"] for x in snaps), **total, "hybrid_model": self.hybrid,
-                "caches": [{"label": label, **x} for label, x in zip(self.labels, snaps)]}
+        out = {"endpoint": ", ".join(str(x["endpoint"]) for x in snaps),
+               "connected": all(x["connected"] for x in snaps), **total, "hybrid_model": self.hybrid,
+               "caches": [{"label": label, **x} for label, x in zip(labels, snaps)]}
+        if self.dynamic:
+            with self._lock:  # joining: caches not connected yet; no claims until they are
+                out.update(joins=self.joins, leaves=self.leaves, joining=len(self._still_joining()),
+                           stalled=len(self._stalled()),
+                           lookup_failures=self.lookup_failures)
+        return out
 
 
 # Azure OpenAI and Microsoft Foundry resources: <resource>.openai.azure.com, <resource>.services.ai.azure.com,
