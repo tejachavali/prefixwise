@@ -83,5 +83,7 @@ def test_diff_handles_whitespace_only_changes_dict_blocks_and_large_blocks(monke
     e = explain_pair(la, lb, "openai", diff=True)
     assert e.diff and "more lines" in e.diff
     # The guard against an unbounded diff (difflib is quadratic in the worst case): each side it is handed is
-    # at most DIFF_SIDE_LINES, however long the block.
-    assert sides and all(n <= explain.DIFF_SIDE_LINES for side in sides for n in side), sides
+    # at most DIFF_SIDE_LINES, however long the block. The bound is a fixed number, so raising the constant
+    # a long way (and with it the quadratic worst case) fails here too.
+    assert explain.DIFF_SIDE_LINES <= 1000
+    assert sides and all(n <= 1000 for side in sides for n in side), sides
