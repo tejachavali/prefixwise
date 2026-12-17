@@ -1,7 +1,12 @@
 """OpenHands names its root conversation to a gateway (SDK 1.66.0 and later, with OH_LLM_GATEWAY_ATTRIBUTION listing
-the gateway's base URL): `x-openhands-root-session-id`, shared by the root's subagents (the SDK's
-openhands/sdk/llm/call_context.py). Prefixwise reads it as the session and as the task, so OpenHands traffic gets
-cost per task across subagents with nothing more to set up (#264)."""
+the gateway's base URL): `x-openhands-root-session-id`, shared by the root's subagents. Prefixwise reads it as the
+session and as the task, so OpenHands traffic gets cost per task across subagents with nothing more to set up (#264).
+
+Source: the SDK's openhands-sdk/openhands/sdk/llm/call_context.py, read on 2026-12-17 on its main branch, when
+openhands-sdk 1.72.0 was the latest release. `_gateway_attribution_headers` sends the header as
+`LLMCallContext.root_session_id` (`self.root_session_id or conversation_id`: a child conversation keeps its parent's),
+only to a provider named anthropic, openai, openai_like or litellm_proxy whose api_base is one of the base URLs in
+OH_LLM_GATEWAY_ATTRIBUTION. The first version with it, 1.66.0 (2026-12-02), is #264's; the PyPI page does not say."""
 import pytest
 
 from prefixwise.intake_pool import partition_key

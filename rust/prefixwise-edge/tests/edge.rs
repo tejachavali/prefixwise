@@ -301,6 +301,39 @@ fn a_build_after_sent_does_not_read_the_body_again() {
     assert!(fixed().build(&t).blocks.is_empty());
 }
 
+/// OpenHands' root conversation names a shed turn's session and task too, from the header, as on a judged
+/// turn (#264): after Claude Code's ids, before the client's x-session-id; Prefixwise's own headers still win.
+#[test]
+fn a_shed_turn_takes_openhands_root_conversation_as_its_session_and_task() {
+    let t = Turn::new(
+        Provider::OpenAi,
+        Api::Chat,
+        request_body(0), // never read: a shed turn reads the headers
+        Response::new(200, Bytes::from_static(ANSWER)),
+        100.0,
+        101.0,
+    )
+    .header("x-openhands-root-session-id", "oh-root-1")
+    .header("x-session-id", "routing-key");
+    let rec = fixed().shed(&t, 0.5);
+    assert_eq!(
+        (
+            rec.session_id.as_str(),
+            rec.task_id.as_deref(),
+            rec.session_shared
+        ),
+        ("oh-root-1", Some("oh-root-1"), false)
+    );
+    let t = t
+        .header("x-prefixwise-session-id", "conv-1")
+        .header("x-prefixwise-task-id", "task-9");
+    let rec = fixed().shed(&t, 0.5);
+    assert_eq!(
+        (rec.session_id.as_str(), rec.task_id.as_deref()),
+        ("conv-1", Some("task-9"))
+    );
+}
+
 #[test]
 fn a_shed_record_reads_only_the_answer_and_the_headers() {
     let mut t = turn(3);

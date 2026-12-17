@@ -6,9 +6,13 @@
 
 - **A short FAQ in the README** (#184), which is also the PyPI page: whether Prefixwise stores your prompts, changes your requests or slows them down, whether you need a proxy, what happens if it fails, what trying it costs, and how it differs from your provider's cache numbers. The Ways in table gains a row for gateways in Rust, Go or another language (the copy intake, or the Rust edge crate).
 
+- **OpenHands tasks, with no setup beyond one variable** (#264). The OpenHands SDK (1.66.0 and later) sends `x-openhands-root-session-id` to the gateways listed in `OH_LLM_GATEWAY_ATTRIBUTION`: the root conversation, which its subagents share. `prefixwise serve`, `import gateway`, the copy intake, the LiteLLM callback and the Rust edge crate (`prefixwise-edge`, shed turns included) read it as the session and as the task, so `report --by task_id` gives an OpenHands task's cost across its subagents. Each subagent's conversation is still compared with its own earlier turns. Prefixwise's own headers, a body `session_id` or `task_id`, Codex's and Claude Code's ids, and LiteLLM's own session id all win over it; the client's generic `x-session-id` does not. The GUIDE lists the header.
+
 **Changed:**
 
 - **When to turn on `canonical_tools` on Anthropic** (#231): the GUIDE says to turn it on between conversations, not during one. Anthropic checks that `system`, `tools` and earlier messages have not changed since a thinking block was produced (its docs, read 2026-11-30; Claude Fable 5.2 and Mythos 5.2 refuse a change with a 400), and a conversation with thinking blocks under way when the fix is turned on has its tools reordered under them. A restart with the same fixes is safe, and a test now holds that. Not yet checked live on Fable 5.2.
+
+- **The copy intake's workers follow the session the proxy names.** With `--intake-workers`, a copy goes to the worker that judges its session, chosen from its headers. It looked at the generic `x-session-id` before Codex's and Claude Code's ids, while the proxy names the session the other way round, so two conversations of one Claude Code session that each sent their own `x-session-id` could be judged in two processes. The headers are now read in the proxy's order.
 
 **Fixed:**
 

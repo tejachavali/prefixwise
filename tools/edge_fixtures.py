@@ -515,6 +515,16 @@ def corpus() -> list[dict]:
         anthropic("anthropic_x_session_id", "the client's x-session-id routing key names the session",
                   {"messages": [{"role": "user", "content": "hi"}]},
                   headers={"x-api-key": "sk-ant-test-0001", "x-session-id": "sticky-7"}),
+        openai("openai_openhands_root", "OpenHands' root conversation names the session and the task (#264); the "
+               "client's x-session-id comes after it",
+               {"model": "gpt-5", "messages": [{"role": "user", "content": "hi"}]},
+               headers={"authorization": "Bearer sk-test-0002", "x-openhands-root-session-id": "oh-root-1",
+                        "x-session-id": "routing-key"}),
+        anthropic("anthropic_openhands_root_task_header", "OpenHands' root conversation with Prefixwise's own task "
+                  "header: the header names the task, the root the session",
+                  {"messages": [{"role": "user", "content": "hi"}]},
+                  headers={"x-api-key": "sk-ant-test-0001", "x-openhands-root-session-id": "oh-root-1",
+                           "x-prefixwise-task-id": "task-9"}),
         anthropic("anthropic_fallback", "server-side fallback: a fallback model answered",
                   {"model": "claude-opus-5-5", "messages": [{"role": "user", "content": "hi"}]},
                   payload={**anthropic_payload(model="claude-sonnet-5-5", write=100),
