@@ -103,16 +103,18 @@ def test_edges_write_the_log_and_collectors_split_it_by_session(redis_url, prefi
                 res, _ = e.handle("anthropic", dict(body), headers)
                 assert res["queued"]
                 local.handle("anthropic", dict(body), headers)
-        wait_for(lambda: c1.stats["records"] + c2.stats["records"] == 9)
+        r = redis.Redis.from_url(redis_url)
+        # Everything written and acknowledged: nothing pending in either group. A batch is written, then
+        # acknowledged (_process), so the last batch's records can be counted a moment before its
+        # acknowledgement: wait for both.
+        wait_for(lambda: c1.stats["records"] + c2.stats["records"] == 9
+                 and all(r.xpending(f"{prefix}:{p}", "prefixwise")["pending"] == 0 for p in range(4)
+                         if r.exists(f"{prefix}:{p}")))
         got = rows(c1.ledger) + rows(c2.ledger)
         assert sorted(got) == sorted(rows(local.ledger))
         for s in sessions:  # a session's turns all reached the collector owning its partition
             mine = c1 if owners[s] in low else c2
             assert [r for r in rows(mine.ledger) if r[0] == s][0:1]
-        # Everything acknowledged: nothing pending in either group.
-        r = redis.Redis.from_url(redis_url)
-        assert all(r.xpending(f"{prefix}:{p}", "prefixwise")["pending"] == 0 for p in range(4)
-                   if r.exists(f"{prefix}:{p}"))
     finally:
         e.close(1)
         lc1.stop(1)
@@ -236,8 +238,9 @@ def test_records_a_crashed_collector_took_but_never_wrote_are_written_after_the_
     _dead(monkeypatch)
     c, lc = consumer(redis_url, prefix, [partition_of("s", 4)])  # replay on
     try:
-        wait_for(lambda: len(rows(c.ledger)) == 3)
-        assert c.stats["duplicates"] == 0 and r.xpending(stream, "prefixwise")["pending"] == 0
+        # Written, then acknowledged (_process): wait for both, as above.
+        wait_for(lambda: len(rows(c.ledger)) == 3 and r.xpending(stream, "prefixwise")["pending"] == 0)
+        assert c.stats["duplicates"] == 0
     finally:
         lc.stop(1)
 
