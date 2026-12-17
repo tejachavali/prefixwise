@@ -150,28 +150,17 @@ def test_canonical_tools_sorts_an_anthropic_conversation_it_saw_from_its_first_r
     assert [_names(p.prepare("anthropic", _claude(n), h)) for n in range(3)] == [["read_file", "write_file"]] * 3
 
 
-def test_canonical_tools_leaves_alone_an_anthropic_conversation_already_under_way(capsys):
-    """Turned on (or the edge restarted) partway through a conversation that holds thinking blocks, sorting its
-    tools would change them under those blocks, which Claude Fable 5.2 and Mythos 5.2 refuse with a 400. The
-    conversation is left as sent, said once; a new conversation in the same session is sorted from its start."""
-    p = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])
+def test_canonical_tools_sorts_the_same_after_a_restart_mid_conversation():
+    """From the review of #354: with the same fixes, a proxy restarted partway through an Anthropic conversation
+    sorts its next request as the first proxy sorted the earlier ones, so the tools under its thinking blocks never
+    change (Claude Fable 5.2 and Mythos 5.2 refuse a change with a 400). What would change them is turning the fix
+    on during a conversation: the GUIDE says to turn it on between conversations (#231)."""
     h = {"x-prefixwise-session-id": "s"}
-    ctx = p.prepare("anthropic", _claude(2), h)
-    assert _names(ctx) == ["write_file", "read_file"] and "canonical_tools" not in ctx.get("fixes_applied", [])
-    assert _names(p.prepare("anthropic", _claude(3), h)) == ["write_file", "read_file"]  # and stays so
-    assert capsys.readouterr().err.count("canonical_tools is left off") == 1
-    other = _claude(0)
-    other["messages"][0]["content"][0]["text"] = "another task"
-    assert _names(p.prepare("anthropic", other, h)) == ["read_file", "write_file"]
-    other["messages"] += [_THINK, {"role": "user", "content": "go on"}]
-    assert _names(p.prepare("anthropic", other, h)) == ["read_file", "write_file"]
-
-
-def test_a_first_request_with_an_assistant_prefill_is_a_first_request():
-    p = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])
-    body = _claude(0, marker_last=False)
-    body["messages"].append({"role": "assistant", "content": "{"})
-    assert _names(p.prepare("anthropic", body, {"x-prefixwise-session-id": "s"})) == ["read_file", "write_file"]
+    before = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])
+    names = [_names(before.prepare("anthropic", _claude(n), h)) for n in range(2)]
+    after = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])  # a fresh process: nothing remembered
+    names.append(_names(after.prepare("anthropic", _claude(2), h)))
+    assert names == [["read_file", "write_file"]] * 3
 
 
 def test_other_providers_are_sorted_mid_conversation_as_before():
