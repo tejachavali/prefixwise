@@ -72,10 +72,6 @@ vLLM replicas that come and go: `--kv-events dns+tcp://NAME:PORT` follows every 
 
 - **Records on the wire:** no order is needed and no record is lost. The three numbers travel as one more string in a system block's list of volatile kinds, which an older collector ignores. With an older edge, the advice is as before. A collector up to 0.17.0 accepts the record and ignores the entry (`first_at:` in a system block's `volatile` list).
 
-**Before you upgrade** (from 0.17.0):
-
-- **`import gateway` and copy rows that change:** a response logged (or copied) as a usage object alone, as a gateway may log a stream's final usage, was read as no usage: the row came out with 0 prompt tokens and no real verdict. The usage is now read as the response's, so such a row gets its token counts, cost and verdict, the same as with the full response. Re-importing such a log gives different rows. From #178, which `POST /api/v1/copies` replaced.
-
 **New:**
 
 - **Prices:** gpt-6.3-astra, at gpt-6.2-astra's rates. Gemini 4's cache writes on the Gemini API cost 1.25x input from January 12, 2027: noted on its rows, not priced (Gemini's usage reports no written tokens; #337).
