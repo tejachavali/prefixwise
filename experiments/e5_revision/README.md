@@ -48,6 +48,7 @@ the section is read from where its reported break falls in the prompt it was giv
 | break in the tools | right section, kind unresolved (it cannot tell a reorder from a catalog change) |
 | break in a user or assistant message | `history_edit` |
 | break in a tool message | `tool_result_mutation` |
+| a break that falls in no segment (did not occur) | unlocated |
 
 Two inputs, both reported: **as shipped**, the prompt its own LiteLLM callback logs
 (`prompt_from_messages`: the messages, no tools); and **with tools**, the system prompt, the tools as JSON,
@@ -55,4 +56,6 @@ then the messages, in the order the mock renders them (the most favourable input
 Scored: named (mapped cause = the injected kind), right section only, `none`, agreement with Prefixwise's
 verdict, and change causes given to append-only turns.
 
-Run records: `runs/`.
+Run records (2026-12-18): `runs/2026-12-18-mock-ablation.md` (run 1), `runs/2026-12-18-mock-hard.md`
+(run 2), `runs/2026-12-18-mock-sweep.md` (run 3), `runs/2026-12-18-mock-prefixcash.md` (run 4). The
+`unlocated` row was added after the run, for completeness; no request mapped to it.
