@@ -17,6 +17,10 @@
 
 - **`prefixwise report --html [FILE]`: the report as one page (#274).** A self-contained HTML file to open in a browser or attach to an issue: the totals, where the money went, each avoidable cause with its fix, the expected misses with their details and fixes, and the five costliest sessions turn by turn. It fetches nothing, runs no script and holds no prompt text; its numbers are `report --json`'s, which it also embeds. Without a file name it writes `prefixwise-report-YYYY-MM-DD-HH-MM-SS.html`, never overwriting an earlier one, owner-only (0600) as `export -o` is. `--since` and `--prices` work as for `report`.
 
+- **Public helpers for one price rate and for the learned cache lifetime** (#296). Tools that read a ledger or reuse the price table no longer need private helpers (docs/API.md, "Python helpers"):
+  - **`PriceTable.rate(model, kind, prompt_tokens=0, lifetime=None)`:** one rate (input, output, cache read, or a cache write for 5m, 1h, 30m or 12h), by the tier, premium and lifetime rules a request's cost uses. Tested against `request_cost_parts` on every built-in Anthropic and OpenAI row.
+  - **`lifetime.from_ledger`:** also takes a ledger file's path, opened read-only, so nothing is created or migrated.
+
 **Changed:**
 
 - **When to turn on `canonical_tools` on Anthropic** (#231): the GUIDE says to turn it on between conversations, not during one. Anthropic checks that `system`, `tools` and earlier messages have not changed since a thinking block was produced (its docs, read 2026-11-30; Claude Fable 5.2 and Mythos 5.2 refuse a change with a 400), and a conversation with thinking blocks under way when the fix is turned on has its tools reordered under them. A restart with the same fixes is safe, and a test now holds that. Not yet checked live on Fable 5.2.
@@ -37,6 +41,8 @@
 - **`prefixwise check` projects a Claude miss through a gateway at the write rate** (#249). Claude through an OpenAI-compatible gateway (LiteLLM's proxy, OpenRouter) is recorded with provider `openai`, and the projected monthly cost of a miss used the input rate minus the cache-read rate for it, as for OpenAI. A Claude miss writes the prefix again, so it is now projected at the 5-minute write rate minus the read rate, as it already was for Claude called directly: 0.25x input per token more (Claude Haiku 5.5). Which model it is now comes from the price row, not the provider the row was recorded under.
 - **A thread continue never seen here no longer disturbs another conversation** (#203, first item). A continue request whose thread this edge never saw (another process, a restart, an evicted thread) is judged as sent, so its first new message stands as its opening. It still marked that "conversation" as using a thread, and when the message equalled another conversation's opening in the same session and model, that conversation's messages were hashed as rendered for a turn and lost their detail and cause (`lookback_exceeded` became `routing_miss`). Only a create, or a continue whose thread was seen, marks its conversation now.
 - **`prefixwise check` names an agent that only listed the models** (#184). An agent whose only request was `GET /v1/models` was told that no request reached the mock, and sent to look at its base URL, which was right. The mock has no model list (it answers 404 there), so an agent that lists models before its first call, and stops when it cannot, made no model call. The warning now says how many GET requests reached the mock and that none was a model call.
+
+- **A ledger path with `?` or `#` in it** is read by `Ledger.reader()` (metrics, the API, exports). Before, the path went to SQLite as a file URI unescaped, so the `?` or `#` cut it short: the read found no table, and an empty file was left at the cut-short path. `Ledger.reader()` and `lifetime.from_ledger` on a path now share one read-only opener, `prefixwise.ledger.read_only`.
 
 ## 0.19.0: 2026-12-17
 

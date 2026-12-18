@@ -177,13 +177,28 @@ LEDGER_SQL = ("SELECT provider, model, gap_seconds, lifetime_evidence FROM entri
 
 
 def from_ledger(ledger, since: float | None = None, until: float | None = None) -> dict[tuple, Observed]:
-    """Per (provider, model), the observed window from the ledger (only those with enough evidence)."""
+    """Per (provider, model), the observed window from the ledger (only those with enough evidence).
+
+    `ledger` is an open `Ledger`, or the path of a ledger file (a `str` or `os.PathLike`), which is opened
+    read-only: nothing is created or migrated (SQLite may leave a WAL database's -wal and -shm files), so a reader that is not the collector can call it while one is
+    writing. A path with no file raises FileNotFoundError; a ledger older than schema 8 (no lifetime_evidence
+    column) raises sqlite3.OperationalError. `since` and `until` bound recorded_at (Unix seconds)."""
+    import os
+
     sql, args = LEDGER_SQL, []
     for col, op, val in (("recorded_at", ">=", since), ("recorded_at", "<", until)):
         if val is not None:
             sql += f"AND {col} {op} ? "
             args.append(val)
-    with ledger.reader() as conn:
+    if isinstance(ledger, (str, os.PathLike)):
+        from pathlib import Path
+
+        from .ledger import read_only
+
+        reader = read_only(Path(ledger).expanduser())
+    else:
+        reader = ledger.reader()
+    with reader as conn:
         rows = conn.execute(sql + "ORDER BY id", args).fetchall()
     # The most recent KEEP per model and kind, as a collector would hold them.
     hits: dict[tuple, deque] = defaultdict(lambda: deque(maxlen=KEEP))

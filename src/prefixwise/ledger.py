@@ -468,6 +468,27 @@ def _claim_writer(path: str):
 _writing: "weakref.WeakSet[Ledger]" = weakref.WeakSet()  # ledgers whose writer thread is running
 
 
+def read_only(path):
+    """A read-only connection to the ledger file at `path`, as a context manager: nothing is created or
+    migrated. The path goes to SQLite as a file URI with its characters escaped, so a `?`, `#` or `%` in it
+    names the file rather than starting a query or fragment. FileNotFoundError when there is no file there."""
+    import contextlib
+    from pathlib import Path
+
+    file = Path(path).resolve()
+    if not file.is_file():
+        raise FileNotFoundError(f"no ledger at {file}")
+
+    @contextlib.contextmanager
+    def _cm():
+        conn = sqlite3.connect(f"{file.as_uri()}?mode=ro", uri=True, timeout=10)
+        try:
+            yield conn
+        finally:
+            conn.close()
+    return _cm()
+
+
 @atexit.register
 def _flush_at_exit() -> None:
     """Rows still queued when the interpreter exits are committed (the writer is a daemon thread), and
@@ -851,11 +872,8 @@ class Ledger:
                 with self._lock:
                     yield self._conn
                 return
-            conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=10)
-            try:
+            with read_only(self.path) as conn:
                 yield conn
-            finally:
-                conn.close()
         return _cm()
 
     def recent_request_ids(self, limit: int = 200_000) -> list[str]:

@@ -573,6 +573,50 @@ class PriceTable:
             return {**rates, **{k: v for k, v in lp.items() if k in RATE_FIELDS}}
         return rates
 
+    RATE_KINDS = ("input", "output", "cache_read", "cache_write")
+    WRITE_LIFETIMES = ("5m", "1h", "30m", "12h")
+
+    def rate(self, model: str, kind: str, prompt_tokens: int = 0, lifetime: str | None = None) -> float | None:
+        """USD per 1M tokens that `model` is billed for one kind of token, by the rules the cost functions use:
+        the row `rates_for` gives (an endpoint's or zone's premium included), its long-prompt tier above
+        `above_prompt_tokens` (`prompt_tokens` is the request's whole prompt), and a rate given as "input" read as
+        the input rate. None when the model or that rate is not known.
+
+        `kind` is "input", "output", "cache_read" or "cache_write". For "cache_write", `lifetime` is the cache
+        lifetime written: "5m" or "1h" (Anthropic; "5m" on a row with one write rate, as OpenAI's, gives that
+        rate), "30m" or "12h" (OpenAI; a row without a 12-hour rate gives its 30-minute one, as its 12-hour
+        writes are priced), or None for a write count whose lifetime the usage
+        does not give (the row's single write rate, else its 5-minute rate; the collector prices a Claude count
+        at the 1-hour rate when every marker asked for "ttl": "1h", #247, so pass "1h" to match the ledger on
+        those rows). A row with no such rate gives None:
+        "30m" on a Claude row, "1h" on an OpenAI one. Only
+        "cache_write" takes a lifetime. ValueError for any other kind or lifetime."""
+        if kind not in self.RATE_KINDS:
+            raise ValueError(f"kind must be one of {', '.join(self.RATE_KINDS)}, not {kind!r}")
+        if lifetime is not None and (kind != "cache_write" or lifetime not in self.WRITE_LIFETIMES):
+            raise ValueError(f"lifetime is for cache_write only, one of {', '.join(self.WRITE_LIFETIMES)} "
+                             f"(or None), not {lifetime!r}" if kind == "cache_write" else
+                             f"a lifetime is for cache_write only, not {kind}")
+        rates = self.rates_for(model)
+        if rates is None:
+            return None
+        r = self._tier(rates, prompt_tokens)
+        if kind != "cache_write":
+            value = r.get(kind)
+        elif lifetime == "5m":
+            value = r.get("cache_write_5m", r.get("cache_write"))
+        elif lifetime == "1h":
+            value = r.get("cache_write_1h")
+        elif lifetime == "12h":
+            value = _rate_12h(r)
+        elif lifetime == "30m":  # OpenAI's write: the row's own single write rate, none on a row without one
+            value = r.get("cache_write")
+        else:  # not given: a single count, as request_cost_parts prices one
+            value = _single_write_rate(r)
+        if value == "input":
+            value = r.get("input")
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
     def request_cost_parts(self, model: str, provider: str, usage: dict) -> dict | None:
         """Where one request's dollars went: {"cache_read", "input", "cache_write", "output"} in USD
         (input = prompt tokens neither read from nor written to the cache). None when a part that has
