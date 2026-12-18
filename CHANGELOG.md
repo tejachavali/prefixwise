@@ -4,7 +4,7 @@
 
 **Changed:**
 
-- **When to turn on `canonical_tools` on Anthropic** (#231): the GUIDE says to turn it on between conversations, not during one. Anthropic checks that `system`, `tools` and earlier messages have not changed since a thinking block was produced (Claude Fable 5.2 and Mythos 5.2 refuse a change with a 400), and a conversation with thinking blocks under way when the fix is turned on has its tools reordered under them. A restart with the same fixes is safe, and a test now holds that. Not yet checked live on Fable 5.2.
+- **When to turn on `canonical_tools` on Anthropic** (#231): the GUIDE says to turn it on between conversations, not during one. Anthropic checks that `system`, `tools` and earlier messages have not changed since a thinking block was produced (its docs, read 2026-11-30; Claude Fable 5.2 and Mythos 5.2 refuse a change with a 400), and a conversation with thinking blocks under way when the fix is turned on has its tools reordered under them. A restart with the same fixes is safe, and a test now holds that. Not yet checked live on Fable 5.2.
 
 ## 0.19.0: 2026-12-17
 
@@ -47,7 +47,6 @@ vLLM replicas that come and go: `--kv-events dns+tcp://NAME:PORT` follows every 
 - **`serve` starts with one KV stream and a collector.** A sidecar `prefixwise serve --kv-events tcp://127.0.0.1:5557 --collector URL` crashed at startup.
 - **A shared collector no longer infers evictions.** With several pods, each running Prefixwise (the vLLM middleware or a sidecar `serve`) and watching only its own engine's KV events, and all sending to one collector, a turn that landed on another pod read as an inferred `evicted`: 3 of 3 in a two-pod test. A self-hosted vLLM or SGLang edge with `--collector` / `PREFIXWISE_COLLECTOR` is now judged as several caches: such a turn is `unknown`, and confirmed evictions are still named. To name it a confirmed `routing_miss`, give every pod all replicas' events (`dns+tcp://`; docs/ENGINES.md). One pod with a collector loses inferred evictions too.
 - **`thinking_stripped` names a known cause.** Claude Code before 2.1.346 removed earlier thinking, and so lost the cache, when resuming a conversation behind a gateway with its own model names (its changelog, 2.1.346). The detail's evidence now says: if this is that case, upgrade Claude Code.
-- **`canonical_tools` no longer reorders the tools of an Anthropic conversation already under way** (#231). Anthropic checks that `system`, `tools` and earlier messages have not changed since a thinking block was produced: Claude Fable 5.2 and Mythos 5.2 answer a change with a 400, and the 5.5 models may carry stale reasoning forward. Sorted from a conversation's first request, every request has the same order, so nothing changes. But a fix turned on partway through a conversation (or a proxy restarted during one) sorted its tools mid-way, under the thinking blocks already sent. On Anthropic the fix now applies only to conversations the proxy saw from their first request, and a conversation already under way is left as the client sends it (said once on stderr). Other providers are sorted as before. Not yet checked live on Fable 5.2.
 
 ## 0.17.0: 2026-12-13
 

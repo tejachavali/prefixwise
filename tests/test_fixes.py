@@ -144,7 +144,7 @@ def _names(ctx) -> list:
     return [t["name"] for t in ctx["forward_body"]["tools"]]
 
 
-def test_canonical_tools_sorts_an_anthropic_conversation_it_saw_from_its_first_request():
+def test_canonical_tools_sorts_every_request_of_an_anthropic_conversation_the_same():
     p = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])
     h = {"x-prefixwise-session-id": "s"}
     assert [_names(p.prepare("anthropic", _claude(n), h)) for n in range(3)] == [["read_file", "write_file"]] * 3
