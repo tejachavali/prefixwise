@@ -25,7 +25,7 @@ OPENING = [{"role": "user", "content": "read the repo " * 1000}]  # 14,031 bytes
 LATER = OPENING + [{"role": "assistant", "content": "done"}, {"role": "user", "content": "next"}]  # +40, +35
 
 
-def record(edge, body, n, usage, answered=None, azure=None):
+def record(edge, body, n, usage, answered=None, azure=None, diagnostics=None):
     """The record the edge builds for turn `n` (sent 10 s apart); `answered`: the model the response
     names; `azure`: the Azure fields a declared deployment puts on the record."""
     ctx = edge.proxy.prepare("openai", body, S, api="responses")
@@ -34,12 +34,13 @@ def record(edge, body, n, usage, answered=None, azure=None):
     ctx.update(azure or {})
     from prefixwise.proxy import extract_blocks
     fps = edge.proxy.fingerprinter.fingerprint_blocks(extract_blocks(ctx["forward_body"], "openai"))
-    payload = {"id": f"resp_{n + 1}", "usage": usage, **({"model": answered} if answered else {})}
+    payload = {"id": f"resp_{n + 1}", "usage": usage, **({"model": answered} if answered else {}),
+               **({"prompt_cache_diagnostics": diagnostics} if diagnostics else {})}
     return edge.proxy._record(ctx, 200, fps, usage=usage, payload=payload)
 
 
 def conversation(model, second=None, instructions=INSTRUCTIONS, cached=3456, answered=(None, None), azure=None,
-                 first=None, usages=None):
+                 first=None, usages=None, diagnostics=(None, None)):
     """Two turns of one Responses conversation. The first sends 5,200 prompt tokens and reads
     nothing; the second sends 5,220 and reads `cached` (3,456: the input the first turn cached, in
     128-token blocks, but not the ~1,700 tokens of instructions placed after it)."""
@@ -47,7 +48,7 @@ def conversation(model, second=None, instructions=INSTRUCTIONS, cached=3456, ans
     first = first or {"model": model, "instructions": instructions, "input": OPENING}
     second = second or {"model": model, "instructions": instructions, "input": LATER}
     usages = usages or (responses_usage(5200, 0), responses_usage(5220, cached))
-    rows = [sink.ingest(record(edge, body, n, usage, answered[n], azure))[1]
+    rows = [sink.ingest(record(edge, body, n, usage, answered[n], azure, diagnostics[n]))[1]
             for n, (body, usage) in enumerate(zip((first, second), usages))]
     return sink, rows
 
@@ -62,6 +63,23 @@ def test_a_hit_stays_a_hit_and_the_instructions_tokens_are_recorded_beside_it(mo
     assert (row.cause, row.legit, row.avoidable_tokens) == ("none", None, 0)
     assert row.instructions_uncached_tokens == 1697
     assert "estimate" in row.evidence and "1,697" in row.evidence and "developer" in row.evidence
+
+
+def test_a_diagnostic_cache_hit_is_priced_from_the_cached_tokens_not_as_all_cached():
+    """#234: OpenAI's prompt-cache diagnostics can say `cache_hit` while the top-level instructions, appended after
+    input on GPT-6.2 and later, were billed uncached. The cost is the usage's: 1,764 of the 5,220 prompt tokens at
+    the input rate, never all of them at the read rate; the verdict and the finding are as without the diagnostic."""
+    hit = {"type": "cache_hit", "reason": None}
+    _, (_, plain) = conversation("gpt-6.2-sol")
+    _, (_, row) = conversation("gpt-6.2-sol", diagnostics=(None, hit))
+    # gpt-6.2-sol: input 2.00, cache_read 0.10, output 10.00 per 1M tokens
+    by_tokens = ((5220 - 3456) * 2.00 + 3456 * 0.10 + 3 * 10.00) / 1e6
+    all_cached = (5220 * 0.10 + 3 * 10.00) / 1e6
+    assert row.cost == pytest.approx(by_tokens) and row.cost != pytest.approx(all_cached)
+    assert (row.cached_tokens, row.uncached_tokens, row.cost_input) == (3456, 1764, pytest.approx(1764 * 2.00 / 1e6))
+    keep = ("cause", "legit", "avoidable_tokens", "cost", "instructions_uncached_tokens", "instructions_uncached_cost")
+    assert [getattr(row, k) for k in keep] == [getattr(plain, k) for k in keep]
+    assert row.cause == "none" and row.instructions_uncached_tokens == 1697
 
 
 def test_the_hit_is_judged_as_on_a_model_the_finding_does_not_apply_to():
