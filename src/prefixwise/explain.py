@@ -125,6 +125,9 @@ def _snapshot(turn: Turn, provider: str, fp: Fingerprinter) -> RequestSnapshot:
     return RequestSnapshot(model=str(turn.body.get("model", "unknown")), provider=provider,
                            blocks=blocks, prompt_tokens=prompt, cached_tokens=cached, cache_written=written,
                            gap_seconds=turn.gap_seconds, compaction_event=turn.compaction_event,
+                           # Saved bodies do not say where they were sent: a Responses body is taken as sent to
+                           # OpenAI itself, so behind a self-hosted engine a tool_choice of none is not compared here
+                           # though the proxy, which knows its upstream, would compare it.
                            params=prompt_params(turn.body, responses=provider == "openai"
                                                 and is_responses_body(turn.body)),
                            has_breakpoint=has_cache_breakpoint(turn.body),
