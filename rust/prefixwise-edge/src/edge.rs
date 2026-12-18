@@ -17,6 +17,9 @@ use crate::record::{owner_label, params, TurnRecord};
 /// The edge's name and version on its records unless the gateway names its own.
 pub const DEFAULT_EDGE: &str = concat!("prefixwise-edge-rs/", env!("CARGO_PKG_VERSION"));
 const MAX_ID_CHARS: usize = 256;
+/// OpenHands SDK 1.66.0 and later, with OH_LLM_GATEWAY_ATTRIBUTION naming the gateway's base URL: the root
+/// conversation's id, which its subagents share (proxy.OPENHANDS_ROOT).
+const OPENHANDS_ROOT: &str = "x-openhands-root-session-id";
 const PREFIXWISE_FIELDS: [&str; 5] = [
     "session_id",
     "agent_id",
@@ -77,7 +80,8 @@ pub struct Turn {
     pub body: Body,
     /// Request headers, any case. Identity comes from Prefixwise's own headers (`x-prefixwise-session-id`,
     /// `-agent-id`, `-task-id`, `-team`, `-org`, `-project`, `-fork-of`, `-compaction-event`, `-cache-ttl`),
-    /// a client's (`x-session-id`, Codex's `thread-id`/`session-id`, `x-claude-code-session-id`), and the
+    /// a client's (`x-session-id`, Codex's `thread-id`/`session-id`, `x-claude-code-session-id`, OpenHands'
+    /// `x-openhands-root-session-id`, also the task), and the
     /// credential's workspace from `x-api-key`, `api-key` or `authorization` (only a 12-hex digest is kept).
     pub headers: Vec<(String, String)>,
     pub response: Response,
@@ -296,6 +300,11 @@ impl Recorder {
             _ => None,
         };
         let cc_session = claude_code_session(metadata_user);
+        let openhands_root = short_id(
+            header(OPENHANDS_ROOT)
+                .map(|v| Value::String(v.into()))
+                .as_ref(),
+        );
         let given: Option<String> = truthy_header("x-prefixwise-session-id")
             .map(String::from)
             .or_else(|| {
@@ -321,6 +330,7 @@ impl Recorder {
                 )
             })
             .or_else(|| cc_session.clone())
+            .or_else(|| openhands_root.clone()) // OpenHands: the root conversation (#264)
             .or_else(|| client_key.map(String::from));
         let user_id = if cc_session.is_some() {
             None
@@ -333,13 +343,15 @@ impl Recorder {
             .clone()
             .or(user_id)
             .unwrap_or_else(|| "default".into());
+        // OpenHands' root conversation is shared by its subagents: one task, whose cost is theirs together (#264).
         let task_id = truthy_header("x-prefixwise-task-id")
             .map(String::from)
             .or_else(|| {
                 py::get(body, "task_id")
                     .filter(|v| py::truthy(v))
                     .map(py::str_of)
-            });
+            })
+            .or(openhands_root);
         let agent_id = truthy_header("x-prefixwise-agent-id")
             .map(String::from)
             .or_else(|| {
@@ -679,6 +691,11 @@ impl Recorder {
         let id_header = |name: &str| {
             header(name).filter(|v| !v.is_empty() && v.chars().count() <= MAX_ID_CHARS)
         };
+        let openhands_root = short_id(
+            header(OPENHANDS_ROOT)
+                .map(|v| Value::String(v.into()))
+                .as_ref(),
+        );
         let given: Option<String> = id_header("x-prefixwise-session-id")
             .or_else(|| header("thread-id").filter(|v| !v.is_empty()))
             .or_else(|| header("session-id").filter(|v| !v.is_empty()))
@@ -690,6 +707,7 @@ impl Recorder {
                         .as_ref(),
                 )
             })
+            .or_else(|| openhands_root.clone())
             .or_else(|| id_header("x-session-id").map(String::from));
         let request_id = turn.request_id.clone().unwrap_or_else(random_uuid);
         {
@@ -734,7 +752,9 @@ impl Recorder {
                 .unwrap_or("proxy")
                 .to_string(),
             request_id,
-            task_id: id_header("x-prefixwise-task-id").map(String::from),
+            task_id: id_header("x-prefixwise-task-id")
+                .map(String::from)
+                .or(openhands_root),
             session_is_user: false,
             fork_of: None,
             compaction_event: false,

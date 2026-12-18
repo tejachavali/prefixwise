@@ -38,7 +38,10 @@ import zlib
 from .gateway_import import HEADER_KEYS, _get
 from .intake import Intake
 
-SESSION_HEADERS = ("x-prefixwise-session-id", "x-session-id", "session-id", "thread-id", "x-claude-code-session-id")
+# The session headers in the order the proxy prefers them (proxy._prepare), so a copy goes to the worker that holds
+# the session the proxy will name: a conversation's ids first, the client's generic x-session-id last.
+SESSION_HEADERS = ("x-prefixwise-session-id", "thread-id", "session-id", "x-claude-code-session-id",
+                   "x-openhands-root-session-id", "x-session-id")
 WATCH_SECONDS = 0.25  # how often the workers are checked for life
 BACKOFF_SECONDS = 0.25  # the first wait before a dead worker is started again; doubled after each failure in a row
 BACKOFF_MAX = 30.0
