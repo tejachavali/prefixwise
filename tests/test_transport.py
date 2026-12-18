@@ -186,7 +186,9 @@ def test_metrics_expose_the_transport_counters():
     try:
         body, headers = turns("s")[0]
         http("POST", eurl + "/v1/messages", {**body, "session_id": "s"})
-        wait_for(lambda: coll.collector.stats["records"] == 1)
+        # The collector counts the record while it handles the batch; the edge's sender counts it only once it has
+        # read the reply, so wait for both before reading the edge's metrics.
+        wait_for(lambda: coll.collector.stats["records"] == 1 and edge.collector.stats()["sent"] == 1)
         text = urllib.request.urlopen(eurl + "/metrics", timeout=5).read().decode()
         assert "prefixwise_records_sent_total 1" in text and "prefixwise_records_dropped_total 0" in text
         text = urllib.request.urlopen(url + "/metrics", timeout=5).read().decode()
