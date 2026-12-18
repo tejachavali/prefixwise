@@ -8,6 +8,10 @@
 
 - **OpenHands tasks, with no setup beyond one variable** (#264). The OpenHands SDK (1.66.0 and later) sends `x-openhands-root-session-id` to the gateways listed in `OH_LLM_GATEWAY_ATTRIBUTION`: the root conversation, which its subagents share. `prefixwise serve`, `import gateway`, the copy intake, the LiteLLM callback and the Rust edge crate (`prefixwise-edge`, shed turns included) read it as the session and as the task, so `report --by task_id` gives an OpenHands task's cost across its subagents. Each subagent's conversation is still compared with its own earlier turns. Prefixwise's own headers, a body `session_id` or `task_id`, Codex's and Claude Code's ids, and LiteLLM's own session id all win over it; the client's generic `x-session-id` does not. The GUIDE lists the header.
 
+- **Public helpers for one price rate and for the learned cache lifetime** (#296). Tools that read a ledger or reuse the price table no longer need private helpers (docs/API.md, "Python helpers"):
+  - **`PriceTable.rate(model, kind, prompt_tokens=0, lifetime=None)`:** one rate (input, output, cache read, or a cache write for 5m, 1h, 30m or 12h), by the tier, premium and lifetime rules a request's cost uses. Tested against `request_cost_parts` on every built-in Anthropic and OpenAI row.
+  - **`lifetime.from_ledger`:** also takes a ledger file's path, opened read-only, so nothing is created or migrated.
+
 **Changed:**
 
 - **When to turn on `canonical_tools` on Anthropic** (#231): the GUIDE says to turn it on between conversations, not during one. Anthropic checks that `system`, `tools` and earlier messages have not changed since a thinking block was produced (its docs, read 2026-11-30; Claude Fable 5.2 and Mythos 5.2 refuse a change with a 400), and a conversation with thinking blocks under way when the fix is turned on has its tools reordered under them. A restart with the same fixes is safe, and a test now holds that. Not yet checked live on Fable 5.2.
@@ -53,9 +57,6 @@ vLLM replicas that come and go: `--kv-events dns+tcp://NAME:PORT` follows every 
   - **Where it says so:** a `volatile_system` verdict's evidence, the `volatile_prefix_at_start` detail, and `prefixwise check`'s warning. When the first value that can have changed sits in the last tenth of the system prompt, they say about how far in it is and give the other options: a date set once per day, or the value moved to the latest user message (the first one, when it changes per session). On Anthropic, which reuses whole blocks, they also suggest putting the stable part in a system block of its own with `cache_control`.
   - **How:** the edge notes where the first value the masks replace, the first date or time and the first id sit in the current system prompt, in thousandths of its length. Two prompts that are equal once masked are equal up to the first such value. The Rust edge crate notes the same three numbers (fixtures regenerated; checked against the Python edge on 400 generated prompts with dates, ids, non-Latin text, escaped line breaks and placeholders written in the prompt). The date's or the id's position is used only when the tools and system prompt are equal with just those masked; otherwise the first value of any kind decides, which numbers usually make an early one (then the advice is as before).
   - **The advice per cause** (`prefixwise fixes`, `report`), which has no one request to go by, no longer names the end of the prompt.
-- **Public helpers for one price rate and for the learned cache lifetime** (#296). Tools that read a ledger or reuse the price table no longer need private helpers (docs/API.md, "Python helpers"):
-  - **`PriceTable.rate(model, kind, prompt_tokens=0, lifetime=None)`:** one rate (input, output, cache read, or a cache write for 5m, 1h, 30m or 12h), by the tier, premium and lifetime rules a request's cost uses. Tested against `request_cost_parts` on every built-in Anthropic and OpenAI row.
-  - **`lifetime.from_ledger`:** also takes a ledger file's path, opened read-only, so nothing is created or migrated.
 
 **Changed:**
 
