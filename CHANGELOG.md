@@ -6,6 +6,10 @@
 
 - **When to turn on `canonical_tools` on Anthropic** (#231): the GUIDE says to turn it on between conversations, not during one. Anthropic checks that `system`, `tools` and earlier messages have not changed since a thinking block was produced (its docs, read 2026-11-30; Claude Fable 5.2 and Mythos 5.2 refuse a change with a 400), and a conversation with thinking blocks under way when the fix is turned on has its tools reordered under them. A restart with the same fixes is safe, and a test now holds that. Not yet checked live on Fable 5.2.
 
+**Fixed:**
+
+- **`prefixwise check --bodies` no longer counts appended tokens as avoidable.** A waste verdict counted the whole uncached prompt; it now counts what the ledger counts (`ledger.avoidable_for_turn`): the previous turn's prompt in that session and model, capped at what that turn left in the cache where that is known (`ledger.held_for_turn`: on Anthropic, or where a write was reported), less what was read. A finding's `reusable_tokens` and its projection fall by what the turn appended (`examples/session.jsonl`, turn 3: 3,326, was 3,376). The mock run (`check -- <command>`) was already right.
+
 ## 0.19.0: 2026-12-17
 
 NVIDIA Dynamo: `--engine dynamo` confirms routing misses and evictions behind Dynamo's frontend from its vLLM workers' KV events, keyed on the session Dynamo reads from request headers. Claude Code's session headers, `x-session-affinity` and `x-dynamo-*` now reach a self-hosted engine.

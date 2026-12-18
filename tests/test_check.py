@@ -172,9 +172,35 @@ def test_bodies_mode_judges_saved_trajectories_offline(tmp_path):
     assert "FAIL  tool_reserialize  scenario=session.jsonl  turn=4  first changed block: tools[0]" in r.stdout
     assert "FAIL  tool_result_mutation  scenario=session.jsonl  turn=3" in r.stdout
     assert "mock usage" not in r.stdout  # real usage was given
+    r = subprocess.run([sys.executable, "-m", "prefixwise", "check", "--json", "--bodies",
+                        str(ROOT / "examples" / "session.jsonl")], capture_output=True, text=True, env=env, timeout=60)
+    # Avoidable as the ledger counts it: the previous turn's prompt (4,350 tokens before turn 3) less what was
+    # read, never what the turn appended (before, the whole uncached prompt: 4,400 - 1,024 = 3,376).
+    assert [(f["turn"], f["reusable_tokens"]) for f in json.loads(r.stdout)["findings"]] == [(3, 4350 - 1024), (4, 4400)]
     r = subprocess.run([sys.executable, "-m", "prefixwise", "check", "--fail-on", "volatile_system", "--bodies",
                         str(ROOT / "examples" / "session.jsonl")], capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0 and r.stdout.startswith("PASS")
+
+
+def test_bodies_mode_caps_avoidable_at_what_the_previous_turn_left_in_the_cache(tmp_path):
+    # Anthropic: the previous turn read 2,000 tokens and wrote nothing, so its 600-token tail after the
+    # breakpoint was never in the cache. Reordering the tools then wastes 2,000 tokens, as the ledger says
+    # (ledger.held_for_turn), not the 2,600 of the whole previous prompt.
+    tools = [{"name": n, "description": n, "input_schema": {"type": "object"}} for n in ("alpha", "beta")]
+    system = [{"type": "text", "text": "You are a careful assistant.", "cache_control": {"type": "ephemeral"}}]
+    msgs = [{"role": "user", "content": "first question"}, {"role": "assistant", "content": "first answer"},
+            {"role": "user", "content": "second question"}]
+    first = {"model": "claude-sonnet-5-5", "max_tokens": 10, "system": system, "tools": tools, "messages": msgs}
+    second = {**first, "tools": tools[::-1], "messages": msgs + [{"role": "assistant", "content": "second answer"},
+                                                               {"role": "user", "content": "third question"}]}
+    usage = [{"input_tokens": 600, "cache_read_input_tokens": 2000, "cache_creation_input_tokens": 0},
+             {"input_tokens": 2700, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}]
+    path = tmp_path / "held.jsonl"
+    path.write_text("".join(json.dumps({"request": b, "usage": u, "session_id": "s"}) + "\n"
+                            for b, u in zip((first, second), usage)))
+    rows = check.rows_from_bodies([str(path)])
+    assert [(r["cause"], r["prompt_tokens"], r["cached_tokens"]) for r in rows][1] == ("tool_reserialize", 2700, 0)
+    assert rows[1]["avoidable_tokens"] == 2000
 
 
 # -- the mock's tool loop, in every API and in streams -------------------------------------
