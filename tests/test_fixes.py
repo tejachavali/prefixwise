@@ -119,3 +119,56 @@ def test_canonical_tools_is_proven_with_evidence(tmp_path, capsys):
     main(["fixes", "--ledger", path, "--json"])
     rec = json.loads(capsys.readouterr().out)["recommendations"][0]
     assert rec["status"] == "proven" and "experiments/e4/runs/" in rec["evidence"]
+
+
+# -- canonical_tools and Anthropic's thinking check (#231) ---------------------------------------------------
+
+_TOOLS = [{"name": "write_file", "description": "w", "input_schema": {"type": "object", "properties": {}}},
+          {"name": "read_file", "description": "r", "input_schema": {"type": "object", "properties": {}}}]
+_THINK = {"role": "assistant", "content": [{"type": "thinking", "thinking": "Read it first.", "signature": "sig"},
+                                          {"type": "text", "text": "Reading."}]}
+
+
+def _claude(turns: int, marker_last: bool = True) -> dict:
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "fix the bug"}]}]
+    for i in range(turns):
+        msgs += [_THINK, {"role": "user", "content": [{"type": "text", "text": f"go on {i}"}]}]
+    if marker_last:  # (a client's moving marker: on the newest message)
+        msgs[-1] = {**msgs[-1], "content": [{**msgs[-1]["content"][0], "cache_control": {"type": "ephemeral"}}]}
+    return {"model": "claude-fable-5-2", "max_tokens": 8, "system": "You are careful.",
+            "thinking": {"type": "enabled", "budget_tokens": 1024}, "tools": [dict(t) for t in _TOOLS],
+            "messages": msgs}
+
+
+def _names(ctx) -> list:
+    return [t["name"] for t in ctx["forward_body"]["tools"]]
+
+
+def test_canonical_tools_sorts_every_request_of_an_anthropic_conversation_the_same():
+    p = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])
+    h = {"x-prefixwise-session-id": "s"}
+    assert [_names(p.prepare("anthropic", _claude(n), h)) for n in range(3)] == [["read_file", "write_file"]] * 3
+
+
+def test_canonical_tools_sorts_the_same_after_a_restart_mid_conversation():
+    """From the review of #354: with the same fixes, a proxy restarted partway through an Anthropic conversation
+    sorts its next request as the first proxy sorted the earlier ones, so the tools under its thinking blocks never
+    change (Claude Fable 5.2 and Mythos 5.2 refuse a change with a 400). What would change them is turning the fix
+    on during a conversation: the GUIDE says to turn it on between conversations (#231)."""
+    h = {"x-prefixwise-session-id": "s"}
+    before = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])
+    names = [_names(before.prepare("anthropic", _claude(n), h)) for n in range(2)]
+    after = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])  # a fresh process: nothing remembered
+    names.append(_names(after.prepare("anthropic", _claude(2), h)))
+    assert names == [["read_file", "write_file"]] * 3
+
+
+def test_other_providers_are_sorted_mid_conversation_as_before():
+    p = PrefixwiseProxy(mock=True, fixes=["canonical_tools"])
+    tools = [{"type": "function", "function": {"name": n, "parameters": {"type": "object"}}}
+             for n in ("write_file", "read_file")]
+    body = {"model": "gpt-5.6", "tools": tools, "messages": [{"role": "user", "content": "fix"},
+                                                             {"role": "assistant", "content": "ok"},
+                                                             {"role": "user", "content": "go on"}]}
+    ctx = p.prepare("openai", body, {"x-prefixwise-session-id": "s"})
+    assert [t["function"]["name"] for t in ctx["forward_body"]["tools"]] == ["read_file", "write_file"]
