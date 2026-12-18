@@ -7,6 +7,8 @@
 - **Verdicts that change:** a Chat Completions call that uses the older `functions` list now has a tool block per function. In a session that spans the upgrade, the first such call after it is compared with a turn recorded without them, so it will probably read as one `tool_catalog_change`; later turns compare as before. `function_call` is compared as a prompt parameter.
 - **Imported rows say whether a call was streamed:** `prefixwise import gateway` and the copy intake (`POST /api/v1/copies`, which replays the same way) marked every row as not streamed, where the proxy marks a streamed call's row. Rows imported or copied from now on carry the call's `stream`; rows already in a ledger keep `stream = 0`. Verdicts and counts are unchanged. Found by the check that every way in gives the same rows (#275).
 
+- **Ledger schema 15 -> 16:** one column, `cache_write_12h_tokens`, added in place when a ledger is opened. Older rows leave it empty. **A ClickHouse table** needs it before the first OpenAI row whose usage splits its writes by retention arrives (docs/DATA.md has the `ALTER TABLE`). The JSONL and ClickHouse sinks send it only with a value.
+
 **New:**
 
 - **A short FAQ in the README** (#184), which is also the PyPI page: whether Prefixwise stores your prompts, changes your requests or slows them down, whether you need a proxy, what happens if it fails, what trying it costs, and how it differs from your provider's cache numbers. The Ways in table gains a row for gateways in Rust, Go or another language (the copy intake, or the Rust edge crate).
@@ -20,6 +22,8 @@
 - **Public helpers for one price rate and for the learned cache lifetime** (#296). Tools that read a ledger or reuse the price table no longer need private helpers (docs/API.md, "Python helpers"):
   - **`PriceTable.rate(model, kind, prompt_tokens=0, lifetime=None)`:** one rate (input, output, cache read, or a cache write for 5m, 1h, 30m or 12h), by the tier, premium and lifetime rules a request's cost uses. Tested against `request_cost_parts` on every built-in Anthropic and OpenAI row.
   - **`lifetime.from_ledger`:** also takes a ledger file's path, opened read-only, so nothing is created or migrated.
+
+- **The ledger keeps the 30-minute / 12-hour split of OpenAI's cache writes** (#295). The new column `cache_write_12h_tokens` holds the writes the usage reports as 12-hour retention (`cache_write_tokens_details.ttl_12h_tokens`), the count they are priced by. The 30-minute part is `cache_write_tokens` less it. Before, only the total was stored, so a reader had to work the split back from `cost_cache_write`, which is exact only at the rates it was priced with. Empty, not 0, when the usage gives no split, which includes every `import codex` row: Codex's logs keep only the total.
 
 **Changed:**
 

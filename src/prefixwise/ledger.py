@@ -34,7 +34,7 @@ import weakref
 from collections import deque
 from dataclasses import astuple, dataclass, fields
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 # Seconds the ledger's writer thread waits for another row before it ends (the next row starts it
 # again); the most rows one commit takes; and the most rows queued: past it, `record` commits the
 # queue itself (a disk that stalls slows the caller down, as before the writer, rather than fill memory).
@@ -172,6 +172,11 @@ class LedgerEntry:
     # Schema 15: the edge that recorded the request, with its version (litellm/1.113.2, prefixwise-proxy/0.15.0,
     # import-gateway), so a change in caching can be laid beside a change of the edge. None on older rows.
     edge: str | None = None
+    # Schema 16: of cache_write_tokens, those OpenAI's usage reports as written with 12-hour retention
+    # (cache_write_tokens_details.ttl_12h_tokens; pricing.write_12h_reported). The 30-minute part is
+    # cache_write_tokens less this. None when the usage gives no split (not reported, which is not 0), and on
+    # older rows.
+    cache_write_12h_tokens: int | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -344,7 +349,8 @@ _MIGRATIONS = {"task_id": "TEXT", "request_id": "TEXT", "completion_tokens": "IN
                "compaction_shrink_tokens": "INTEGER", "compaction_saving_cost": "REAL",
                "rebuild_basis": "TEXT", "cache_markers_from": "TEXT",  # schema 13
                "waited_on": "TEXT",  # schema 14
-               "team": "TEXT", "org": "TEXT", "project": "TEXT", "edge": "TEXT"}  # schema 15
+               "team": "TEXT", "org": "TEXT", "project": "TEXT", "edge": "TEXT",  # schema 15
+               "cache_write_12h_tokens": "INTEGER"}  # schema 16
 
 _COLUMNS = [f.name for f in fields(LedgerEntry)]
 

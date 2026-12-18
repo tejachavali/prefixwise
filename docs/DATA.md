@@ -1,6 +1,6 @@
 # Data first: what Prefixwise records, how metrics are defined, how they get out
 
-Design note, 2026-11-07, with the schema kept current (15).
+Design note, 2026-11-07, with the schema kept current (16).
 
 ## Principles
 
@@ -39,7 +39,7 @@ Design note, 2026-11-07, with the schema kept current (15).
    that judges it; the body the LiteLLM callback is about to classify; and a copy a gateway sent the copy intake
    (`POST /api/v1/copies` on `prefixwise collect`), from when it arrives until its response is judged.
 
-## Facts per request (schema 15; a field says the schema it came with when later than 3)
+## Facts per request (schema 16; a field says the schema it came with when later than 3)
 
 Already recorded: session, agent, task, provider, model, cause, legit, prompt/cached/
 completion tokens, avoidable tokens and cost, cost and price date, native reason, fixes
@@ -69,6 +69,7 @@ Added (observed today, previously dropped):
 | `waited_on` (schema 14) | what the conversation was waiting on before this request, from what came in since its previous response: `tool:<name>` (tool results, named by the tool call the last one answers; `tool` alone when that call is not in the request or its name is not a plain identifier of at most 64 letters, digits, `_`, `.` or `-`), `message` (a user message: a person, another agent or a notice, which a request does not tell apart). From Claude Code's logs, which do: `person`, `parent_agent` (a parent agent's message to a subagent), `agent` (another agent's message, a subagent reporting back) or `background_task` (a background job's notification); a reminder Claude Code adds itself is not counted. A label or a tool's name, never text: the ledger now holds the names of the tools a conversation called (never their inputs or results; SECURITY.md). Live, on an OpenAI Responses request that continues a stored response (`previous_response_id`), the call is not in the request, so the label is `tool` alone. `report` groups the `ttl_expired` rows by it. Empty where nothing says, and on older rows |
 | `team`, `org`, `project` (schema 15) | who the request belongs to (the owner, in GLOSSARY.md), as the edge knew it. Through the LiteLLM proxy: the virtual key's team (`user_api_key_team_alias`, else `user_api_key_team_id`), organization (`user_api_key_org_alias`, else `user_api_key_org_id`) and project (`user_api_key_project_alias`, else `user_api_key_project_id`), from the call's metadata; never the key, its hash or `user_api_key_alias`. Through `serve`, `wrap`, `import gateway` and the copy intake: the `X-Prefixwise-Team`, `X-Prefixwise-Org` and `X-Prefixwise-Project` headers (a gateway log entry's or a copy's own `team`, `org` and `project` fields where its headers name none). Labels the customer chose, stored and sent as given, like session ids (SECURITY.md); one that is not a plain label (64 characters at most of letters, digits, `_`, `.`, `-`) is dropped, and a LiteLLM alias that is not one (`ML Platform`, with a space) falls back to the id, so the report shows that team's id. Empty when nothing named one (`prefixwise report --by team` shows "(no team)"), and on older rows. A dimension and filter in `/api/v1`. A failure record sent to a collector elsewhere has no prompt blocks, so these travel on one block made to carry them (`records.CARRIER_ROLE`) |
 | `edge` (schema 15) | the edge that recorded the request, with its version: `litellm/<version>` (the LiteLLM callback, LiteLLM's installed version), `prefixwise-proxy/<version>` (`serve`, `run`), `prefixwise-wrap/<version>` (`prefixwise.wrap` and `Recorder`), `prefixwise-asgi/<version>` (the vLLM middleware), `import-gateway`, `prefixwise-intake/<version>` (the copy intake on `prefixwise collect`, unless the copy names its sender: `my-router/1.4.0`), `import-claude-code`, `import-codex`. Gateways do not log their own version, so the edge records it; grouped by day it shows whether caching changed when the edge did. Empty on older rows. A dimension and filter in `/api/v1` |
+| `cache_write_12h_tokens` (schema 16) | of `cache_write_tokens`, those OpenAI's usage reports as written with 12-hour retention (`cache_write_tokens_details.ttl_12h_tokens`, under `input_tokens_details` on the Responses API, or `prompt_tokens_details` from a compatible server or LiteLLM); the 30-minute part is `cache_write_tokens` less this. What the 12-hour writes were priced as, so a reader can tell how long a write lives without working it back from `cost_cache_write` (which is exact only at the rates it was priced with). Empty when the usage gives no split, which is not the same as 0 (a split with no 12-hour writes): OpenAI's Chat Completions usage, LiteLLM 1.108 on the Responses API, `import codex` (Codex's session logs keep only the total, `cache_write_input_tokens`), Anthropic and Gemini rows, and older rows |
 | `lifetime_evidence` (schema 8) | on a provider that states no cache lifetime: 1 when this turn's unchanged prefix was still read after its idle gap, 0 when it came back short (under half, and not explained by a changed cache key); empty otherwise. What the observed cache lifetime per model is learned from (`prefixwise report`) |
 | `cost_cache_read`, `cost_input`, `cost_cache_write`, `cost_output` (schema 7) | the request's cost split by what it paid for: tokens read from the cache, new uncached input, cache writes, output. They sum to `cost`; empty when unpriced, and on rows written before schema 7. The report's "Where the bill went" line, and the share that re-reads context already cached (a floor a better hit rate does not lower) |
 | `detail` (schema 4) | the why behind the cause, where the evidence allows: `ttl_shortened`, `lookback_exceeded`, `markers_ignored`, `sent_before_cache_written`, `shared_prefix_not_reused`, `thinking_stripped`, `cache_key_changed`, `host_restored`, `output_rerendered`, `session_header_dropped`, `volatile_prefix_at_start`, `wait_tool_added`, `wait_outlasted_cache` (`prefixwise.details`), `whitespace_only` and `read_step_inferred` (`prefixwise.classifier`, from the blocks alone and from the smallest read seen) and `provider_switched` (`prefixwise.collector`, from the model each response names); `shed_under_load` on a turn an edge did not fingerprint because its queue was full (cause `unknown`, its tokens and cost kept, the shedding rate in its evidence; left out of the unexplained share); a dimension and filter in `/api/v1` |
@@ -149,6 +150,7 @@ CREATE TABLE prefixwise.entries (
     compaction_shrink_tokens Nullable(Int64), compaction_saving_cost Nullable(Float64),
     rebuild_basis Nullable(String), cache_markers_from Nullable(String), waited_on Nullable(String),
     team Nullable(String), org Nullable(String), project Nullable(String), edge Nullable(String),
+    cache_write_12h_tokens Nullable(Int64),
     schema_version Int64, recorded_at Float64
 ) ENGINE = MergeTree ORDER BY (model, recorded_at);
 ```
@@ -173,6 +175,7 @@ and NULL when it is off):
 | `waited_on` | 14 | rows whose request (or Claude Code log) says what came in since the previous response |
 | `team`, `org`, `project` | 15 | rows whose edge was told an owner: a LiteLLM proxy key's team, organization or project, or the `X-Prefixwise-Team`, `-Org` and `-Project` headers |
 | `edge` | 15 | every row recorded since the upgrade |
+| `cache_write_12h_tokens` | 16 | OpenAI rows whose usage splits its cache writes by retention (the Responses API) |
 
 So a table needs every column of the first version, and each later column before the first row with a value for
 it arrives. What happens to a row that names a column the table lacks depends on ClickHouse's
@@ -182,7 +185,7 @@ after you add it. Off, ClickHouse refuses the whole insert (error 117, "Unknown 
 JSONEachRow format"), which the sink treats as a permanent error: it drops the batch and counts it (`dropped`),
 every row in it, also those that had no such value. Those rows are still in the ledger (`prefixwise export`).
 
-To bring a table from any earlier version of the statement to schema 15:
+To bring a table from any earlier version of the statement to schema 16:
 
 ```sql
 ALTER TABLE prefixwise.entries
@@ -201,11 +204,12 @@ ALTER TABLE prefixwise.entries
     ADD COLUMN IF NOT EXISTS cache_markers_from Nullable(String),
     ADD COLUMN IF NOT EXISTS waited_on Nullable(String),
     ADD COLUMN IF NOT EXISTS team Nullable(String), ADD COLUMN IF NOT EXISTS org Nullable(String),
-    ADD COLUMN IF NOT EXISTS project Nullable(String), ADD COLUMN IF NOT EXISTS edge Nullable(String);
+    ADD COLUMN IF NOT EXISTS project Nullable(String), ADD COLUMN IF NOT EXISTS edge Nullable(String),
+    ADD COLUMN IF NOT EXISTS cache_write_12h_tokens Nullable(Int64);
 ```
 
 The JSONL sink writes every key on every line, null when empty, except `priced_model`, `divergence_offset`,
-`divergence_span`, `instructions_uncached_tokens`, `instructions_uncached_cost`, the rebuild columns of schema 13, `waited_on` and schema 15's `team`, `org`, `project` and `edge`, which are written only with a value. A sink of your own (a `LedgerSink` passed to `Ledger.add_sink`) still receives every field of the
+`divergence_span`, `instructions_uncached_tokens`, `instructions_uncached_cost`, the rebuild columns of schema 13, `waited_on`, schema 15's `team`, `org`, `project` and `edge`, and schema 16's `cache_write_12h_tokens`, which are written only with a value. A sink of your own (a `LedgerSink` passed to `Ledger.add_sink`) still receives every field of the
 entry, the later columns included as None when empty, so if it inserts into a table it must handle the newer
 columns itself: add them to the table, or leave them out of its rows while they are None.
 

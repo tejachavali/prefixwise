@@ -126,7 +126,7 @@ LATER = {"cost_cache_read": 7, "cost_input": 7, "cost_cache_write": 7, "cost_out
          "instructions_uncached_tokens": 12, "instructions_uncached_cost": 12,
          "rebuild_overhang_tokens": 13, "rebuild_tokens": 13, "rebuild_cost": 13, "compaction_shrink_tokens": 13,
          "compaction_saving_cost": 13, "rebuild_basis": 13, "cache_markers_from": 13, "waited_on": 14,
-         "team": 15, "org": 15, "project": 15, "edge": 15}
+         "team": 15, "org": 15, "project": 15, "edge": 15, "cache_write_12h_tokens": 16}
 SET = {"cost_cache_read": 0.5, "cost_input": 0.25, "cost_cache_write": 0.125, "cost_output": 0.0625,
        "lifetime_evidence": 0, "cache_age_seconds": 12.5, "missed_tokens": 900, "missed_cost": 0.003,
        "priced_model": "azure/eu/gpt-6-sol", "divergence_offset": 28_410, "divergence_span": 60,
@@ -134,7 +134,8 @@ SET = {"cost_cache_read": 0.5, "cost_input": 0.25, "cost_cache_write": 0.125, "c
        "rebuild_overhang_tokens": 2115, "rebuild_tokens": 15545, "rebuild_cost": 0.0018,
        "compaction_shrink_tokens": 966, "compaction_saving_cost": 0.00001, "rebuild_basis": "measured",
        "cache_markers_from": "litellm", "waited_on": "tool:Bash",
-       "team": "ml-platform", "org": "acme", "project": "rag", "edge": "litellm/1.113.2"}
+       "team": "ml-platform", "org": "acme", "project": "rag", "edge": "litellm/1.113.2",
+       "cache_write_12h_tokens": 30_000}
 
 
 def _ddl_text():
@@ -184,7 +185,7 @@ def test_a_clickhouse_row_leaves_out_each_later_column_while_it_is_empty():
              "instructions_uncached_tokens": 0, "instructions_uncached_cost": 0.0,
              "rebuild_overhang_tokens": 0, "rebuild_tokens": 0, "rebuild_cost": 0.0, "compaction_shrink_tokens": 0,
              "compaction_saving_cost": 0.0, "rebuild_basis": "", "cache_markers_from": "", "waited_on": "",
-             "team": "", "org": "", "project": "", "edge": ""}
+             "team": "", "org": "", "project": "", "edge": "", "cache_write_12h_tokens": 0}
     zero = entry("zero")
     for k, v in zeros.items():
         setattr(zero, k, v)
