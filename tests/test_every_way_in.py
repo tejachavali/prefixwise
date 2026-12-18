@@ -25,7 +25,6 @@ import contextlib
 import datetime as _dt
 import json
 import random
-import re
 
 import pytest
 
@@ -491,10 +490,7 @@ def test_streamed_calls_give_the_proxys_rows(way, seed, tmp_path):
 
 
 STREAMED_ALLOWED: dict[str, dict[str, str]] = {
-    # The replay leaves the stream fields out of what it prepares, and so marked every imported row as not
-    # streamed; verdicts and counts are the proxy's. Fixed on its own in #283: delete this entry once that
-    # is merged (the test then says so).
-    "import": {"stream": "the import did not record whether a logged call was streamed"},
+    # (The import marked every row as not streamed until #283.)
 }
 
 
@@ -748,33 +744,9 @@ def via_wrap_bedrock(traffic, path):
 
 
 BEDROCK_ALLOWED: dict = {
-    # On LiteLLM's completion route the callback judged a body rebuilt from the caller's messages, whose
-    # blocks differ a little in size from the Converse body sent: one size estimate in the evidence differs
-    # ("about 11,717 tokens" against "about 11,713"; each number within `_near`), never a verdict or a
-    # count. Fixed in #299: delete this entry once that is merged (the test then says so).
-    "evidence": ("LiteLLM's completion route judged the caller's messages, not the body sent",
-                 lambda a, b: _near_numbers(a, b)),
-    # The same cause (#299), in the compaction columns 0.14.0 added: estimated from the blocks' sizes, they
-    # are a few tokens apart (2 to 19 on these traffics; up to about 100 once turns end on a tool's result,
-    # whose rebuilt block differs more). Only a small difference between two counts.
-    "compaction_shrink_tokens": ("estimated from the rebuilt blocks' sizes (#299)", lambda a, b: _near(a, b)),
-    "rebuild_overhang_tokens": ("estimated from the rebuilt blocks' sizes (#299)", lambda a, b: _near(a, b)),
+    # (LiteLLM's completion route judged a body rebuilt from the caller's messages, so a size estimate in the
+    # evidence and the two compaction estimates were a few tokens apart, until #299.)
 }
-
-
-def _near(a, b, tokens: int = 128) -> bool:
-    """Two token counts a few tokens apart (never one missing, never a sign apart beyond that)."""
-    return isinstance(a, int) and isinstance(b, int) and abs(a - b) <= tokens
-
-
-def _near_numbers(a, b) -> bool:
-    """The same sentence, each number in it a few tokens from the other's (`_near`, number by number)."""
-    split = re.compile(r"(\d[\d,]*)")
-    pa, pb = split.split(a or ""), split.split(b or "")
-    if len(pa) != len(pb):
-        return False
-    return all(x == y if i % 2 == 0 else _near(int(x.replace(",", "")), int(y.replace(",", "")))
-               for i, (x, y) in enumerate(zip(pa, pb)))
 
 
 def test_on_bedrock_wrap_gives_litellms_rows(tmp_path):
@@ -926,13 +898,7 @@ def via_recorder_gemini(traffic, path):
 
 
 GEMINI_ALLOWED: dict = {
-    # prefixwise.wrap prepares a call once it has ended, so the age of another session's shared prefix
-    # ("N s earlier another session ...", volatile_prefix_at_start) is measured from the call's end, not its
-    # send: off by the call's duration, in that sentence only. #300, once #178 adds prepare(at=): the
-    # recorder then passes the send time, and this entry is deleted (the test then says so). Any way in judged through the recorder (LiteLLM too)
-    # has it; this traffic, two sessions sharing a system prompt, is the one here that shows it.
-    "evidence": ("wrap measures a shared prefix's age from the call's end, not its send",
-                 lambda a, b: re.sub(r"\d+ s earlier", "N s earlier", a or "") == re.sub(r"\d+ s earlier", "N s earlier", b or "")),
+    # (wrap measured another session's shared-prefix age from the call's end, not its send, until #352 (#300).)
 }
 
 
