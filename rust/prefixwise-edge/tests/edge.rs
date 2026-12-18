@@ -413,3 +413,17 @@ fn a_compaction_retried_while_the_first_is_in_flight_is_the_compaction_too() {
     r.sent(&next_req);
     assert!(!r.build(&next).compaction_event);
 }
+
+#[test]
+fn the_turn_sent_before_the_compaction_turn_is_built_is_no_compaction() {
+    // From the review of #358: a host builds a turn once the client has the answer, so the next turn's `sent` can
+    // come before the compaction turn's build, while its summary is still in flight. The next turn was sent after
+    // the compaction was answered, so it is compared as usual, not excused as the compaction's rewrite.
+    let r = fixed();
+    let (compaction_req, compaction) = summary_turn(1, 200); // sent at 101, answered at 102
+    let (next_req, next) = summary_turn(3, 200); // sent at 103
+    r.sent(&compaction_req);
+    r.sent(&next_req);
+    assert!(r.build(&compaction).compaction_event);
+    assert!(!r.build(&next).compaction_event);
+}

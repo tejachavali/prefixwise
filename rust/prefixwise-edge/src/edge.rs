@@ -181,7 +181,8 @@ struct Prepared {
     session_is_user: bool,
     task_id: Option<String>,
     agent_id: String,
-    compaction: bool,
+    /// The client's own compaction flag (the summaries it carries are judged at the build: Recorder::compacted).
+    flagged: bool,
     forward: Value,
     thread: Option<String>,
     judge_body: Option<Value>,
@@ -218,7 +219,8 @@ struct Parsed {
 /// and these requests in flight carry it, with when each was sent.
 #[derive(Clone, Debug)]
 enum Summary {
-    Answered,
+    /// When a request that carries it was first answered (its turn's end).
+    Answered(f64),
     Flying(Vec<(String, f64)>),
 }
 
@@ -447,7 +449,8 @@ impl Recorder {
             .unwrap_or_else(|| "proxy".into());
         let flagged = py::opt_truthy(py::get(body, "prefixwise_compaction_event"))
             || matches!(header("x-prefixwise-compaction-event"), Some("1" | "true"));
-        let compaction = self.compacted(&session_id, body, request_id, at) || flagged;
+        // (always: it remembers the summaries this request carries, for the requests after it)
+        self.compacted(&session_id, body, request_id, at, at);
 
         // What the provider received: Prefixwise's own fields are never sent (the Python edge strips them).
         let mut forward = body.clone();
@@ -493,7 +496,7 @@ impl Recorder {
             session_is_user,
             task_id,
             agent_id,
-            compaction,
+            flagged,
             forward,
             thread,
             judge_body,
@@ -524,9 +527,18 @@ impl Recorder {
     /// `PrefixwiseProxy._compacted`: whether this request is its conversation's compaction, read from the request
     /// (#235): it carries a compaction summary that no answered request in this session and model has carried. Until
     /// one is answered, each request that carries it is the compaction (a client's retry sent while the first is
-    /// still in flight), and one that carries it as a compaction is still one when read again at its build. A
-    /// carrier not settled within UPSTREAM_TIMEOUT of its send is taken as answered.
-    fn compacted(&self, session_id: &str, body: &Value, request_id: &str, at: f64) -> bool {
+    /// still in flight). Read at the send (`sent`) to remember the summaries, and again at the build, which decides:
+    /// sent before a request that carries it was answered (`at`: now; `sent_at`: this request's send), it is the
+    /// compaction; sent after, it is not, though it was read at its send while the compaction turn was not yet built.
+    /// A carrier not settled within UPSTREAM_TIMEOUT of its send is taken as answered then.
+    fn compacted(
+        &self,
+        session_id: &str,
+        body: &Value,
+        request_id: &str,
+        at: f64,
+        sent_at: f64,
+    ) -> bool {
         let digests = compaction_summaries(body);
         if digests.is_empty() {
             return false;
@@ -539,28 +551,33 @@ impl Recorder {
         let mut mine = state.summaries_first.remove(request_id).unwrap_or_default();
         for d in digests {
             let key = format!("{session_id}\x1f{model}\x1f{d}");
-            if mine.contains(&key) {
-                first = true;
-                continue;
-            }
-            let flying = match state.summaries.get(&key) {
-                None => Some(Vec::new()),
-                Some(Summary::Answered) => None,
-                // A carrier never settled: no longer in flight, so taken as answered.
-                Some(Summary::Flying(c)) => {
-                    (!c.iter().any(|(_, t)| at - t > UPSTREAM_TIMEOUT)).then(|| c.clone())
+            let summary = match state.summaries.get(&key) {
+                None => Summary::Flying(Vec::new()),
+                // Answered after this request was sent: it was in flight then, so this is the compaction too.
+                Some(Summary::Answered(done)) => {
+                    first |= *done > sent_at;
+                    continue;
                 }
+                // A carrier never settled: no longer in flight, so taken as answered when it timed out.
+                Some(Summary::Flying(c)) => match c.iter().find(|(_, t)| at - t > UPSTREAM_TIMEOUT)
+                {
+                    Some((_, t)) => Summary::Answered(t + UPSTREAM_TIMEOUT),
+                    None => Summary::Flying(c.clone()),
+                },
             };
-            let summary = match flying {
-                Some(mut c) => {
+            match summary {
+                Summary::Flying(mut c) if !mine.contains(&key) => {
                     c.push((request_id.to_string(), at));
                     mine.push(key.clone());
+                    state.summaries.insert(key, Summary::Flying(c));
                     first = true;
-                    Summary::Flying(c)
                 }
-                None => Summary::Answered,
-            };
-            state.summaries.insert(key, summary);
+                Summary::Flying(_) => first = true, // (this request's own, read again at its build)
+                Summary::Answered(done) => {
+                    first |= done > sent_at;
+                    state.summaries.insert(key, Summary::Answered(done));
+                }
+            }
         }
         if !mine.is_empty() {
             state.summaries_first.insert(request_id.to_string(), mine);
@@ -572,13 +589,13 @@ impl Recorder {
     /// Answered, they are seen. Failed upstream (a 529 on the compaction request, then the retry), it no longer
     /// carries them, and once no other request in flight does they are forgotten, so the client's retry is judged
     /// the compaction, not a history edit (#235).
-    fn settle_summaries(state: &mut State, request_id: &str, answered: bool) {
+    fn settle_summaries(state: &mut State, request_id: &str, answered: bool, done_at: f64) {
         for key in state.summaries_first.remove(request_id).unwrap_or_default() {
             let Some(Summary::Flying(carriers)) = state.summaries.get(&key) else {
                 continue;
             };
             if answered {
-                state.summaries.insert(key, Summary::Answered);
+                state.summaries.insert(key, Summary::Answered(done_at));
                 continue;
             }
             let rest: Vec<(String, f64)> = carriers
@@ -683,13 +700,18 @@ impl Recorder {
             session_is_user,
             task_id,
             agent_id,
-            compaction,
+            flagged,
             forward,
             thread,
             judge_body,
             ctx_model,
             ..
         } = p;
+        // Judged now, not at its send: a host builds a turn once the client has the answer, so the next turn can be
+        // sent before this conversation's compaction turn is built. Its summary is then still in flight at that
+        // send, and only a summary answered after this request was sent leaves it the compaction (review of #358).
+        let compaction =
+            *flagged || self.compacted(session_id, body, &request_id, turn.done_at, turn.sent_at);
         let (session_id, ctx_model) = (session_id.clone(), ctx_model.clone());
         let judged = judge_body.as_ref().unwrap_or(forward);
         let thread_lane = thread.is_some();
@@ -777,6 +799,7 @@ impl Recorder {
             &mut lock(&self.state),
             &request_id,
             !Self::failed_upstream(turn),
+            turn.done_at,
         );
         let fell_back = fallback.as_deref().is_some_and(|f| !f.is_empty());
         let model = if fell_back {
@@ -825,7 +848,7 @@ impl Recorder {
             session_is_user: *session_is_user,
             session_shared: given.is_none(),
             fork_of: p.fork_of.clone(),
-            compaction_event: *compaction,
+            compaction_event: compaction,
             stream: py::opt_truthy(py::get(body, "stream")),
             previous_response_id: if api == Api::Responses {
                 py::get(body, "previous_response_id")
@@ -930,6 +953,7 @@ impl Recorder {
             &mut lock(&self.state),
             &request_id,
             !Self::failed_upstream(turn),
+            turn.done_at,
         );
         let answered = py::get(&payload, "model")
             .filter(|m| py::truthy(m))

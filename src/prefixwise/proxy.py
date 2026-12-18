@@ -1681,8 +1681,6 @@ class PrefixwiseProxy:
         compaction = bool(body.get("prefixwise_compaction_event", False)) \
             or headers.get("x-prefixwise-compaction-event") in ("1", "true")
         request_id = str(uuid.uuid4())
-        summaries_first = self._compacted(state_session, body, request_id)  # (always: it remembers the summaries)
-        compaction = bool(summaries_first) or compaction
         lane = (state_session, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
         # What is judged: the request as sent, except a thread's continue request, which is judged as
         # the whole conversation it stands for (blocks, facts, parameters, its conversation and lane).
@@ -1709,6 +1707,11 @@ class PrefixwiseProxy:
         self._await_recording(lane, thread_key, stitched)
         if stitched:
             thread_key = (lane, self._stitched_opening(body["previous_response_id"], bound))
+        # Read the compaction summaries only now: a streamed compaction answer reaches the client before it is
+        # recorded, and until then its summary is in flight, so the next turn, read before the wait, would be taken
+        # for the compaction too (review of #358).
+        summaries_first = self._compacted(state_session, body, request_id)  # (always: it remembers the summaries)
+        compaction = bool(summaries_first) or compaction
         # Chain the provider's diagnostics to the previous turn of this request's own
         # conversation, so its verdict compares the pair the classifier compares.
         previous_id = self.collector.chain_parent(state_session, lane, identity, compaction,

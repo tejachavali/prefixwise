@@ -36,6 +36,7 @@
   - **Which request is the compaction:** the first request that carries a given summary, in its session and model. The requests after it carry the same summary and are compared as usual.
   - **What changes:** such a turn is `compaction_rewrite` (expected, not waste) instead of `history_edit`.
   - **A retry:** the compaction request sent again is the compaction too, whether the first failed upstream (an error status, an error event, a stream or connection cut off) or is still in flight when the client times out and retries: a summary is a compaction on each request that carries it until one of them is answered. A 200 Prefixwise could not record (`not_recorded`) counts as answered, so the next request is not a compaction again. A request in flight that is never settled counts as answered after the upstream timeout (10 minutes).
+  - **The turn after a streamed compaction:** the client has a streamed answer before Prefixwise has recorded it, so the next turn can arrive while the compaction request still counts as in flight. That turn waits for the record, as other turns already do, before its summary is read, so it is compared as usual: a tool result edited on it is counted as waste, not excused as `compaction_rewrite`.
   - **What is kept:** only a digest of each summary, per session and model, in memory, bounded like the other per-session state.
   - **The Rust edge crate** does the same (four new conformance fixtures).
 

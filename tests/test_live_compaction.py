@@ -142,6 +142,35 @@ def test_a_200_prefixwise_could_not_record_keeps_the_summary_seen():
     assert _send(r)["compaction_event"] is True
 
 
+def test_the_turn_after_a_streamed_compaction_waits_for_its_record_and_is_no_compaction():
+    """From the review of #358: a streamed answer reaches the client before it is recorded (begin_recording), so
+    the next turn can come in while the compaction request is still in flight. It waits for that record
+    (_await_recording) before its summaries are read, so it is compared as usual: a tool result edited on it is
+    counted, not excused as the compaction's rewrite."""
+    import threading
+
+    p = PrefixwiseProxy(mock=True)
+    first = _send(p)
+    recording = p.begin_recording(first, "msg_1")  # the client has the whole stream
+    waiting, real_wait = threading.Event(), p._await_recording
+
+    def spy(*args):
+        waiting.set()
+        real_wait(*args)
+
+    p._await_recording = spy
+    nxt = {}
+    later = dict(_BODY, messages=[CC_SUMMARY, {"role": "assistant", "content": "Continuing."},
+                                  {"role": "user", "content": "go"}])
+    t = threading.Thread(target=lambda: nxt.update(ctx=p.prepare("anthropic", later, dict(_HEADERS))))
+    t.start()
+    assert waiting.wait(5)
+    p.finalize(first, 200, _OK)
+    p.end_recording(first, recording)
+    t.join(5)
+    assert first["compaction_event"] is True and nxt["ctx"]["compaction_event"] is False
+
+
 def test_a_carrier_never_settled_is_taken_as_answered_after_the_upstream_timeout():
     from types import SimpleNamespace
 
