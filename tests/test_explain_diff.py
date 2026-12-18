@@ -47,11 +47,15 @@ def test_cli_prints_the_diff(tmp_path):
     assert "07:15:30" not in plain.stdout  # without --diff no prompt text is printed
 
 
-def test_diff_handles_whitespace_only_changes_dict_blocks_and_large_blocks():
+def test_diff_handles_whitespace_only_changes_dict_blocks_and_large_blocks(monkeypatch):
     """Review scenarios: a trailing-newline change is named, not silent; an Anthropic system prompt (a
     dict block) diffs line by line, not as one multi-kilobyte JSON string; a 20,000-line block with
-    scattered edits is diffed in well under a second because the common head and tail are dropped."""
-    import time
+    scattered edits is diffed quickly because the common head and tail are dropped and each side is cut
+    to DIFF_SIDE_LINES. The bound is on the work (the lines handed to difflib), not on the time, so a slow
+    machine cannot fail it (#223)."""
+    import difflib
+
+    from prefixwise import explain
     # whitespace only
     a = Turn(body={"model": "m", "messages": [{"role": "system", "content": "a\nb"}, {"role": "user", "content": "hi"}]})
     b = Turn(body={"model": "m", "messages": [{"role": "system", "content": "a\nb\n"}, {"role": "user", "content": "hi"}]})
@@ -69,8 +73,17 @@ def test_diff_handles_whitespace_only_changes_dict_blocks_and_large_blocks():
     edited = [l + " x" if i % 3 == 0 else l for i, l in enumerate(big)]
     la = Turn(body={"model": "m", "messages": [{"role": "system", "content": "\n".join(big)}, {"role": "user", "content": "hi"}]})
     lb = Turn(body={"model": "m", "messages": [{"role": "system", "content": "\n".join(edited)}, {"role": "user", "content": "hi"}]})
-    t0 = time.perf_counter()
+    sides = []
+    real = difflib.unified_diff
+
+    def counted(a, b, *args, **kw):
+        sides.append((len(a), len(b)))
+        return real(a, b, *args, **kw)
+    monkeypatch.setattr(explain.difflib, "unified_diff", counted)
     e = explain_pair(la, lb, "openai", diff=True)
-    # The bound guards against an unbounded diff. It is loose (the test takes about half a second) so
-    # a busy machine does not fail it.
-    assert time.perf_counter() - t0 < 10.0 and e.diff and "more lines" in e.diff
+    assert e.diff and "more lines" in e.diff
+    # The guard against an unbounded diff (difflib is quadratic in the worst case): each side it is handed is
+    # at most DIFF_SIDE_LINES, however long the block. The bound is a fixed number, so raising the constant
+    # a long way (and with it the quadratic worst case) fails here too.
+    assert explain.DIFF_SIDE_LINES <= 1000
+    assert sides and all(n <= min(explain.DIFF_SIDE_LINES, 1000) for side in sides for n in side), sides

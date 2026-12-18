@@ -1334,3 +1334,19 @@ def test_a_record_with_a_malformed_rendered_hash_is_refused():
     for bad in ({"rendered": 123}, {"rendered": "short"}, {"rebuilt": "yes"}):
         with pytest.raises(RecordError):
             TurnRecord.from_dict({**d, "blocks": [{**d["blocks"][0], **bad}]})
+
+
+def test_an_unseen_continue_marks_no_conversation():
+    """A continue whose thread was never seen here is judged as sent, so its first new message stands as its
+    opening. When that message is another conversation's opening (same session and model), that conversation
+    must not be taken for a thread's: its messages would be hashed as rendered and lose their detail (#203)."""
+    proxy = PrefixwiseProxy(mock=True)
+    headers = {"x-prefixwise-session-id": "c"}
+    same = {"role": "user", "content": "go on"}
+    unseen = {**head(), "messages": [same], "thread": {"type": "continue", "previous_message_id": "msg_never_seen"}}
+    assert proxy.prepare("anthropic", unseen, headers)["thread_lane"]  # (itself still hashed as a thread's)
+    plain = {**head(), "messages": [same, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "more"}]}
+    assert not proxy.prepare("anthropic", plain, headers)["thread_lane"]
+    created = {**head(), "messages": [same], "thread": {"type": "create"}}  # a create still marks its conversation
+    proxy.prepare("anthropic", created, headers)
+    assert proxy.prepare("anthropic", plain, headers)["thread_lane"]

@@ -233,6 +233,12 @@ def _extract_blocks_raw(body: dict, provider: str) -> list[tuple[str, object]]:
     else:
         for tool in tools:
             blocks.append(("tools", tool))
+        # The older Chat Completions `functions` list is rendered into the prompt as tools are (#184):
+        # unread, a changed function catalog compared as unchanged, and the miss was put down to
+        # something else. One block per function, as for tools.
+        functions = body.get("functions")
+        for fn in functions if isinstance(functions, list) else []:
+            blocks.append(("tools", fn))
         if body.get("system") is not None:
             blocks.append(("system", body["system"]))
         # The leading system and developer messages are the system prompt (OpenAI: tools, then
@@ -1084,6 +1090,7 @@ class PrefixwiseProxy:
         self.request_observer = None  # callable(provider, session_id, raw_blocks)
         self.check_mode = False  # POST /api/v1/check/scenario may rename default_session
         self.posts_seen = 0  # POSTs outside the API and /tasks, served or refused (prefixwise check reads it)
+        self.gets_seen = 0  # GETs for the provider (GET /v1/models), served or not (prefixwise check reads it too)
         self.mock_tool_calls = False
         self._mock_calls: OrderedDict = OrderedDict()  # (session, model) -> was the last mock answer a tool call
         self.mock_first_turn_delay = 0.0
@@ -1584,7 +1591,11 @@ class PrefixwiseProxy:
         identity = _identity(self.fingerprinter.fingerprint_blocks(
             [blk for blk in raw_blocks if blk[0] in ("system", "system_dynamic")]
             + [blk for blk in raw_blocks if blk[0] in _CONVERSATION][:1]))
-        thread_lane = provider == "anthropic" and self._thread_conversation((lane, identity[0]), thread is not None)
+        # A continue whose thread was never seen here is judged as sent: its first new message stands as its
+        # opening, which can be another conversation's opening. It is hashed as rendered itself, and marks no
+        # conversation (#203).
+        thread_lane = provider == "anthropic" and self._thread_conversation(
+            (lane, identity[0]), thread is not None, mark=thread_ctx is None or bool(thread_ctx.get("seen")))
         stitched = api == "responses" and bool(body.get("previous_response_id"))
         # The conversation this request continues (a stitched Responses turn sends only its new
         # input: its conversation is its parent response's), and wait for that conversation's
@@ -1717,14 +1728,17 @@ class PrefixwiseProxy:
             **owner_of(headers), "edge": self.edge,
         }
 
-    def _thread_conversation(self, key: tuple, is_thread: bool) -> bool:
+    def _thread_conversation(self, key: tuple, is_thread: bool, mark: bool = True) -> bool:
         """Does this request's conversation (session, model, opening message) use message threads: this
         request, or one of the conversation's within the time a thread is kept? Its assistant
-        messages are then hashed as rendered too. Another conversation of the session is not."""
+        messages are then hashed as rendered too. Another conversation of the session is not.
+        mark: a thread request marks its conversation as using a thread (not a continue whose thread was
+        never seen: its key is not its conversation's)."""
         now = time.monotonic()
         with self._lock:
             if is_thread:
-                self._thread_conversations[key] = now
+                if mark:
+                    self._thread_conversations[key] = now
                 return True
             seen = self._thread_conversations.get(key)
         return seen is not None and now - seen <= self.threads.ttl
@@ -3610,6 +3624,7 @@ def make_handler(proxy: PrefixwiseProxy):
             if not self._authorize("GET", path, query):
                 return
             if not self._rule.own:  # the provider's (the route table says; dispatch never second-guesses it)
+                proxy.gets_seen += 1
                 if proxy.collect_only:
                     return self._json(404, _error(404, "this is a collector (prefixwise collect): it has no "
                                                       "upstream; point clients at an edge (prefixwise serve)"))

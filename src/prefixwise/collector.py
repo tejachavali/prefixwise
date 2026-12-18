@@ -895,6 +895,7 @@ class Collector:
                        "cache that model already held)")
                 result.evidence = (f"the provider fell back from {rec.fallback_from} to {rec.model} (server-side "
                                    f"fallback), {why} ({result.evidence})")
+                lifetime_evidence = None  # (another model's cache, not an expiry: #270)
             elif rec.model == rec.fallback_from and result.cause is not MissCause.NONE:
                 # (the response names no model: the turn stayed in the requested model's lane)
                 result = Classification(MissCause.MODEL_SWITCH, True,
@@ -902,6 +903,9 @@ class Collector:
                                         "does not name it), and its cache is its own "
                                         f"(classifier: {result.cause.value}, {result.evidence})",
                                         result.secondary + [result.cause], native_reason)
+                # Its cold read is the fallback model's cache, not an expiry of the requested model's: no
+                # lifetime evidence, as for a provider switch below (#270).
+                lifetime_evidence = None
         was = getattr(prev, "answered_model", None) if prev is not None else None
         switched = bool(
             was and rec.response_model and not rec.fallback_from and prev.model == curr.model

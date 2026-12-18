@@ -401,6 +401,8 @@ def body_facts(provider: str, body: dict, model: str = "", credential: str = "",
     tools = body.get("tools") or []
     if any(isinstance(t, dict) and t.get("type") == WAIT_TOOL_TYPE for t in tools):
         f.wait_tool = WAIT_ANSWERED if _answers_wait(body.get("messages")) else WAIT_DECLARED
+    if provider != "anthropic" and isinstance(body.get("functions"), list):
+        tools = [*tools, *body["functions"]]  # the older Chat Completions list: rendered as tools too
     f.server_tools = any(isinstance(t, dict) and t.get("type") and t.get("type") != "custom"
                          and "input_schema" not in t for t in tools)
     items = body.get("messages")
