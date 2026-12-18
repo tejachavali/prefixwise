@@ -42,6 +42,17 @@ def _verdict(mode, a, b):
     return R.classify_pair(a, b, mode)
 
 
+def test_half_read_rule_moves_with_its_threshold():
+    a, b, _, _ = _pair()
+    b["messages"][0]["content"] = a["messages"][0]["content"]  # append only
+    prev = len(R.E.PrefixCache.render(a)) // 4
+    cached = int(prev * 0.45)  # under half of the shorter prompt, over 40%
+    assert R.classify_pair(a, b, "full", cached=cached) == "evicted"
+    with R.threshold("half_read", 0.4):
+        assert R.classify_pair(a, b, "full", cached=cached) == "none"
+    assert R.classify_pair(a, b, "full", cached=cached) == "evicted"
+
+
 def test_masked_hash_is_what_tells_a_timestamp_from_an_edit():
     a, b, _, sys1 = _pair(system2=None)
     b["messages"][0]["content"] = sys1.replace("09:00:00", "17:42:05")
@@ -91,16 +102,17 @@ def test_capped_cache_evicts_least_recently_used_and_reads_shared_prefixes():
     assert cached == 0 and evicted
 
 
-def test_threshold_patch_changes_the_verdict_and_restores_the_code():
+def test_threshold_patches_are_undone():
     code = classifier.classify.__code__
     with R.threshold("retry_window", 5):
         assert classifier.classify.__code__ is not code
     assert classifier.classify.__code__ is code
+    lanes = collector.LANE_THREADS
     with R.threshold("lane_threads", 3):
         assert collector.LANE_THREADS == 3
-    assert collector.LANE_THREADS == 64
+    assert collector.LANE_THREADS == lanes
     with pytest.raises(AssertionError):
-        R.patch_source(classifier.classify, "no such text", "x")
+        R.patch_source(classifier.classify, ("no such text", "x"))
 
 
 def test_retry_window_decides_retry_or_eviction():

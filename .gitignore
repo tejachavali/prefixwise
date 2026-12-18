@@ -21,3 +21,4 @@ research_notes/
 
 # Rust build output (rust/prefixwise-edge)
 rust/**/target/
+experiments/e5_revision/results/

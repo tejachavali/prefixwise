@@ -94,8 +94,6 @@ def fingerprints(mode: str):
 def patch_source(func, *pairs: tuple[str, str]):
     """`func`'s code compiled from its own source with each (old, new) replaced exactly once. Asserts
     every `old` occurs exactly once, so a moved or renamed rule fails loudly instead of sweeping nothing."""
-    if isinstance(pairs[0], str):  # patch_source(f, old, new)
-        pairs = (pairs,)
     src = textwrap.dedent(inspect.getsource(func))
     for old, new in pairs:
         assert src.count(old) == 1, f"{func.__qualname__}: {old!r} occurs {src.count(old)} times"
@@ -106,7 +104,9 @@ def patch_source(func, *pairs: tuple[str, str]):
     return ns[func.__name__].__code__
 
 
-DEFAULTS = {"retry_window": 60, "half_read": 0.5, "served_all_unit": 128, "lookback": 20, "lane_threads": 64}
+DEFAULTS = {"retry_window": 60, "half_read": 0.5, "own_half": classifier.HIT_SHARE,  # (read at import: the product's own)
+            "served_all_unit": classifier.READ_GRANULARITY, "lookback": details.LOOKBACK_POSITIONS,
+            "lane_threads": collector.LANE_THREADS}
 
 
 @contextlib.contextmanager
@@ -117,14 +117,17 @@ def threshold(name: str, value):
         attrs = [(classifier, "_E_RETRY", value)]
         codes = [(classifier.classify, patch_source(classifier.classify,
                                                     ("curr.gap_seconds < 60:", "curr.gap_seconds < _E_RETRY:")))]
-    elif name == "half_read":  # every "half read" in the classifier and the collector (not the engine join)
-        attrs = [(classifier, "HIT_SHARE", value), (collector, "_E_HALF", value)]
+    elif name == "half_read":  # the paper's rule: at least half the shorter of the two prompts (rule 6, and the
+        # collector's same test on a request sent before the compared turn finished). Not the engine join's.
+        attrs = [(classifier, "_E_HALF", value), (collector, "_E_HALF", value)]
         codes = [(classifier.classify, patch_source(classifier.classify,
-                                                    ("reusable * 0.5:", "reusable * HIT_SHARE:"))),
-                 (classifier.own_read, patch_source(classifier.own_read,
-                                                    ("cached_tokens >= 0.5 *", "cached_tokens >= HIT_SHARE *"))),
+                                                    ("reusable * 0.5:", "reusable * _E_HALF:"))),
                  (Collector._ingest_locked, patch_source(Collector._ingest_locked,
                                                          ("cached_tokens < 0.5 * (min(", "cached_tokens < _E_HALF * (min(")))]
+    elif name == "own_half":  # half of the request's own prompt: no previous turn, a new conversation, an earlier point
+        attrs = [(classifier, "HIT_SHARE", value)]
+        codes = [(classifier.own_read, patch_source(classifier.own_read,
+                                                    ("cached_tokens >= 0.5 *", "cached_tokens >= HIT_SHARE *")))]
     elif name == "served_all_unit":  # the reporting unit with no block size known (the mock has no KV events)
         attrs = [(classifier, "READ_GRANULARITY", value)]
     elif name == "lookback":
@@ -557,6 +560,7 @@ def _counts(rows) -> str:
 
 
 SWEEPS = {"retry_window": [15, 30, 45, 60, 90, 120], "half_read": [0.3, 0.4, 0.5, 0.6, 0.7],
+          "own_half": [0.3, 0.4, 0.5, 0.6, 0.7],
           "served_all_unit": [0, 16, 32, 64, 128, 256], "lookback": [10, 15, 20, 25, 30],
           "lane_threads": [2, 4, 8, 12, 16, 64]}
 
@@ -569,20 +573,22 @@ def run_sweep(out: Path) -> str:
     res = {}
     for name, values in SWEEPS.items():
         lines += [f"## {name} (default {DEFAULTS[name]})", "",
-                  "| value | verdicts changed | changes named | false alarms | transitions |", "|---|---:|---|---|---|"]
+                  "| value | verdicts changed | details changed | changes named | false alarms | transitions |",
+                  "|---|---:|---:|---|---|---|"]
         for v in values:
             with threshold(name, v):
                 rows = {n: drive(ev, "full", cap) for n, (ev, cap) in sets.items()}
             flat = [r for n in sets for r in rows[n]]
             flat0 = [r for n in sets for r in base[n]]
             moved = collections.Counter((a["cause"], b["cause"]) for a, b in zip(flat0, flat) if a["cause"] != b["cause"])
+            detail = sum(a["cause"] == b["cause"] and a["detail"] != b["detail"] for a, b in zip(flat0, flat))
             ch = change_rows(flat)
             named = sum(outcome(r) == "named" for r in ch)
             fa, g = false_alarms(flat)
             tr = "; ".join(f"{a}→{b} {k}" for (a, b), k in moved.most_common(6)) or "-"
             mark = " (default)" if v == DEFAULTS[name] else ""
-            lines.append(f"| {v}{mark} | {sum(moved.values())} of {len(flat)} | {frac(named, len(ch))} | {frac(fa, g)} | {tr} |")
-            res[f"{name}={v}"] = {"moved": {f"{a}->{b}": k for (a, b), k in moved.items()},
+            lines.append(f"| {v}{mark} | {sum(moved.values())} of {len(flat)} | {detail} | {frac(named, len(ch))} | {frac(fa, g)} | {tr} |")
+            res[f"{name}={v}"] = {"moved": {f"{a}->{b}": k for (a, b), k in moved.items()}, "details_changed": detail,
                                   "by_set": {n: sum(a["cause"] != b["cause"] for a, b in zip(base[n], rows[n])) for n in sets}}
         lines.append("")
     _save(out, "sweep", res)
@@ -622,7 +628,10 @@ def map_prefixcash(kinds: list[str], where: str | None) -> str:
 def _segments(body: dict, with_tools: bool) -> list[tuple[str, str]]:
     from prefixcash.diagnose.calls import prompt_from_messages
     segs = [(m["role"], prompt_from_messages([m])) for m in body["messages"]]
+    # (the break is located by adding up words per segment: that holds only if this is its own rendering)
+    assert "\n".join(s for _, s in segs) == prompt_from_messages(body["messages"])
     if with_tools:
+        assert body["messages"][0]["role"] == "system"
         segs.insert(1, ("tools", "tools: " + json.dumps(body.get("tools") or [])))
     return segs
 
@@ -681,7 +690,7 @@ def _baseline_table(rows, ours) -> list[str]:
              "|---|---:|---|---|---|---|"]
     by = collections.defaultdict(list)
     for r, o in zip(rows, ours):
-        if r["label"] not in ("none", "first_write", "retry") and o["cause"] is not None:
+        if o in change_rows([o]):
             by[r["expected"]].append((r, o))
     for kind, pairs in sorted(by.items()):
         n = len(pairs)
