@@ -9,6 +9,8 @@
 
 - **Ledger schema 15 -> 16:** one column, `cache_write_12h_tokens`, added in place when a ledger is opened. Older rows leave it empty. **A ClickHouse table** needs it before the first OpenAI row whose usage splits its writes by retention arrives (docs/DATA.md has the `ALTER TABLE`). The JSONL and ClickHouse sinks send it only with a value.
 
+- **`import gateway` and copy rows that change:** a response logged (or copied) as a usage object alone, as the gateway event spec in #166 allows for a stream (its final usage), was read as no usage: the row came out with 0 prompt tokens and no real verdict. The usage is now read as the response's when it has output tokens (`completion_tokens` or `output_tokens`), so such a row gets its token counts, cost and verdict, the same as with the full response. A reply with input tokens only, such as Anthropic's count_tokens (`{"input_tokens": N}`), is no call's usage and is read as before. Re-importing such a log gives different rows. From #178, which `POST /api/v1/copies` replaced.
+
 **New:**
 
 - **A short FAQ in the README** (#184), which is also the PyPI page: whether Prefixwise stores your prompts, changes your requests or slows them down, whether you need a proxy, what happens if it fails, what trying it costs, and how it differs from your provider's cache numbers. The Ways in table gains a row for gateways in Rust, Go or another language (the copy intake, or the Rust edge crate).

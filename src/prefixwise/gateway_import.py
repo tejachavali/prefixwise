@@ -218,6 +218,10 @@ def entry_of(raw, where: str = "") -> dict | None:
         response = {}  # a failed call's error body may be text, or absent: it is still a failed request's row
     if not isinstance(body, dict) or not isinstance(response, dict) or start is None:
         return None
+    if "usage" not in response and ("completion_tokens" in response or "output_tokens" in response):
+        # A stream's final usage object, logged on its own (#166). Only one with output tokens: Anthropic's
+        # count_tokens reply, {"input_tokens": N}, is no call's usage and stays a response without one.
+        response = {"usage": response}
     from .pricing import usage_problem
     if usage_problem(response.get("usage")):  # (a count that is not one would forge the row's tokens and cost)
         return None
