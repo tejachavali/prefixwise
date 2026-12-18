@@ -435,7 +435,8 @@ CLIENT_TIMEOUT = float(os.environ.get("PREFIXWISE_CLIENT_TIMEOUT", "120"))
 # Upstream response headers relayed to the client: SDK retry hints, the
 # provider's request id (support tickets), and rate-limit state.
 RELAY_HEADERS = ("retry-after", "retry-after-ms", "x-should-retry", "x-request-id", "request-id",
-                 "x-models-etag")
+                 "x-models-etag", "x-gemini-service-tier")
+GEMINI_TIER_HEADER = "x-gemini-service-tier"  # the tier Google served a Gemini call on (STANDARD, flex, priority)
 RELAY_PREFIXES = ("x-ratelimit-", "anthropic-ratelimit-", "x-codex-")
 
 
@@ -445,6 +446,27 @@ def relay_error_headers(exc) -> dict[str, str]:
     if nofollow.redirect_note(exc):
         return {"x-should-retry": "false"}
     return relay_headers(exc.headers)
+
+
+def gemini_tier(usage: dict, headers) -> dict:
+    """A Gemini call's usage, with the tier Google served it on when its response header names flex or priority
+    and its usageMetadata names none: the price table holds standard rates only, so such a call is left unpriced
+    (pricing.gemini_unpriced), as the LiteLLM callback leaves it (#228). The usage's own serviceTier wins; STANDARD
+    (or default) is no tier to note."""
+    return with_gemini_tier(usage, next((v for k, v in (headers or {}).items()
+                                         if str(k).lower() == GEMINI_TIER_HEADER), None))
+
+
+def with_gemini_tier(usage, tier) -> dict:
+    """The one rule for a Gemini call's tier, here and in the LiteLLM callback (which has LiteLLM's reading of the
+    same header): flex or priority, any case, is noted as the usage's serviceTier when the usage names none, so the
+    call is left unpriced (pricing.gemini_unpriced). STANDARD or default, a non-string, or a usage with its own
+    serviceTier: the usage as it is."""
+    tier = tier.strip().lower() if isinstance(tier, str) else ""
+    if not tier or tier in ("standard", "default") or not isinstance(usage, dict) \
+            or gemini_field(usage, "serviceTier") is not None:
+        return usage
+    return {**usage, "serviceTier": tier}
 
 
 def relay_headers(headers) -> dict[str, str]:
@@ -1786,6 +1808,8 @@ class PrefixwiseProxy:
         provider = ctx["provider"]
         # (Gemini: the response's usageMetadata; a streamed answer's, from its last chunk that carries one)
         usage = gemini_response(payload)["usage"] if provider == "gemini" else payload.get("usage") or {}
+        if provider == "gemini":
+            usage = gemini_tier(usage, ctx.get("upstream_headers"))
         prompt_tokens, cached = normalize_usage(provider, usage)
         # Fingerprint what the provider actually received: with a fix on,
         # that is the rewritten request, not the client's original; for a thread's continue request,
@@ -2205,6 +2229,7 @@ class PrefixwiseProxy:
             self.record_failure(ctx, status, payload)
             return {"request_id": ctx["request_id"], "status": status, "cause": None,
                     "response": payload, "upstream_headers": upstream_headers}, None
+        ctx.setdefault("upstream_headers", upstream_headers)  # (Gemini's service tier is read from them)
         result, entry = self.finalize_safely(ctx, status, payload)
         result["upstream_headers"] = upstream_headers
         return result, entry

@@ -1114,11 +1114,10 @@ class PrefixwiseCallback(_Base):
             payload["modelVersion"] = str(served)
         if rid:
             payload["responseId"] = str(rid)
-        usage_meta = payload["usageMetadata"]
-        tier = response.get("service_tier")  # LiteLLM's reading of Google's x-gemini-service-tier header
-        if gemini_field(usage_meta, "serviceTier") is None and isinstance(tier, str) \
-                and tier not in ("default", "standard"):
-            usage_meta["serviceTier"] = tier  # flex or priority: the price table holds standard rates only
+        # LiteLLM's reading of Google's x-gemini-service-tier header: flex or priority is noted, as the proxy notes the
+        # header (proxy.with_gemini_tier): the price table holds standard rates only.
+        from .proxy import with_gemini_tier
+        payload["usageMetadata"] = with_gemini_tier(payload["usageMetadata"], response.get("service_tier"))
         named, location = _gemini_url((kwargs.get("litellm_params") or {}).get("api_base"))
         model = named or model
         location = location if provider != "gemini" else None  # the Gemini API has no location
