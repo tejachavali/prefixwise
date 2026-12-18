@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**New:**
+
+- **A short FAQ in the README** (#184), which is also the PyPI page: whether Prefixwise stores your prompts, changes your requests or slows them down, whether you need a proxy, what happens if it fails, what trying it costs, and how it differs from your provider's cache numbers. The Ways in table gains a row for gateways in Rust, Go or another language (the copy intake, or the Rust edge crate).
+
 **Changed:**
 
 - **When to turn on `canonical_tools` on Anthropic** (#231): the GUIDE says to turn it on between conversations, not during one. Anthropic checks that `system`, `tools` and earlier messages have not changed since a thinking block was produced (its docs, read 2026-11-30; Claude Fable 5.2 and Mythos 5.2 refuse a change with a 400), and a conversation with thinking blocks under way when the fix is turned on has its tools reordered under them. A restart with the same fixes is safe, and a test now holds that. Not yet checked live on Fable 5.2.
