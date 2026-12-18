@@ -586,7 +586,9 @@ class PriceTable:
         lifetime written: "5m" or "1h" (Anthropic; "5m" on a row with one write rate, as OpenAI's, gives that
         rate), "30m" or "12h" (OpenAI; a row without a 12-hour rate gives its 30-minute one, as its 12-hour
         writes are priced), or None for a write count whose lifetime the usage
-        does not give (the row's single write rate, else its 5-minute rate). A row with no such rate gives None:
+        does not give (the row's single write rate, else its 5-minute rate; the collector prices a Claude count
+        at the 1-hour rate when every marker asked for "ttl": "1h", #247, so pass "1h" to match the ledger on
+        those rows). A row with no such rate gives None:
         "30m" on a Claude row, "1h" on an OpenAI one. Only
         "cache_write" takes a lifetime. ValueError for any other kind or lifetime."""
         if kind not in self.RATE_KINDS:

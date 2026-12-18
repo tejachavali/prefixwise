@@ -281,7 +281,7 @@ prices.rate("gpt-5.6-terra", "cache_read")                        # 0.2
 - `lifetime` (`cache_write` only):
   - `"5m"` or `"1h"`: Anthropic's. `"5m"` on a row with one write rate (an OpenAI row) gives that rate, its 30-minute one, not `None`;
   - `"30m"` or `"12h"`: OpenAI's (a row without a 12-hour rate gives its 30-minute one);
-  - `None`: a write count whose lifetime the usage doesn't give. It's priced at the row's single write rate, else its 5-minute rate, as through an OpenAI-compatible gateway.
+  - `None`: a write count whose lifetime the usage doesn't give. It's priced at the row's single write rate, else its 5-minute rate, as through an OpenAI-compatible gateway. The collector prices such a count from Claude at the 1-hour rate when every `cache_control` marker the request sent asked for `"ttl": "1h"` (#247), so pass `"1h"` to match the ledger on those rows; with mixed markers it stays at the 5-minute rate.
 - **A rate the row doesn't have:** you get `None` (`"30m"` on a Claude row, `"1h"` on an OpenAI one).
 - **Errors:** another kind or lifetime raises `ValueError`.
 
