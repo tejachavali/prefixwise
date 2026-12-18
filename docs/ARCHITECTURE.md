@@ -1,6 +1,6 @@
 # Prefixwise architecture
 
-How Prefixwise is built today (`main` after 0.17.0, December 2026): the parts, how a request flows through
+How Prefixwise is built today (`main` after 0.19.0, December 2026): the parts, how a request flows through
 them, where data lives, and the rules every part keeps. For why it was designed this way, the
 original research is in [DESIGN.md](DESIGN.md) (kept as written); the detailed designs are
 [DATA.md](DATA.md) (data and metrics), [API.md](API.md), [ENGINES.md](ENGINES.md) (vLLM and
@@ -221,9 +221,10 @@ sequenceDiagram
 | `lifetime.py` | observed cache lifetimes, learned per provider and model where none is stated |
 | `compaction.py` | what a history edit cost: the tokens rewritten before the edit because of where the breakpoints were, and whether a compaction paid back |
 | `pricing.py` + `prices.json` | dated price table (provider pages, with source and date); unknown rate means no dollar figure, never an invented one |
-| `ledger.py` | SQLite (schema 15): `entries` (one row per request) and `tasks` (outcomes); migrates in place |
+| `ledger.py` | SQLite (schema 16): `entries` (one row per request) and `tasks` (outcomes); migrates in place |
 | `metrics.py` | every metric defined once; the CLI, API and export all call `query` |
 | `findings.py` | the plain-English report: what the cache did, what the waste cost, the fix for each cause |
+| `html_report.py` | `prefixwise report --html`: the report as one self-contained page (totals, where the money went, causes, fixes, the costliest sessions turn by turn); it fetches nothing and runs no script, and embeds the report's JSON |
 | `explain.py` | `prefixwise explain`: the fingerprinting and classifier on saved request bodies, offline |
 | `api.py` | `/api/v1`: summary, breakdowns, time series, request rows, session turns, findings, fixes, prices, the metric catalog, explain, tasks, ingest |
 | `prom.py`, `otel.py` | Prometheus exposition with bounded labels; OpenTelemetry GenAI spans with `prefixwise.cache.*` |
@@ -439,7 +440,7 @@ other way for a Rust gateway: it fingerprints nothing, and posts a copy of each 
 
 ## How it is checked
 
-- **Tests** (`tests/`, about 5,000): every cause and sub-reason, every no-claim case found in
+- **Tests** (`tests/`, about 5,500): every cause and sub-reason, every no-claim case found in
   review, the real OpenAI, Anthropic and LiteLLM clients against the mock server, KV events
   over real ZMQ sockets with each engine's own wire structs, OpenTelemetry against an in-memory
   exporter and an end-to-end OTLP collector. CI runs them on Python 3.10 to 3.13, plus a Docker
