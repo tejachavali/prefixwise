@@ -1194,34 +1194,55 @@ class PrefixwiseProxy:
         # it can be compared. Every other conversation is hashed as it always was.
         self._thread_conversations: dict[tuple, float] = _SessionMap(MAX_SESSIONS)
         # Compaction summaries seen, by (session, model, summary digest): the first request that carries one is
-        # its conversation's compaction (_compacted, #235).
-        self._summaries_seen: dict[tuple, bool] = _SessionMap(MAX_SESSIONS)
+        # its conversation's compaction (_compacted, #235). None once a request that carries it was answered; until
+        # then the requests in flight that carry it, with when each was sent ({request id: time}).
+        self._summaries_seen: dict[tuple, dict[str, float] | None] = _SessionMap(MAX_SESSIONS)
 
-    def _compacted(self, state_session: str, body: dict) -> list[tuple]:
-        """The compaction summaries this request is the first to carry, read from the request itself (#235): any
+    def _compacted(self, state_session: str, body: dict, request_id: str) -> list[tuple]:
+        """The compaction summaries this request carries as a compaction, read from the request itself (#235): any
         means the request is its conversation's compaction. It carries a compaction summary (Claude Code's or
-        Codex's, compaction_summaries) not seen before in this session and model. Every later request carries the
-        same summary and is no compaction. A request first seen with a summary after this edge started (a restart
-        mid-conversation) is taken for one: it has no earlier turn here to be compared with either. If the request
-        fails, record_failure forgets them (_forget_summaries), so the client's retry is the compaction."""
+        Codex's, compaction_summaries) that no answered request in this session and model has carried. Every later
+        request carries the same summary and is no compaction once one that carries it was answered. Until then a
+        request that carries it is the compaction too: a client's retry sent while the first is still in flight (it
+        timed out waiting) is the same compaction sent again, not a history edit. If a request fails upstream,
+        record_failure lets go of it (_settle_summaries), so the retry after a 529 is the compaction as well. A
+        carrier not settled within UPSTREAM_TIMEOUT of its send is taken as answered. A request first seen with a
+        summary after this edge started (a restart mid-conversation) is taken for one: it has no earlier turn here
+        to be compared with either."""
         digests = compaction_summaries(body)
         if not digests:
             return []
         model = _storable(str(body.get("model", "unknown")))
-        new = []
+        now = self.clock.time()
+        mine = []
         with self._lock:
             for d in digests:
                 key = (state_session, model, d)
-                if key not in self._summaries_seen:
-                    new.append(key)
-                self._summaries_seen[key] = True
-        return new
+                flying = self._summaries_seen.get(key, {})
+                if flying is not None and any(now - t > UPSTREAM_TIMEOUT for t in flying.values()):
+                    flying = None  # a carrier never settled: no longer in flight, so taken as answered
+                if flying is not None:
+                    flying[request_id] = now
+                    mine.append(key)
+                self._summaries_seen[key] = flying
+        return mine
 
-    def _forget_summaries(self, ctx: dict) -> None:
-        """A failed request's compaction summaries are not seen (a 529 on the compaction request, then the
-        retry): forgotten, so the retry is judged the compaction, not a history edit (#235). Call with the lock."""
+    def _settle_summaries(self, ctx: dict, answered: bool) -> None:
+        """The request that carried compaction summaries as a compaction (_compacted) is over. Answered, they are
+        seen, and every later request that carries them is no compaction. Failed upstream (a 529 on the compaction
+        request, then the retry), it no longer carries them: once no other request in flight does, they are
+        forgotten, so the retry is judged the compaction, not a history edit (#235). Call with the lock."""
+        rid = ctx.get("request_id")
         for key in ctx.get("summaries_first") or ():
-            self._summaries_seen.pop(key, None)
+            flying = self._summaries_seen.get(key)
+            if flying is None:  # answered already (or let go: no longer remembered)
+                continue
+            if answered:
+                self._summaries_seen[key] = None
+            else:
+                flying.pop(rid, None)
+                if not flying:
+                    self._summaries_seen.pop(key, None)
 
     def _row_time(self, ctx: dict) -> dict:
         """The row's time, as the collector's `at`: the response's own end on a replay's clock; nothing (now)
@@ -1659,7 +1680,8 @@ class PrefixwiseProxy:
                                        else apply_fixes(forward_body, self.fixes))
         compaction = bool(body.get("prefixwise_compaction_event", False)) \
             or headers.get("x-prefixwise-compaction-event") in ("1", "true")
-        summaries_first = self._compacted(state_session, body)  # (always: it remembers the summaries)
+        request_id = str(uuid.uuid4())
+        summaries_first = self._compacted(state_session, body, request_id)  # (always: it remembers the summaries)
         compaction = bool(summaries_first) or compaction
         lane = (state_session, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
         # What is judged: the request as sent, except a thread's continue request, which is judged as
@@ -1754,7 +1776,6 @@ class PrefixwiseProxy:
                     fixes_applied = [*fixes_applied, "auto_breakpoints"]
                     facts = body_facts(provider, forward_body, model=facts.model, credential=credential,
                                        hmac_key=hmac_key)
-        request_id = str(uuid.uuid4())
         facts.sent_at = sent
         if facts.prefix_key:
             with self._lock:
@@ -1797,7 +1818,7 @@ class PrefixwiseProxy:
             # this turn, so the classifier can tell COMPACTION_REWRITE from
             # HISTORY_EDIT. Never forwarded.
             "compaction_event": compaction,  # (the client's flag, or a summary read from the request: _compacted)
-            "summaries_first": summaries_first,  # forgotten if this request fails (record_failure)
+            "summaries_first": summaries_first,  # seen once answered, let go if it fails (_settle_summaries)
             "stream": bool(body.get("stream")),
             "t0": t0,  # for latency and Prefixwise's own overhead
             "fixes_applied": fixes_applied,
@@ -1956,6 +1977,7 @@ class PrefixwiseProxy:
         result, entry = self.collector.ingest(rec, **self._row_time(ctx))
         with self._lock:
             self._release_prefix(ctx, done_session=ctx["state_session"])
+            self._settle_summaries(ctx, answered=status < 400)
         self._keep_thread_turn(ctx, status, payload)  # (the store has its own lock)
         result["response"] = payload
         if self.spans is not None:  # never raises
@@ -2131,7 +2153,9 @@ class PrefixwiseProxy:
             return
         with self._lock:
             self._release_prefix(ctx)
-            self._forget_summaries(ctx)
+            # Only a failure upstream (an error status, an error event, a stream or connection cut off) lets its
+            # compaction summaries go. A 200 Prefixwise could not record (not_recorded) was answered: they stay seen.
+            self._settle_summaries(ctx, answered=status < 400 and error == "not_recorded")
         entry = None
         try:
             entry = self.collector.ingest_failure(rec, **self._row_time(ctx))

@@ -361,3 +361,55 @@ fn a_shed_record_reads_only_the_answer_and_the_headers() {
         (None, Some("overloaded_error"))
     );
 }
+
+/// A request carrying Claude Code's compaction summary, as bytes (so `sent` keeps what it read for the build).
+fn summary_turn(i: usize, status: u16) -> (Request, Turn) {
+    let body = Bytes::from(
+        "{\"model\":\"claude-haiku-5-5\",\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":\"This session \
+         is being continued from a previous conversation that ran out of context. Summary: fixed the parser.\"}]}",
+    );
+    let answer = if status < 400 {
+        Bytes::from_static(ANSWER)
+    } else {
+        Bytes::from_static(
+            b"{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}",
+        )
+    };
+    let rid = format!("req-{i}");
+    let req = Request::new(
+        Provider::Anthropic,
+        Api::Chat,
+        body.clone(),
+        100.0 + i as f64,
+        &rid,
+    )
+    .header("x-prefixwise-session-id", "conv-1");
+    let mut t = Turn::new(
+        Provider::Anthropic,
+        Api::Chat,
+        body,
+        Response::new(status, answer),
+        100.0 + i as f64,
+        101.0 + i as f64,
+    )
+    .header("x-prefixwise-session-id", "conv-1");
+    t.request_id = Some(rid);
+    (req, t)
+}
+
+#[test]
+fn a_compaction_retried_while_the_first_is_in_flight_is_the_compaction_too() {
+    // From the review of #358: the client timed out and sent the compaction request again before the first one's
+    // 529 came back. The retry, judged at its send (its body kept from `sent`), is the compaction, not a history
+    // edit; once it is answered the next request is not.
+    let r = fixed();
+    let (first_req, first) = summary_turn(1, 529);
+    let (retry_req, retry) = summary_turn(2, 200);
+    r.sent(&first_req);
+    r.sent(&retry_req);
+    assert!(r.build(&first).compaction_event);
+    assert!(r.build(&retry).compaction_event);
+    let (next_req, next) = summary_turn(3, 200);
+    r.sent(&next_req);
+    assert!(!r.build(&next).compaction_event);
+}

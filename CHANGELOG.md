@@ -35,6 +35,7 @@
   - **What it looks for:** the summary each agent puts into the conversation, from their published code. Claude Code (read in its published builds 1.0.0, 2.0.0, 2.1.0 and 2.1.347) uses a user message that begins "This session is being continued from a previous conversation that ran out of context." Codex uses a user message that begins with its summary prefix, or, compacted by OpenAI's server, a `compaction` input item.
   - **Which request is the compaction:** the first request that carries a given summary, in its session and model. The requests after it carry the same summary and are compared as usual.
   - **What changes:** such a turn is `compaction_rewrite` (expected, not waste) instead of `history_edit`.
+  - **A retry:** the compaction request sent again is the compaction too, whether the first failed upstream (an error status, an error event, a stream or connection cut off) or is still in flight when the client times out and retries: a summary is a compaction on each request that carries it until one of them is answered. A 200 Prefixwise could not record (`not_recorded`) counts as answered, so the next request is not a compaction again. A request in flight that is never settled counts as answered after the upstream timeout (10 minutes).
   - **What is kept:** only a digest of each summary, per session and model, in memory, bounded like the other per-session state.
   - **The Rust edge crate** does the same (four new conformance fixtures).
 

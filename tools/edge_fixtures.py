@@ -724,14 +724,15 @@ def corpus() -> list[dict]:
 
 
 def seq_turn(n: int, session: str, system, *, write=2400, read=0, status=200, tools=None, message="go",
-             headers=None) -> dict:
+             headers=None, payload=None) -> dict:
     """Turn n of a sequence: an Anthropic request in `session` with this system prompt (a marker on it, so a write
     ends inside tools and system), and its answer."""
     body = {"model": "claude-sonnet-5-5", "max_tokens": 64, "tools": tools if tools is not None else TOOLS,
             "system": [{"type": "text", "text": system, "cache_control": CC}],
             "messages": [{"role": "user", "content": message}]}
-    payload = (anthropic_payload(msg_id=f"msg_{n}", inp=10, read=read, write=write) if status < 400 else
-               {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
+    if payload is None:
+        payload = (anthropic_payload(msg_id=f"msg_{n}", inp=10, read=read, write=write) if status < 400 else
+                   {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
     return {"provider": "anthropic", "api": "chat", "body": body, "status": status, "payload": payload,
             "request_id": f"00000000-0000-4000-8000-{n:012d}",
             "headers": headers or {"x-api-key": "sk-ant-test-0001", "x-prefixwise-session-id": session}}
@@ -791,6 +792,21 @@ def sequences() -> list[dict]:
                    seq_turn(3, "s1", SYS, read=2400, message=CC_SUMMARY)],
          "events": [["send", 0, T], ["done", 0, T + 1], ["send", 1, T + 3], ["done", 1, T + 5],
                     ["send", 2, T + 10], ["done", 2, T + 11]]},
+        {"name": "compaction_retried_in_flight", "about": "the client times out and sends the compaction request "
+                                                          "again while the first is still in flight; the first then "
+                                                          "fails (529): the retry, judged before that failure, is "
+                                                          "the compaction too, not a history edit; the next request "
+                                                          "is not (#235)",
+         "turns": [seq_turn(1, "s1", SYS, status=529, message=CC_SUMMARY), seq_turn(2, "s1", SYS, message=CC_SUMMARY),
+                   seq_turn(3, "s1", SYS, read=2400, message=CC_SUMMARY)],
+         "events": [["send", 0, T], ["send", 1, T + 30], ["done", 0, T + 31], ["done", 1, T + 33],
+                    ["send", 2, T + 40], ["done", 2, T + 41]]},
+        {"name": "compaction_unrecorded", "about": "the compaction request is answered (200) but its answer cannot be "
+                                                   "read (not_recorded): no failure upstream, so its summary stays "
+                                                   "seen and the next request is no compaction (#235)",
+         "turns": [seq_turn(1, "s1", SYS, message=CC_SUMMARY, payload=["not", "an", "object"]),
+                   seq_turn(2, "s1", SYS, read=2400, message=CC_SUMMARY)],
+         "events": [["send", 0, T], ["done", 0, T + 2], ["send", 1, T + 10], ["done", 1, T + 11]]},
         {"name": "after_the_fact", "about": "calls recorded only when they end, as prefixwise.wrap and the LiteLLM "
                                             "callback record them: judged at their end, timed from their send; "
                                             "the second overlaps the first and is not a fanout",
