@@ -778,6 +778,13 @@ def no_waste_line(f: dict) -> str:
     return text + _expiry_note(f, f["summary"])
 
 
+def expected_details(e: dict) -> list[tuple[str, str | None]]:
+    """The detail lines under one expected cause, each with its advice (DETAIL_FIX) or None: one wording for
+    `prefixwise report` and the HTML page alike."""
+    return [(f"{d['requests']} x {e['what'].split(':')[0]}: {d['what']}.", DETAIL_FIX.get(d["detail"]))
+            for d in e.get("details") or [] if isinstance(d, dict)]
+
+
 def unexplained_share(ledger, since: float | None = None, until: float | None = None) -> dict | None:
     """The misses whose cause is not known, as a share of all misses and of the prompt tokens the
     misses left uncached; None when there are none.
@@ -990,10 +997,10 @@ f"{n:,} request{'' if n == 1 else 's'} on {m} (recorded before the table of {sin
         parts = [f"{e['requests']:,} x {e['what']}{_missed(e, s.get('cost_usd'))}" for e in f["expected"][:4]]
         lines.append("Expected misses (not waste): " + "; ".join(parts) + ".")
         for e in f["expected"]:
-            for d in e.get("details") or []:
-                lines.append(f"  {d['requests']} x {e['what'].split(':')[0]}: {d['what']}.")
-                if d["detail"] in DETAIL_FIX:
-                    lines.append(f"     Fix: {DETAIL_FIX[d['detail']]}")
+            for line, fix in expected_details(e):
+                lines.append(f"  {line}")
+                if fix:
+                    lines.append(f"     Fix: {fix}")
     expiry_groups = f.get("expiry_waits") or []
     if expiry_groups:
         parts = []

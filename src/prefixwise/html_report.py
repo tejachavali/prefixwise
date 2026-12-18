@@ -156,7 +156,7 @@ def _waits(f: dict) -> str:
 
 
 def _causes(f: dict, command: str = "serve") -> str:
-    from .findings import DETAIL_FIX
+    from .findings import DETAIL_FIX, expected_details
     from .fixes import FIX_WHERE
 
     waste, expected = f.get("waste") or [], f.get("expected") or []
@@ -207,6 +207,10 @@ def _causes(f: dict, command: str = "serve") -> str:
             out.append(f'<tr><td><code>{_e(c["cause"])}</code></td><td>{_e(c.get("what"))}</td>'
                        f'<td class="n">{_int(c.get("requests"))}</td><td class="n">{_int(c.get("missed_tokens"))}</td>'
                        f'<td class="n">{_usd(cost) if cost and cost >= 0.00005 else "-"}</td></tr>')
+            # the text report's detail lines and their advice, in the same words
+            for line, fix in expected_details(c):
+                out.append(f'<tr class="detail"><td></td><td colspan="4">{_e(line)}'
+                           + (f'<p class="fix"><b>Fix</b>: {_e(fix)}</p>' if fix else "") + "</td></tr>")
         out.append("</tbody></table>")
     out.append(_waits(f))
     out.append("</section>")

@@ -292,3 +292,30 @@ def test_a_detail_with_advice_gives_it_on_the_page_as_in_the_text(tmp_path):
     # A detail with no advice of its own adds no line.
     f["waste"][0]["details"] = [{"detail": "not_a_detail", "requests": 2, "what": "x"}]
     assert "For those:" not in _causes(f)
+
+
+def test_an_expected_cause_gives_its_details_and_their_fixes_on_the_page_as_in_the_text(tmp_path):
+    """From the review of #279: the text report prints each detail under an expected cause, with its fix
+    (findings.DETAIL_FIX); the page's Expected table gave neither. That is where volatile_prefix_at_start,
+    wait_outlasted_cache and session_header_dropped show up."""
+    from prefixwise.findings import DETAIL_FIX, findings, render as render_text
+    from prefixwise.html_report import _causes, _e
+
+    path = str(tmp_path / "l.db")
+    _openai_turns(path)
+    f = findings(Ledger(path))
+    first = next(e for e in f["expected"] if e["cause"] == "first_write")
+    detail = "volatile_prefix_at_start"
+    first["details"] = [{"detail": detail, "requests": 1, "what": "the <system> prompt starts with a date & time"}]
+    text = render_text(f).splitlines()
+    line = f"1 x {first['what'].split(':')[0]}: the <system> prompt starts with a date & time."
+    assert f"  {line}" in text and f"     Fix: {DETAIL_FIX[detail]}" in text
+    # The page's own Expected section, not the text report it also carries; escaped like every other string.
+    page = _causes(f)
+    expected = page[page.index("<h3>Expected</h3>"):]
+    assert _e(line) in expected and "<system>" not in page
+    assert f"<b>Fix</b>: {_e(DETAIL_FIX[detail])}" in expected
+    # A detail with no advice of its own gives its line and no fix.
+    first["details"] = [{"detail": "not_a_detail", "requests": 1, "what": "x"}]
+    expected = _causes(f)[_causes(f).index("<h3>Expected</h3>"):]
+    assert "1 x " in expected and "<b>Fix</b>" not in expected
