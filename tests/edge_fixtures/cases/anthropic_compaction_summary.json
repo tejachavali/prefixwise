@@ -1,0 +1,226 @@
+{
+ "name": "anthropic_compaction_summary",
+ "about": "Claude Code's compaction summary opens the conversation: a compaction, with no flag (#235)",
+ "input": {
+  "provider": "anthropic",
+  "api": "chat",
+  "body": {
+   "model": "claude-sonnet-5-5",
+   "max_tokens": 1024,
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary:\n1. Fixed the bug in the parser."
+      }
+     ]
+    }
+   ]
+  },
+  "headers": {
+   "x-api-key": "sk-ant-test-0001",
+   "x-prefixwise-session-id": "cc-1"
+  },
+  "status": 200,
+  "payload": {
+   "id": "msg_01",
+   "type": "message",
+   "role": "assistant",
+   "model": "claude-sonnet-5-5",
+   "content": [
+    {
+     "type": "text",
+     "text": "ok"
+    }
+   ],
+   "stop_reason": "end_turn",
+   "usage": {
+    "input_tokens": 12,
+    "cache_creation_input_tokens": 2000,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 40
+   }
+  },
+  "hmac_key": "prefixwise-conformance-key",
+  "segment_salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "segment_salt_id": "c0ffee00c0ffee00",
+  "edge": "prefixwise-conformance/1.0",
+  "request_id": "00000000-0000-4000-8000-000000000001",
+  "sent_at": 1765432100.125,
+  "done_at": 1765432103.5,
+  "latency_ms": 3375.0,
+  "stream": null
+ },
+ "expected": {
+  "blocks": [
+   [
+    "messages",
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary:\n1. Fixed the bug in the parser."
+      }
+     ]
+    }
+   ]
+  ],
+  "fingerprints": [
+   {
+    "role": "messages",
+    "index": 0,
+    "raw": "d0781711d39e2e6b85fbf9863cb2cb4cc977949188449737d7ba8cd341f1f30b",
+    "canonical": "d8abb7f37a55a3bd046ae1986d0318daa1ca9dd2ef2fc79bc8370b7bed17cf29",
+    "masked": "ff4b70a02590eb169191e143abffff418d031d085345d722546dace2354cc3a9",
+    "byte_length": 255,
+    "hmac": true,
+    "volatile": [
+     "number"
+    ],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "d41e973d85fbaa94f9a4ff79f315ac808d07f8b273d3446c47c0ff2f9811831a",
+    "segments": "",
+    "head": "",
+    "first_at": ""
+   }
+  ],
+  "facts": {
+   "provider": "anthropic",
+   "model": "claude-sonnet-5-5",
+   "prefix_key": null,
+   "prefix_key_canonical": null,
+   "prefix_key_masked": null,
+   "prefix_key_masked_time": null,
+   "prefix_key_masked_id": null,
+   "sys_end": 0,
+   "breakpoints": [],
+   "n_pos": 1,
+   "msgs": [
+    "d0781711d39e2e6b"
+   ],
+   "nothink": [
+    "ed21d11669510a5c"
+   ],
+   "had_thinking": false,
+   "all_1h": false,
+   "server_tools": false,
+   "cache_key": null,
+   "sent_at": 1765432100.125,
+   "done_at": 1765432103.5,
+   "write_5m": 2000,
+   "write_1h": 0,
+   "cache_write": 2000,
+   "prompt_tokens": 2012,
+   "completion_tokens": 40,
+   "fanout_age": null,
+   "shared_age": null,
+   "shared_write_pos": null,
+   "volatile_shared_age": null,
+   "volatile_shared_wrote": false,
+   "volatile_shared_kind": null,
+   "session_unprotected": false,
+   "no_prefix_cache": false,
+   "continuation": false,
+   "instructions": false,
+   "waited_on": "message",
+   "wait_tool": null
+  },
+  "record": {
+   "provider": "anthropic",
+   "api": "chat",
+   "model": "claude-sonnet-5-5",
+   "session_id": "cc-1",
+   "agent_id": "proxy",
+   "request_id": "00000000-0000-4000-8000-000000000001",
+   "task_id": null,
+   "session_is_user": false,
+   "fork_of": null,
+   "compaction_event": true,
+   "stream": false,
+   "previous_response_id": null,
+   "blocks": [
+    {
+     "role": "messages",
+     "index": 0,
+     "raw": "d0781711d39e2e6b85fbf9863cb2cb4cc977949188449737d7ba8cd341f1f30b",
+     "canonical": "d8abb7f37a55a3bd046ae1986d0318daa1ca9dd2ef2fc79bc8370b7bed17cf29",
+     "masked": "ff4b70a02590eb169191e143abffff418d031d085345d722546dace2354cc3a9",
+     "byte_length": 255,
+     "hmac": true,
+     "volatile": [
+      "number",
+      "unspaced:d41e973d85fbaa94f9a4ff79f315ac808d07f8b273d3446c47c0ff2f9811831a",
+      "waited:message",
+      "edge:prefixwise-conformance/1.0"
+     ],
+     "token_estimate": null
+    }
+   ],
+   "params": {},
+   "has_breakpoint": false,
+   "ttl_seconds": 300.0,
+   "facts": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "prefix_key": null,
+    "prefix_key_canonical": null,
+    "prefix_key_masked": null,
+    "prefix_key_masked_time": null,
+    "prefix_key_masked_id": null,
+    "sys_end": 0,
+    "breakpoints": [],
+    "n_pos": 1,
+    "msgs": [
+     "d0781711d39e2e6b"
+    ],
+    "nothink": [
+     "ed21d11669510a5c"
+    ],
+    "had_thinking": false,
+    "all_1h": false,
+    "server_tools": false,
+    "cache_key": null,
+    "sent_at": 1765432100.125,
+    "done_at": 1765432103.5,
+    "write_5m": 2000,
+    "write_1h": 0,
+    "cache_write": 2000,
+    "prompt_tokens": 2012,
+    "completion_tokens": 40,
+    "fanout_age": null,
+    "shared_age": null,
+    "shared_write_pos": null,
+    "volatile_shared_age": null,
+    "volatile_shared_wrote": false,
+    "volatile_shared_kind": null
+   },
+   "fixes_applied": [],
+   "sent_at": 1765432100.125,
+   "engine": null,
+   "engine_caches": 1,
+   "engine_verdict": null,
+   "engine_block": null,
+   "status": 200,
+   "error": null,
+   "usage": {
+    "input_tokens": 12,
+    "cache_creation_input_tokens": 2000,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 40
+   },
+   "response_model": "claude-sonnet-5-5",
+   "response_id": "msg_01",
+   "native_reason": null,
+   "latency_ms": 3375.0,
+   "overhead_ms": null,
+   "done_at": 1765432103.5,
+   "version": 1
+  },
+  "wire": "{\"provider\": \"anthropic\", \"api\": \"chat\", \"model\": \"claude-sonnet-5-5\", \"session_id\": \"cc-1\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000001\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": true, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"messages\", \"index\": 0, \"raw\": \"d0781711d39e2e6b85fbf9863cb2cb4cc977949188449737d7ba8cd341f1f30b\", \"canonical\": \"d8abb7f37a55a3bd046ae1986d0318daa1ca9dd2ef2fc79bc8370b7bed17cf29\", \"masked\": \"ff4b70a02590eb169191e143abffff418d031d085345d722546dace2354cc3a9\", \"byte_length\": 255, \"hmac\": true, \"volatile\": [\"number\", \"unspaced:d41e973d85fbaa94f9a4ff79f315ac808d07f8b273d3446c47c0ff2f9811831a\", \"waited:message\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}], \"params\": {}, \"has_breakpoint\": false, \"ttl_seconds\": 300.0, \"facts\": {\"provider\": \"anthropic\", \"model\": \"claude-sonnet-5-5\", \"prefix_key\": null, \"prefix_key_canonical\": null, \"prefix_key_masked\": null, \"prefix_key_masked_time\": null, \"prefix_key_masked_id\": null, \"sys_end\": 0, \"breakpoints\": [], \"n_pos\": 1, \"msgs\": [\"d0781711d39e2e6b\"], \"nothink\": [\"ed21d11669510a5c\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": false, \"cache_key\": null, \"sent_at\": 1765432100.125, \"done_at\": 1765432103.5, \"write_5m\": 2000, \"write_1h\": 0, \"cache_write\": 2000, \"prompt_tokens\": 2012, \"completion_tokens\": 40, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432100.125, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 12, \"cache_creation_input_tokens\": 2000, \"cache_read_input_tokens\": 0, \"output_tokens\": 40}, \"response_model\": \"claude-sonnet-5-5\", \"response_id\": \"msg_01\", \"native_reason\": null, \"latency_ms\": 3375.0, \"overhead_ms\": null, \"done_at\": 1765432103.5, \"version\": 1}"
+ }
+}

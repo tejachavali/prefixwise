@@ -181,7 +181,8 @@ struct Prepared {
     session_is_user: bool,
     task_id: Option<String>,
     agent_id: String,
-    compaction: bool,
+    /// The client's own compaction flag (the summaries it carries are judged at the build: Recorder::compacted).
+    flagged: bool,
     forward: Value,
     thread: Option<String>,
     judge_body: Option<Value>,
@@ -214,11 +215,30 @@ struct Parsed {
     bytes: usize,
 }
 
+/// A compaction summary seen (`PrefixwiseProxy._summaries_seen`): a request that carries it was answered, or not yet,
+/// and these requests in flight carry it, with when each was sent.
+#[derive(Clone, Debug)]
+enum Summary {
+    /// When a request that carries it was first answered (its turn's end).
+    Answered(f64),
+    Flying(Vec<(String, f64)>),
+}
+
+/// `proxy.UPSTREAM_TIMEOUT`: a request that carries a compaction summary and is not settled this long after it was
+/// sent is no longer in flight, and taken as answered.
+const UPSTREAM_TIMEOUT: f64 = 600.0;
+
 /// What the edge remembers across turns: its prefixes (crate::prefixes), and the requests sent and not yet built
 /// (at most MAX_PREFIXES; a turn whose entry went is judged as sent when it completed).
 #[derive(Debug, Default)]
 struct State {
     prefixes: Prefixes,
+    /// Compaction summaries seen (`session\x1fmodel\x1fdigest`): answered, or the requests in flight that carry
+    /// them as their conversation's compaction (`Recorder::compacted`).
+    summaries: Recent<Summary>,
+    /// The summary keys each request carries as a compaction: seen once it is answered, let go if it fails upstream
+    /// (`Recorder::settle_summaries`).
+    summaries_first: Recent<Vec<String>>,
     pending: Recent<Pending>,
     /// The bytes of the bodies kept in `pending`.
     parsed_bytes: usize,
@@ -243,6 +263,66 @@ impl State {
             }
         }
     }
+}
+
+/// What Claude Code puts at the start of the user message that holds its compaction summary (proxy.CLAUDE_CODE_SUMMARY,
+/// which says which builds it was read from and when).
+const CLAUDE_CODE_SUMMARY: &str =
+    "This session is being continued from a previous conversation that ran out of context.";
+/// Codex CLI's, followed by a line break (proxy.CODEX_SUMMARY: read at Codex rust-v0.178.0 on 2026-12-17).
+const CODEX_SUMMARY: &str = "Another language model started to solve this problem and produced a summary of its \
+     thinking process. You also have access to the state of the tools that were used by that language model. Use \
+     this to build on the work that has already been done and avoid duplicating work. Here is the summary produced \
+     by the other language model, use the information in this summary to assist with your own analysis:\n";
+
+/// A message's text: its string content, or its text blocks (`text`, `input_text`) joined by line breaks.
+fn message_text(message: &Value) -> String {
+    match py::get(message, "content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|b| {
+                matches!(
+                    py::get(b, "type").and_then(Value::as_str),
+                    Some("text" | "input_text")
+                )
+            })
+            .filter_map(|b| py::get(b, "text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// `proxy.compaction_summaries`: digests of the compaction summaries a request carries (Claude Code's, Codex's), in
+/// `messages` or a Responses `input`, or a Responses `compaction` item's encrypted summary.
+pub fn compaction_summaries(body: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    for key in ["messages", "input"] {
+        let Some(items) = py::get(body, key).and_then(Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            if !matches!(item, Value::Object(_)) {
+                continue;
+            }
+            let kind = py::get(item, "type").and_then(Value::as_str);
+            let encrypted = py::get(item, "encrypted_content").and_then(Value::as_str);
+            if let (Some("compaction" | "compaction_summary"), Some(e)) = (kind, encrypted) {
+                found.push(e.to_string());
+            } else if py::get(item, "role").and_then(Value::as_str) == Some("user") {
+                let text = message_text(item);
+                let text = text.trim_start();
+                if text.starts_with(CLAUDE_CODE_SUMMARY) || text.starts_with(CODEX_SUMMARY) {
+                    found.push(text.to_string());
+                }
+            }
+        }
+    }
+    found
+        .iter()
+        .map(|t| hex(&Sha256::digest(t.as_bytes())))
+        .collect()
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -277,7 +357,14 @@ impl Recorder {
 
     /// What the edge reads from a request before it is answered (prepare): its identity, the body the provider
     /// received and the body judged. Its facts are [`Recorder::facts_of`].
-    fn prepare(&self, provider: Provider, body: &Value, headers: &[(String, String)]) -> Prepared {
+    fn prepare(
+        &self,
+        provider: Provider,
+        body: &Value,
+        headers: &[(String, String)],
+        request_id: &str,
+        at: f64,
+    ) -> Prepared {
         let headers: Vec<(String, String)> = headers
             .iter()
             .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
@@ -360,8 +447,10 @@ impl Recorder {
                     .map(py::str_of)
             })
             .unwrap_or_else(|| "proxy".into());
-        let compaction = py::opt_truthy(py::get(body, "prefixwise_compaction_event"))
+        let flagged = py::opt_truthy(py::get(body, "prefixwise_compaction_event"))
             || matches!(header("x-prefixwise-compaction-event"), Some("1" | "true"));
+        // (always: it remembers the summaries this request carries, for the requests after it)
+        self.compacted(&session_id, body, request_id, at, at);
 
         // What the provider received: Prefixwise's own fields are never sent (the Python edge strips them).
         let mut forward = body.clone();
@@ -407,7 +496,7 @@ impl Recorder {
             session_is_user,
             task_id,
             agent_id,
-            compaction,
+            flagged,
             forward,
             thread,
             judge_body,
@@ -435,6 +524,105 @@ impl Recorder {
         )
     }
 
+    /// `PrefixwiseProxy._compacted`: whether this request is its conversation's compaction, read from the request
+    /// (#235): it carries a compaction summary that no answered request in this session and model has carried. Until
+    /// one is answered, each request that carries it is the compaction (a client's retry sent while the first is
+    /// still in flight). Read at the send (`sent`) to remember the summaries, and again at the build, which decides:
+    /// sent before a request that carries it was answered (`at`: now; `sent_at`: this request's send), it is the
+    /// compaction; sent after, it is not, though it was read at its send while the compaction turn was not yet built.
+    /// A carrier not settled within UPSTREAM_TIMEOUT of its send is taken as answered then.
+    fn compacted(
+        &self,
+        session_id: &str,
+        body: &Value,
+        request_id: &str,
+        at: f64,
+        sent_at: f64,
+    ) -> bool {
+        let digests = compaction_summaries(body);
+        if digests.is_empty() {
+            return false;
+        }
+        let model = py::get(body, "model")
+            .map(py::str_of)
+            .unwrap_or_else(|| "unknown".into());
+        let mut state = lock(&self.state);
+        let mut first = false;
+        let mut mine = state.summaries_first.remove(request_id).unwrap_or_default();
+        for d in digests {
+            let key = format!("{session_id}\x1f{model}\x1f{d}");
+            let summary = match state.summaries.get(&key) {
+                None => Summary::Flying(Vec::new()),
+                // Answered after this request was sent: it was in flight then, so this is the compaction too.
+                Some(Summary::Answered(done)) => {
+                    first |= *done > sent_at;
+                    continue;
+                }
+                // A carrier never settled: no longer in flight, so taken as answered when it timed out.
+                Some(Summary::Flying(c)) => match c.iter().find(|(_, t)| at - t > UPSTREAM_TIMEOUT)
+                {
+                    Some((_, t)) => Summary::Answered(t + UPSTREAM_TIMEOUT),
+                    None => Summary::Flying(c.clone()),
+                },
+            };
+            match summary {
+                Summary::Flying(mut c) if !mine.contains(&key) => {
+                    c.push((request_id.to_string(), at));
+                    mine.push(key.clone());
+                    state.summaries.insert(key, Summary::Flying(c));
+                    first = true;
+                }
+                Summary::Flying(_) => first = true, // (this request's own, read again at its build)
+                Summary::Answered(done) => {
+                    first |= done > sent_at;
+                    state.summaries.insert(key, Summary::Answered(done));
+                }
+            }
+        }
+        if !mine.is_empty() {
+            state.summaries_first.insert(request_id.to_string(), mine);
+        }
+        first
+    }
+
+    /// `PrefixwiseProxy._settle_summaries`: the request that carried compaction summaries as a compaction is over.
+    /// Answered, they are seen. Failed upstream (a 529 on the compaction request, then the retry), it no longer
+    /// carries them, and once no other request in flight does they are forgotten, so the client's retry is judged
+    /// the compaction, not a history edit (#235).
+    fn settle_summaries(state: &mut State, request_id: &str, answered: bool, done_at: f64) {
+        for key in state.summaries_first.remove(request_id).unwrap_or_default() {
+            let Some(Summary::Flying(carriers)) = state.summaries.get(&key) else {
+                continue;
+            };
+            if answered {
+                state.summaries.insert(key, Summary::Answered(done_at));
+                continue;
+            }
+            let rest: Vec<(String, f64)> = carriers
+                .iter()
+                .filter(|(r, _)| r != request_id)
+                .cloned()
+                .collect();
+            if rest.is_empty() {
+                state.summaries.remove(&key);
+            } else {
+                state.summaries.insert(key, Summary::Flying(rest));
+            }
+        }
+    }
+
+    /// Whether a turn's request failed upstream (record_failure's own test): an error status, or a failure the
+    /// answer did not carry other than `not_recorded` (an error event, a stream cut off). A 200 the edge could not
+    /// record was answered.
+    fn failed_upstream(turn: &Turn) -> bool {
+        turn.response.status >= 400
+            || turn
+                .response
+                .error
+                .as_deref()
+                .is_some_and(|e| e != "not_recorded")
+    }
+
     /// The request is sent: what this edge's other requests say about it is set now (another request with its
     /// prefix still waiting, another session's write). Call it as the request goes to the provider, with the
     /// request id the turn will carry; [`Recorder::build`] then takes these facts, and the body and headers read
@@ -442,7 +630,13 @@ impl Recorder {
     /// completed, as Prefixwise's after-the-fact recorders (`prefixwise.wrap`, the LiteLLM callback) judge it.
     pub fn sent(&self, request: &Request) {
         let body = request.body.read();
-        let p = self.prepare(request.provider, &body, &request.headers);
+        let p = self.prepare(
+            request.provider,
+            &body,
+            &request.headers,
+            &request.request_id,
+            request.sent_at,
+        );
         let mut facts = self.facts_of(request.provider, &p);
         facts.sent_at = Some(request.sent_at);
         let mut state = lock(&self.state);
@@ -491,7 +685,12 @@ impl Recorder {
             Some(x) => (&x.body, &x.prepared),
             None => {
                 read = turn.body.read();
-                fresh = self.prepare(provider, &read, &turn.headers);
+                let at = if pending.is_some() {
+                    turn.sent_at
+                } else {
+                    turn.done_at
+                };
+                fresh = self.prepare(provider, &read, &turn.headers, &request_id, at);
                 (&*read, &fresh)
             }
         };
@@ -501,13 +700,18 @@ impl Recorder {
             session_is_user,
             task_id,
             agent_id,
-            compaction,
+            flagged,
             forward,
             thread,
             judge_body,
             ctx_model,
             ..
         } = p;
+        // Judged now, not at its send: a host builds a turn once the client has the answer, so the next turn can be
+        // sent before this conversation's compaction turn is built. Its summary is then still in flight at that
+        // send, and only a summary answered after this request was sent leaves it the compaction (review of #358).
+        let compaction =
+            *flagged || self.compacted(session_id, body, &request_id, turn.done_at, turn.sent_at);
         let (session_id, ctx_model) = (session_id.clone(), ctx_model.clone());
         let judged = judge_body.as_ref().unwrap_or(forward);
         let thread_lane = thread.is_some();
@@ -590,6 +794,13 @@ impl Recorder {
             }
         }
         facts.done_at = Some(turn.done_at);
+        // Its summaries are seen once it is answered, and let go if it failed upstream (record_failure).
+        Self::settle_summaries(
+            &mut lock(&self.state),
+            &request_id,
+            !Self::failed_upstream(turn),
+            turn.done_at,
+        );
         let fell_back = fallback.as_deref().is_some_and(|f| !f.is_empty());
         let model = if fell_back {
             fallback.clone().unwrap_or_default()
@@ -637,7 +848,7 @@ impl Recorder {
             session_is_user: *session_is_user,
             session_shared: given.is_none(),
             fork_of: p.fork_of.clone(),
-            compaction_event: *compaction,
+            compaction_event: compaction,
             stream: py::opt_truthy(py::get(body, "stream")),
             previous_response_id: if api == Api::Responses {
                 py::get(body, "previous_response_id")
@@ -738,6 +949,12 @@ impl Recorder {
             }
         }
         let failed = error.is_some();
+        Self::settle_summaries(
+            &mut lock(&self.state),
+            &request_id,
+            !Self::failed_upstream(turn),
+            turn.done_at,
+        );
         let answered = py::get(&payload, "model")
             .filter(|m| py::truthy(m))
             .map(py::str_of);

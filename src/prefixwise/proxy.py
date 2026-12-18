@@ -348,6 +348,54 @@ def _storable(value: str) -> str:
 OPENHANDS_ROOT = "x-openhands-root-session-id"
 
 
+# What an agent puts in a request when it compacts its conversation: a summary that every later request carries
+# too, so only the first request that carries a given one is the compaction (PrefixwiseProxy._compacted, #235).
+# Claude Code: a user message that begins with this. Read on 2026-12-15 in its published npm builds 1.0.0, 2.0.0 and
+# 2.1.0 (cli.js) and 2.1.347 (the binary in @anthropic-ai/claude-code-linux-x64), and on 2026-12-17 in the installed
+# 2.1.332 to 2.1.341 binaries.
+CLAUDE_CODE_SUMMARY = "This session is being continued from a previous conversation that ran out of context."
+# Codex CLI: a user message that begins with this prefix and a line break (codex-rs/prompts/templates/compact/
+# summary_prefix.md, core/src/compact.rs is_summary_message), or, compacted by OpenAI's server, an input item of type
+# `compaction` (also `compaction_summary`) holding the summary encrypted (protocol/src/models.rs ResponseItem). Read
+# on 2026-12-17 at Codex's release tag rust-v0.178.0, the latest; first read on main on 2026-12-15.
+CODEX_SUMMARY = ("Another language model started to solve this problem and produced a summary of its thinking "
+                 "process. You also have access to the state of the tools that were used by that language model. "
+                 "Use this to build on the work that has already been done and avoid duplicating work. Here is the "
+                 "summary produced by the other language model, use the information in this summary to assist with "
+                 "your own analysis:\n")
+_COMPACTION_ITEMS = ("compaction", "compaction_summary")
+
+
+def _message_text(message: dict) -> str:
+    """A message's text: its string content, or its text blocks (text, input_text) in order."""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    parts = [b.get("text") for b in content or [] if isinstance(b, dict)
+             and b.get("type") in ("text", "input_text") and isinstance(b.get("text"), str)] \
+        if isinstance(content, list) else []
+    return "\n".join(parts)
+
+
+def compaction_summaries(body: dict) -> list[str]:
+    """Digests of the compaction summaries a request carries (Claude Code's, Codex's: see CLAUDE_CODE_SUMMARY), in
+    any API's shape: a user message in `messages` (Anthropic, Chat Completions) or `input` (Responses), or a
+    Responses `compaction` item. Only digests: nothing of the summary is kept."""
+    found = []
+    for key in ("messages", "input"):
+        items = body.get(key)
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") in _COMPACTION_ITEMS and isinstance(item.get("encrypted_content"), str):
+                found.append(item["encrypted_content"])
+            elif item.get("role") == "user":
+                text = _message_text(item).lstrip()
+                if text.startswith(CLAUDE_CODE_SUMMARY) or text.startswith(CODEX_SUMMARY):
+                    found.append(text)
+    return [hashlib.sha256(t.encode("utf-8", "surrogatepass")).hexdigest() for t in found]
+
+
 def _short_id(value) -> str | None:
     """A client's own id field, when it is a usable string (not too long to key a session)."""
     return _storable(value) if isinstance(value, str) and value and len(value) <= MAX_ID_CHARS else None
@@ -1145,6 +1193,56 @@ class PrefixwiseProxy:
         # assistant messages get a rendered hash, so a reply the edge rebuilt and the client's copy of
         # it can be compared. Every other conversation is hashed as it always was.
         self._thread_conversations: dict[tuple, float] = _SessionMap(MAX_SESSIONS)
+        # Compaction summaries seen, by (session, model, summary digest): the first request that carries one is
+        # its conversation's compaction (_compacted, #235). None once a request that carries it was answered; until
+        # then the requests in flight that carry it, with when each was sent ({request id: time}).
+        self._summaries_seen: dict[tuple, dict[str, float] | None] = _SessionMap(MAX_SESSIONS)
+
+    def _compacted(self, state_session: str, body: dict, request_id: str) -> list[tuple]:
+        """The compaction summaries this request carries as a compaction, read from the request itself (#235): any
+        means the request is its conversation's compaction. It carries a compaction summary (Claude Code's or
+        Codex's, compaction_summaries) that no answered request in this session and model has carried. Every later
+        request carries the same summary and is no compaction once one that carries it was answered. Until then a
+        request that carries it is the compaction too: a client's retry sent while the first is still in flight (it
+        timed out waiting) is the same compaction sent again, not a history edit. If a request fails upstream,
+        record_failure lets go of it (_settle_summaries), so the retry after a 529 is the compaction as well. A
+        carrier not settled within UPSTREAM_TIMEOUT of its send is taken as answered. A request first seen with a
+        summary after this edge started (a restart mid-conversation) is taken for one: it has no earlier turn here
+        to be compared with either."""
+        digests = compaction_summaries(body)
+        if not digests:
+            return []
+        model = _storable(str(body.get("model", "unknown")))
+        now = self.clock.time()
+        mine = []
+        with self._lock:
+            for d in digests:
+                key = (state_session, model, d)
+                flying = self._summaries_seen.get(key, {})
+                if flying is not None and any(now - t > UPSTREAM_TIMEOUT for t in flying.values()):
+                    flying = None  # a carrier never settled: no longer in flight, so taken as answered
+                if flying is not None:
+                    flying[request_id] = now
+                    mine.append(key)
+                self._summaries_seen[key] = flying
+        return mine
+
+    def _settle_summaries(self, ctx: dict, answered: bool) -> None:
+        """The request that carried compaction summaries as a compaction (_compacted) is over. Answered, they are
+        seen, and every later request that carries them is no compaction. Failed upstream (a 529 on the compaction
+        request, then the retry), it no longer carries them: once no other request in flight does, they are
+        forgotten, so the retry is judged the compaction, not a history edit (#235). Call with the lock."""
+        rid = ctx.get("request_id")
+        for key in ctx.get("summaries_first") or ():
+            flying = self._summaries_seen.get(key)
+            if flying is None:  # answered already (or let go: no longer remembered)
+                continue
+            if answered:
+                self._summaries_seen[key] = None
+            else:
+                flying.pop(rid, None)
+                if not flying:
+                    self._summaries_seen.pop(key, None)
 
     def _row_time(self, ctx: dict) -> dict:
         """The row's time, as the collector's `at`: the response's own end on a replay's clock; nothing (now)
@@ -1582,6 +1680,7 @@ class PrefixwiseProxy:
                                        else apply_fixes(forward_body, self.fixes))
         compaction = bool(body.get("prefixwise_compaction_event", False)) \
             or headers.get("x-prefixwise-compaction-event") in ("1", "true")
+        request_id = str(uuid.uuid4())
         lane = (state_session, _storable(str(body.get("model", "unknown"))))  # as the collector keys it
         # What is judged: the request as sent, except a thread's continue request, which is judged as
         # the whole conversation it stands for (blocks, facts, parameters, its conversation and lane).
@@ -1608,6 +1707,11 @@ class PrefixwiseProxy:
         self._await_recording(lane, thread_key, stitched)
         if stitched:
             thread_key = (lane, self._stitched_opening(body["previous_response_id"], bound))
+        # Read the compaction summaries only now: a streamed compaction answer reaches the client before it is
+        # recorded, and until then its summary is in flight, so the next turn, read before the wait, would be taken
+        # for the compaction too (review of #358).
+        summaries_first = self._compacted(state_session, body, request_id)  # (always: it remembers the summaries)
+        compaction = bool(summaries_first) or compaction
         # Chain the provider's diagnostics to the previous turn of this request's own
         # conversation, so its verdict compares the pair the classifier compares.
         previous_id = self.collector.chain_parent(state_session, lane, identity, compaction,
@@ -1675,7 +1779,6 @@ class PrefixwiseProxy:
                     fixes_applied = [*fixes_applied, "auto_breakpoints"]
                     facts = body_facts(provider, forward_body, model=facts.model, credential=credential,
                                        hmac_key=hmac_key)
-        request_id = str(uuid.uuid4())
         facts.sent_at = sent
         if facts.prefix_key:
             with self._lock:
@@ -1717,8 +1820,8 @@ class PrefixwiseProxy:
             # E1-open / hooks: a PreCompact/compaction event fired before
             # this turn, so the classifier can tell COMPACTION_REWRITE from
             # HISTORY_EDIT. Never forwarded.
-            "compaction_event": bool(body.get("prefixwise_compaction_event", False))
-            or headers.get("x-prefixwise-compaction-event") in ("1", "true"),
+            "compaction_event": compaction,  # (the client's flag, or a summary read from the request: _compacted)
+            "summaries_first": summaries_first,  # seen once answered, let go if it fails (_settle_summaries)
             "stream": bool(body.get("stream")),
             "t0": t0,  # for latency and Prefixwise's own overhead
             "fixes_applied": fixes_applied,
@@ -1877,6 +1980,7 @@ class PrefixwiseProxy:
         result, entry = self.collector.ingest(rec, **self._row_time(ctx))
         with self._lock:
             self._release_prefix(ctx, done_session=ctx["state_session"])
+            self._settle_summaries(ctx, answered=status < 400)
         self._keep_thread_turn(ctx, status, payload)  # (the store has its own lock)
         result["response"] = payload
         if self.spans is not None:  # never raises
@@ -2052,6 +2156,9 @@ class PrefixwiseProxy:
             return
         with self._lock:
             self._release_prefix(ctx)
+            # Only a failure upstream (an error status, an error event, a stream or connection cut off) lets its
+            # compaction summaries go. A 200 Prefixwise could not record (not_recorded) was answered: they stay seen.
+            self._settle_summaries(ctx, answered=status < 400 and error == "not_recorded")
         entry = None
         try:
             entry = self.collector.ingest_failure(rec, **self._row_time(ctx))

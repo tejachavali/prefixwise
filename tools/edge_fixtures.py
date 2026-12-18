@@ -512,6 +512,10 @@ def corpus() -> list[dict]:
                            "x-prefixwise-compaction-event": "1", "x-prefixwise-team": "search",
                            "x-prefixwise-org": "acme", "x-prefixwise-project": "bad label!",
                            "thread-id": "codex-thread-1", "x-session-id": "routing-key"}),
+        anthropic("anthropic_compaction_summary", "Claude Code's compaction summary opens the conversation: a "
+                  "compaction, with no flag (#235)",
+                  {"messages": [{"role": "user", "content": [{"type": "text", "text": CC_SUMMARY}]}]},
+                  headers={"x-api-key": "sk-ant-test-0001", "x-prefixwise-session-id": "cc-1"}),
         anthropic("anthropic_x_session_id", "the client's x-session-id routing key names the session",
                   {"messages": [{"role": "user", "content": "hi"}]},
                   headers={"x-api-key": "sk-ant-test-0001", "x-session-id": "sticky-7"}),
@@ -689,6 +693,16 @@ def corpus() -> list[dict]:
         openai("openai_responses_forced_tool", "a forced tool_choice: still a prompt-affecting parameter",
                {"tools": [{"type": "function", "name": "run", "parameters": TOOLS[1]["input_schema"]}],
                 "tool_choice": {"type": "function", "name": "run"}, "input": "ls"}, api="responses"),
+        openai("openai_responses_codex_summary", "Codex's compaction summary as a user message: a compaction (#235)",
+               {"instructions": "You are Codex.", "input": [
+                   {"role": "user", "content": [{"type": "input_text", "text": "fix the parser"}]},
+                   {"role": "user", "content": [{"type": "input_text", "text": proxy_mod.CODEX_SUMMARY + "Fixed it."}]}]},
+               api="responses", headers={"authorization": "Bearer sk-test-0001", "x-prefixwise-session-id": "cx-1"}),
+        openai("openai_responses_remote_compaction", "a compaction item from OpenAI's server-side compaction (#235)",
+               {"instructions": "You are Codex.", "input": [
+                   {"type": "compaction", "encrypted_content": "gAAAAABpZ2N0"},
+                   {"role": "user", "content": [{"type": "input_text", "text": "go on"}]}]},
+               api="responses", headers={"authorization": "Bearer sk-test-0001", "x-prefixwise-session-id": "cx-2"}),
         openai("openai_responses_previous", "a stitched turn: previous_response_id, only the new input",
                {"previous_response_id": "resp_0", "input": [{"role": "user", "content": "and then?"}],
                 "store": True}, api="responses"),
@@ -710,14 +724,15 @@ def corpus() -> list[dict]:
 
 
 def seq_turn(n: int, session: str, system, *, write=2400, read=0, status=200, tools=None, message="go",
-             headers=None) -> dict:
+             headers=None, payload=None) -> dict:
     """Turn n of a sequence: an Anthropic request in `session` with this system prompt (a marker on it, so a write
     ends inside tools and system), and its answer."""
     body = {"model": "claude-sonnet-5-5", "max_tokens": 64, "tools": tools if tools is not None else TOOLS,
             "system": [{"type": "text", "text": system, "cache_control": CC}],
             "messages": [{"role": "user", "content": message}]}
-    payload = (anthropic_payload(msg_id=f"msg_{n}", inp=10, read=read, write=write) if status < 400 else
-               {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
+    if payload is None:
+        payload = (anthropic_payload(msg_id=f"msg_{n}", inp=10, read=read, write=write) if status < 400 else
+                   {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
     return {"provider": "anthropic", "api": "chat", "body": body, "status": status, "payload": payload,
             "request_id": f"00000000-0000-4000-8000-{n:012d}",
             "headers": headers or {"x-api-key": "sk-ant-test-0001", "x-prefixwise-session-id": session}}
@@ -725,6 +740,8 @@ def seq_turn(n: int, session: str, system, *, write=2400, read=0, status=200, to
 
 T = 1765432100.0
 SYS = LONG_SYSTEM + "Today is 2026-12-11. Session token 7f3a9c21."
+CC_SUMMARY = (proxy_mod.CLAUDE_CODE_SUMMARY + " The summary below covers the earlier portion of the conversation.\n\n"
+              "Summary:\n1. Fixed the bug in the parser.")
 
 
 def sequences() -> list[dict]:
@@ -761,6 +778,35 @@ def sequences() -> list[dict]:
                    seq_turn(4, "s4", SYS)],
          "events": [["send", 0, T], ["done", 0, T + 1], ["send", 1, T + 2], ["send", 2, T + 63],
                     ["done", 2, T + 64], ["send", 3, T + 65], ["done", 3, T + 66], ["done", 1, T + 70]]},
+        {"name": "compaction_once", "about": "a compaction summary is a compaction on the first request that carries "
+                                             "it, not on the next one of its session, which carries it too; "
+                                             "another session's first is its own (#235)",
+         "turns": [seq_turn(1, "s1", SYS, message=CC_SUMMARY), seq_turn(2, "s1", SYS, read=2400, message=CC_SUMMARY),
+                   seq_turn(3, "s2", SYS, message=CC_SUMMARY)],
+         "events": [["send", 0, T], ["done", 0, T + 2], ["send", 1, T + 10], ["done", 1, T + 11],
+                    ["send", 2, T + 20], ["done", 2, T + 21]]},
+        {"name": "compaction_retried", "about": "the compaction request fails (529) and the client sends it again: "
+                                                 "the failed one's summary is forgotten, so the retry is the "
+                                                 "compaction, not a history edit; the next request is not (#235)",
+         "turns": [seq_turn(1, "s1", SYS, status=529, message=CC_SUMMARY), seq_turn(2, "s1", SYS, message=CC_SUMMARY),
+                   seq_turn(3, "s1", SYS, read=2400, message=CC_SUMMARY)],
+         "events": [["send", 0, T], ["done", 0, T + 1], ["send", 1, T + 3], ["done", 1, T + 5],
+                    ["send", 2, T + 10], ["done", 2, T + 11]]},
+        {"name": "compaction_retried_in_flight", "about": "the client times out and sends the compaction request "
+                                                          "again while the first is still in flight; the first then "
+                                                          "fails (529): the retry, judged before that failure, is "
+                                                          "the compaction too, not a history edit; the next request "
+                                                          "is not (#235)",
+         "turns": [seq_turn(1, "s1", SYS, status=529, message=CC_SUMMARY), seq_turn(2, "s1", SYS, message=CC_SUMMARY),
+                   seq_turn(3, "s1", SYS, read=2400, message=CC_SUMMARY)],
+         "events": [["send", 0, T], ["send", 1, T + 30], ["done", 0, T + 31], ["done", 1, T + 33],
+                    ["send", 2, T + 40], ["done", 2, T + 41]]},
+        {"name": "compaction_unrecorded", "about": "the compaction request is answered (200) but its answer cannot be "
+                                                   "read (not_recorded): no failure upstream, so its summary stays "
+                                                   "seen and the next request is no compaction (#235)",
+         "turns": [seq_turn(1, "s1", SYS, message=CC_SUMMARY, payload=["not", "an", "object"]),
+                   seq_turn(2, "s1", SYS, read=2400, message=CC_SUMMARY)],
+         "events": [["send", 0, T], ["done", 0, T + 2], ["send", 1, T + 10], ["done", 1, T + 11]]},
         {"name": "after_the_fact", "about": "calls recorded only when they end, as prefixwise.wrap and the LiteLLM "
                                             "callback record them: judged at their end, timed from their send; "
                                             "the second overlaps the first and is not a fanout",
