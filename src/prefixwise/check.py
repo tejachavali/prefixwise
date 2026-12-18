@@ -444,9 +444,13 @@ def rows_from_bodies(files: list[str], provider: str | None = None) -> list[dict
     """explain's records (bare request bodies, or {"request", "usage", "session_id", ...}) as rows
     judge() reads: one scenario per session id (the file's name when a file has none). Avoidable tokens
     as the ledger counts them (ledger.avoidable_for_turn): on waste, what the previous turn of the session
-    on the model sent that this one did not read, so what a turn appended is never counted."""
+    on the model sent that this one did not read, so what a turn appended is never counted, capped as the
+    collector caps it (ledger.held_for_turn) at what that turn left in the cache where that is known."""
+    from types import SimpleNamespace
+
     from .explain import explain_session, load_turns
-    from .ledger import avoidable_for_turn
+    from .ledger import avoidable_for_turn, held_for_turn
+    from .pricing import breakdown
 
     rows = []
     for path in files:
@@ -455,11 +459,15 @@ def rows_from_bodies(files: list[str], provider: str | None = None) -> list[dict
             if t.session_id == "default":
                 t.session_id = Path(path).name
         prev_prompt: dict[tuple, int] = {}  # (session, model) -> the previous turn's prompt tokens
+        prev_turn: dict[tuple, SimpleNamespace] = {}  # what held_for_turn reads of that turn
         for t, ex in zip(turns, explain_session(turns, provider)):
             lane = (t.session_id, str(t.body.get("model", "unknown")))
             prompt, cached = ex.prompt_tokens or 0, ex.cached_tokens or 0
-            avoidable = avoidable_for_turn(ex.legit, prompt, cached, prev_prompt.get(lane))
+            held = held_for_turn(prev_turn.get(lane), ex.cause, cached)
+            avoidable = avoidable_for_turn(ex.legit, prompt, cached, prev_prompt.get(lane), held)
             prev_prompt[lane] = prompt
+            written = breakdown(ex.provider, t.usage).writes if t.usage is not None else 0
+            prev_turn[lane] = SimpleNamespace(provider=ex.provider, cached_tokens=cached, cache_written=written)
             rows.append({"session_id": t.session_id, "model": str(t.body.get("model", "unknown")),
                          "provider": ex.provider, "cause": ex.cause, "status": 200,
                          "prompt_tokens": prompt, "cached_tokens": cached, "avoidable_tokens": avoidable,
