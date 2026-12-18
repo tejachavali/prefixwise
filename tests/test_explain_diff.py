@@ -86,4 +86,4 @@ def test_diff_handles_whitespace_only_changes_dict_blocks_and_large_blocks(monke
     # at most DIFF_SIDE_LINES, however long the block. The bound is a fixed number, so raising the constant
     # a long way (and with it the quadratic worst case) fails here too.
     assert explain.DIFF_SIDE_LINES <= 1000
-    assert sides and all(n <= 1000 for side in sides for n in side), sides
+    assert sides and all(n <= min(explain.DIFF_SIDE_LINES, 1000) for side in sides for n in side), sides
