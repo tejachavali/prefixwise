@@ -15,6 +15,7 @@ Faults are chosen by model name, so no extra headers have to survive the proxy:
   bench-fault-slow       waits BENCH_SLOW_SECONDS (default 5) before answering
 
 Usage: python benchmarks/upstream.py PORT [DELAY_MS] [CHUNKS] [CHUNK_DELAY_MS]
+With BENCH_TLS_CERT and BENCH_TLS_KEY set (PEM files), it serves HTTPS.
 """
 
 from __future__ import annotations
@@ -175,5 +176,12 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     srv = Server(("127.0.0.1", int(sys.argv[1])), H)
+    if os.environ.get("BENCH_TLS_CERT"):  # HTTPS, for the tls part of bench.py
+        import ssl
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(os.environ["BENCH_TLS_CERT"], os.environ["BENCH_TLS_KEY"])
+        # The handshake runs in each request's thread, on its first read: done in accept(), it would run on the
+        # server's one accepting thread and queue every new connection behind it.
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
     print("ready", flush=True)
     srv.serve_forever()
