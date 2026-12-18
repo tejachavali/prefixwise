@@ -14,7 +14,7 @@ Shares are of the time under cProfile (a second run); ms per request is from the
 
 ## Upstream over HTTPS (a new TLS connection per call)
 
-Superseded by [2026-12-17-tls.md](2026-12-17-tls.md): here the fake provider ran each TLS handshake inside `accept()`, on its one accepting thread, so the concurrent HTTPS row partly measured that queue.
+Superseded by [2026-12-18-tls.md](2026-12-18-tls.md): here the fake provider ran each TLS handshake inside `accept()`, on its one accepting thread, so the concurrent HTTPS row partly measured that queue.
 
 | upstream | sequential p50 | sequential p95 | concurrency | req/s | p50 | p99 | errors |
 |---|---:|---:|---:|---:|---:|---:|---:|

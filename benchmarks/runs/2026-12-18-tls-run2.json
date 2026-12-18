@@ -1,0 +1,32 @@
+{
+ "date": "2026-12-18",
+ "version": "0.19.0",
+ "python": "3.12.3",
+ "cpus": 16,
+ "machine": "Linux x86_64",
+ "quick": false,
+ "tls": [
+  {
+   "upstream": "http",
+   "n": 60,
+   "sequential_p50_ms": 18.85,
+   "sequential_p95_ms": 27.61,
+   "concurrency": 32,
+   "req_per_s": 60.1,
+   "p50_ms": 419.3,
+   "p99_ms": 1821.74,
+   "errors": 0
+  },
+  {
+   "upstream": "https",
+   "n": 60,
+   "sequential_p50_ms": 21.51,
+   "sequential_p95_ms": 30.71,
+   "concurrency": 32,
+   "req_per_s": 57.2,
+   "p50_ms": 450.48,
+   "p99_ms": 1883.48,
+   "errors": 0
+  }
+ ]
+}
