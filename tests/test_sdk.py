@@ -536,3 +536,40 @@ def test_a_tool_result_re_indented_gets_the_whitespace_only_detail(server):
     with rec.ledger.reader() as c:
         got = c.execute("SELECT cause, detail FROM entries ORDER BY id").fetchall()
     assert got == [("first_write", None), ("tool_result_mutation", "whitespace_only")]
+
+
+_RULES = "\n".join(f"Rule {i}: be careful about thing {i}." for i in range(200))
+
+
+def _stamped(stamp: str, question: str) -> dict:
+    return {"model": "gpt-5.6", "messages": [{"role": "system", "content": f"Now: {stamp}\n" + _RULES},
+                                             {"role": "user", "content": question}]}
+
+
+def _usage_only() -> dict:
+    return {"id": "x", "model": "gpt-5.6", "choices": [],
+            "usage": {"prompt_tokens": 3000, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 0}}}
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_a_recorded_call_s_ages_count_from_its_send_not_from_when_it_is_recorded(ended):
+    """The recorder prepares a call once it is over. The ages measured against other sessions' state (here "N s
+    earlier another session ...") count from the call's send, as in the proxy: not from when it is recorded (#300).
+    Session A was sent 201 s ago; B, a 60 s call, was sent 160 s ago: 41 s apart."""
+    import time
+
+    rec = Recorder(":memory:")
+    now = time.time()
+    rec.record("openai", _stamped("2026-12-15 10:00:00", "hi"), _usage_only(), session_id="A",
+               ended_at=now - 200, latency_ms=1000)
+    if ended:
+        b = rec.record("openai", _stamped("2026-12-15 10:00:41", "hello"), _usage_only(), session_id="B",
+                       ended_at=now - 100, latency_ms=60_000)
+        expect = 41
+    else:  # no end time: the call ended now, and was sent latency_ms before
+        b = rec.record("openai", _stamped("2026-12-15 10:00:41", "hello"), _usage_only(), session_id="B",
+                       latency_ms=60_000)
+        expect = 141
+    assert b.detail == "volatile_prefix_at_start"
+    age = int(b.evidence.split("the first request of this session: ")[1].split(" s earlier")[0])
+    assert abs(age - expect) <= 1, b.evidence
