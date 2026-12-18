@@ -279,7 +279,7 @@ prices.rate("gpt-5.6-terra", "cache_read")                        # 0.2
 
 - `kind`: `"input"`, `"output"`, `"cache_read"` or `"cache_write"`.
 - `lifetime` (`cache_write` only):
-  - `"5m"` or `"1h"`: Anthropic's;
+  - `"5m"` or `"1h"`: Anthropic's. `"5m"` on a row with one write rate (an OpenAI row) gives that rate, its 30-minute one, not `None`;
   - `"30m"` or `"12h"`: OpenAI's (a row without a 12-hour rate gives its 30-minute one);
   - `None`: a write count whose lifetime the usage doesn't give. It's priced at the row's single write rate, else its 5-minute rate, as through an OpenAI-compatible gateway.
 - **A rate the row doesn't have:** you get `None` (`"30m"` on a Claude row, `"1h"` on an OpenAI one).
@@ -291,7 +291,7 @@ the evidence counts), for models with enough evidence. These are the same figure
 when no TTL is stated.
 
 - **What `ledger` can be:** an open `Ledger`, or a ledger file's path (`str` or `os.PathLike`).
-- **A path is opened read-only.** No file is created and nothing is migrated, so it's safe beside a running collector. SQLite may leave a WAL database's `-wal` and `-shm` files.
+- **A path is opened read-only.** No file is created and nothing is migrated, so it's safe beside a running collector. SQLite may leave a WAL database's `-wal` and `-shm` files. A `?` or `#` in the path is part of the file's name.
 - **Bad path:** a path with no file raises `FileNotFoundError`.
 - **Old ledger:** a ledger older than schema 8 (no `lifetime_evidence` column) raises `sqlite3.OperationalError`.
 - **Time bounds:** `since` and `until` bound `recorded_at`, in Unix seconds.

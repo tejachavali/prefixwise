@@ -176,27 +176,6 @@ LEDGER_SQL = ("SELECT provider, model, gap_seconds, lifetime_evidence FROM entri
               "WHERE lifetime_evidence IS NOT NULL AND gap_seconds IS NOT NULL ")
 
 
-def _read_only(path):
-    """A read-only connection to the ledger file at `path`: nothing is created or migrated. FileNotFoundError when
-    there is no file there."""
-    import contextlib
-    import sqlite3
-    from pathlib import Path
-
-    file = Path(path).expanduser().resolve()
-    if not file.is_file():
-        raise FileNotFoundError(f"no ledger at {file}")
-
-    @contextlib.contextmanager
-    def _cm():
-        conn = sqlite3.connect(f"{file.as_uri()}?mode=ro", uri=True, timeout=10)
-        try:
-            yield conn
-        finally:
-            conn.close()
-    return _cm()
-
-
 def from_ledger(ledger, since: float | None = None, until: float | None = None) -> dict[tuple, Observed]:
     """Per (provider, model), the observed window from the ledger (only those with enough evidence).
 
@@ -211,7 +190,14 @@ def from_ledger(ledger, since: float | None = None, until: float | None = None) 
         if val is not None:
             sql += f"AND {col} {op} ? "
             args.append(val)
-    reader = _read_only(ledger) if isinstance(ledger, (str, os.PathLike)) else ledger.reader()
+    if isinstance(ledger, (str, os.PathLike)):
+        from pathlib import Path
+
+        from .ledger import read_only
+
+        reader = read_only(Path(ledger).expanduser())
+    else:
+        reader = ledger.reader()
     with reader as conn:
         rows = conn.execute(sql + "ORDER BY id", args).fetchall()
     # The most recent KEEP per model and kind, as a collector would hold them.

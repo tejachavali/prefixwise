@@ -28,6 +28,8 @@
 
 - **Claude's cache writes through an OpenAI-compatible gateway are priced at the 1-hour rate when the request asked for 1 hour** (#247). OpenRouter reports a Claude request's writes as one count without their lifetime, and the proxy, `wrap` and the imports priced them at the 5-minute rate (1.25x input) even when every `cache_control` marker said `"ttl": "1h"` (2x input). The LiteLLM callback already read such writes as 1-hour ones, so the same traffic was priced differently by integration. The collector now prices them at the 1-hour rate when every marker asked for 1 hour, in the request's cost, avoidable and missed cost, rebuild cost, and the unread-write surcharge. Mixed markers stay at the 5-minute rate, a lower bound. Only Claude rows with a 1-hour rate, and only a usage that reports one write count.
 
+- **A ledger path with `?` or `#` in it** is read by `Ledger.reader()` (metrics, the API, exports). Before, the path went to SQLite as a file URI unescaped, so the `?` or `#` cut it short: the read found no table, and an empty file was left at the cut-short path. `Ledger.reader()` and `lifetime.from_ledger` on a path now share one read-only opener, `prefixwise.ledger.read_only`.
+
 ## 0.19.0: 2026-12-17
 
 NVIDIA Dynamo: `--engine dynamo` confirms routing misses and evictions behind Dynamo's frontend from its vLLM workers' KV events, keyed on the session Dynamo reads from request headers. Claude Code's session headers, `x-session-affinity` and `x-dynamo-*` now reach a self-hosted engine.

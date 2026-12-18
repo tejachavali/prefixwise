@@ -95,6 +95,9 @@ def test_a_single_write_count_and_rates_a_row_lacks():
                                                                                 lifetime="30m")
     assert prices.rate("claude-sonnet-5-5", "cache_write", lifetime="30m") is None
     assert prices.rate("gpt-5.6-terra", "cache_write", lifetime="1h") is None
+    # "5m" on an OpenAI row, which has one write rate: that rate, its 30-minute one, not None
+    assert prices.rate("gpt-5.6-terra", "cache_write", lifetime="5m") == prices.rate("gpt-5.6-terra", "cache_write",
+                                                                                     lifetime="30m") == 2.5
     assert prices.rate("no-such-model", "input") is None
 
 
@@ -174,3 +177,19 @@ def test_a_ledger_without_the_evidence_column_says_so(tmp_path):
     sqlite3.connect(path).execute("CREATE TABLE entries (id INTEGER PRIMARY KEY, provider TEXT)").connection.commit()
     with pytest.raises(sqlite3.OperationalError):
         lifetime.from_ledger(path)
+
+
+def test_a_path_with_question_mark_and_hash_is_read_by_reader_and_from_ledger(tmp_path):
+    """`?` and `#` in a ledger's path are part of the file's name, not a URI query or fragment: Ledger.reader()
+    and from_ledger on the path both read that file, and nothing is created beside it."""
+    folder = tmp_path / "a?b#c"
+    folder.mkdir()
+    path = folder / "led?ger#1.db"
+    led = Ledger(str(path))
+    evidence_rows(led)
+    led.flush()
+    with led.reader() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0] == 10
+    assert lifetime.from_ledger(str(path)) == lifetime.from_ledger(led) != {}
+    led.close()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a?b#c"]

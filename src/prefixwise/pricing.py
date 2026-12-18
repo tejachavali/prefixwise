@@ -583,8 +583,9 @@ class PriceTable:
         the input rate. None when the model or that rate is not known.
 
         `kind` is "input", "output", "cache_read" or "cache_write". For "cache_write", `lifetime` is the cache
-        lifetime written: "5m" or "1h" (Anthropic), "30m" or "12h" (OpenAI; a row without a 12-hour rate gives its
-        30-minute one, as its 12-hour writes are priced), or None for a write count whose lifetime the usage
+        lifetime written: "5m" or "1h" (Anthropic; "5m" on a row with one write rate, as OpenAI's, gives that
+        rate), "30m" or "12h" (OpenAI; a row without a 12-hour rate gives its 30-minute one, as its 12-hour
+        writes are priced), or None for a write count whose lifetime the usage
         does not give (the row's single write rate, else its 5-minute rate). A row with no such rate gives None:
         "30m" on a Claude row, "1h" on an OpenAI one. Only
         "cache_write" takes a lifetime. ValueError for any other kind or lifetime."""
