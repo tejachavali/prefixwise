@@ -411,12 +411,28 @@ pub fn param_fingerprint(value: &Value, key: Option<&[u8]>) -> String {
         .to_string()
 }
 
-/// The digests of the request's prompt-affecting parameters, in PARAM_KEYS order.
-pub fn params(body: &Value, key: Option<&[u8]>) -> Vec<(String, String)> {
+/// A Responses-API `tool_choice` that leaves OpenAI's cached prefix as it was (records.cache_neutral_tool_choice):
+/// "auto", "none" or `allowed_tools`. OpenAI's prompt-caching guide recommends both instead of removing tools,
+/// and lists neither among the fields that change the prefix.
+pub fn cache_neutral_tool_choice(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s == "auto" || s == "none",
+        Value::Object(_) => {
+            matches!(py::get(v, "type"), Some(Value::String(t)) if t == "allowed_tools")
+        }
+        _ => false,
+    }
+}
+
+/// The digests of the request's prompt-affecting parameters, in PARAM_KEYS order (records.prompt_params).
+/// `responses`: a Responses-API request to OpenAI, where a cache-neutral tool_choice is left out.
+pub fn params(body: &Value, key: Option<&[u8]>, responses: bool) -> Vec<(String, String)> {
     PARAM_KEYS
         .iter()
         .filter_map(|k| {
-            py::present(py::get(body, k)).map(|v| (k.to_string(), param_fingerprint(v, key)))
+            py::present(py::get(body, k))
+                .filter(|v| !(responses && *k == "tool_choice" && cache_neutral_tool_choice(v)))
+                .map(|v| (k.to_string(), param_fingerprint(v, key)))
         })
         .collect()
 }

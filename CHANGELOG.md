@@ -48,6 +48,8 @@
 
 - **A ledger path with `?` or `#` in it** is read by `Ledger.reader()` (metrics, the API, exports). Before, the path went to SQLite as a file URI unescaped, so the `?` or `#` cut it short: the read found no table, and an empty file was left at the cut-short path. `Ledger.reader()` and `lifetime.from_ledger` on a path now share one read-only opener, `prefixwise.ledger.read_only`.
 
+- **OpenAI Responses: a `tool_choice` of `none` or `allowed_tools` is no longer a miss cause.** OpenAI's prompt-caching guide (read 2026-12-16) recommends setting `tool_choice` to `"none"` instead of removing tools, and `allowed_tools` to restrict which tools can be called while the `tools` list stays the same. It does not list either among the fields that change the cached prefix. Until now, a Responses turn that switched between `auto`, `none` and `allowed_tools` was `param_rendered`, even when it read its whole cached prefix: a hit reported as a miss. On a Responses request to OpenAI, those values are now not compared. A forced tool or `required` still is. So is Chat Completions, and any request behind a self-hosted engine, since vLLM can leave the tools out of the prompt when `tool_choice` is `none`. The Rust edge does the same, and `prefixwise explain` too. Appended `configuration_update` and developer `additional_tools` input items were already read as appended input; they are now tested (#233).
+
 ## 0.19.0: 2026-12-17
 
 NVIDIA Dynamo: `--engine dynamo` confirms routing misses and evictions behind Dynamo's frontend from its vLLM workers' KV events, keyed on the session Dynamo reads from request headers. Claude Code's session headers, `x-session-affinity` and `x-dynamo-*` now reach a self-hosted engine.

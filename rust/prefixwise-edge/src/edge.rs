@@ -648,7 +648,11 @@ impl Recorder {
             },
             thread_start_unseen: thread.as_deref() == Some("continue"),
             blocks,
-            params: params(params_of, key),
+            params: params(
+                params_of,
+                key,
+                provider == Provider::OpenAi && api == Api::Responses,
+            ),
             has_breakpoint: has_cache_breakpoint(breakpoint_body),
             ttl_seconds: cache_ttl_seconds(
                 provider,

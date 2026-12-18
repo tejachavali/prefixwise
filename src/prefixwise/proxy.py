@@ -86,7 +86,7 @@ from .ledger import Ledger, LedgerEntry
 from .collector import (Collector, LANE_THREADS, scoped, MAX_SESSIONS, _CONVERSATION, _Lane,  # noqa: F401 (re-exported)
                         _SessionMap, _best_parent, _identity)
 from . import __version__
-from .records import PARAM_KEYS, ROW_TAGS, OrgMismatch, TurnRecord, owner_label, param_fingerprint
+from .records import PARAM_KEYS, ROW_TAGS, OrgMismatch, TurnRecord, owner_label, prompt_params
 from .threads import ThreadStore, fallback_entry, fallback_of, reply_of, thread_of
 
 
@@ -1232,6 +1232,10 @@ class PrefixwiseProxy:
                 return self.upstreams[name].removesuffix("/v1")
         return (self.upstreams.get("openai") or self.upstream_url).removesuffix("/v1")
 
+    def _openai_responses(self, provider: str, api: str | None) -> bool:
+        """A Responses-API request to OpenAI's own cache, not a self-hosted engine's (records.prompt_params)."""
+        return provider == "openai" and api == "responses" and self.engine_for(provider) is None
+
     def engine_for(self, provider: str) -> str | None:
         """The engine behind this provider's upstream, or None (a hosted API through the same proxy). Gemini's
         requests are recorded only on Google's own hosts (`gemini_route`): never an engine's."""
@@ -1932,8 +1936,8 @@ class PrefixwiseProxy:
             params = gemini_params(judged, self.fingerprinter.hmac_key)
             has_breakpoint, response_model, response_id = False, seen["response_model"], seen["response_id"]
         else:
-            params = {k: param_fingerprint(judged.get(k), self.fingerprinter.hmac_key)
-                      for k in PARAM_KEYS if judged.get(k) is not None}
+            params = prompt_params(judged, self.fingerprinter.hmac_key,
+                                   responses=self._openai_responses(provider, ctx.get("api")))
             # the request the provider received: with auto_breakpoints on, the markers Prefixwise placed
             has_breakpoint = has_cache_breakpoint(ctx.get("judge_body") or ctx.get("forward_body") or body)
             response_model = model if fallback else str(payload["model"]) if payload.get("model") else None
@@ -2272,8 +2276,8 @@ class PrefixwiseProxy:
             try:
                 fps = fingerprint_request(self.fingerprinter, body, provider)
                 before, now = _blocks_by_role(prev.blocks), _blocks_by_role(fps)
-                params = {k: param_fingerprint(body.get(k), self.fingerprinter.hmac_key)
-                          for k in PARAM_KEYS if body.get(k) is not None}
+                params = prompt_params(body, self.fingerprinter.hmac_key,
+                                       responses=self._openai_responses(provider, api))
                 # (The conversation as it was sent: what the previous turn cached of it, up to its last
                 # breakpoint, must be what this turn sends: classifier.conversation_kept.)
                 if params == prev.params and all(_role_unchanged(r, before.get(r, []), now.get(r, []))

@@ -1,0 +1,453 @@
+{
+ "name": "openai_responses_append_items",
+ "about": "cache-neutral changes: tool_choice none, a configuration_update and a developer additional_tools item (appended input; no tool_choice digest)",
+ "input": {
+  "provider": "openai",
+  "api": "responses",
+  "body": {
+   "model": "gpt-5.5",
+   "tools": [
+    {
+     "type": "function",
+     "name": "run",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "cmd": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "cmd"
+      ]
+     }
+    }
+   ],
+   "tool_choice": "none",
+   "reasoning": {
+    "effort": "low"
+   },
+   "input": [
+    {
+     "role": "user",
+     "content": "ls"
+    },
+    {
+     "type": "configuration_update",
+     "reasoning": {
+      "effort": "high"
+     }
+    },
+    {
+     "type": "additional_tools",
+     "role": "developer",
+     "tools": [
+      {
+       "type": "function",
+       "name": "grep",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "cmd": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "cmd"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": "now think harder"
+    }
+   ]
+  },
+  "headers": {
+   "authorization": "Bearer sk-test-0002",
+   "x-prefixwise-session-id": "conformance-session"
+  },
+  "status": 200,
+  "payload": {
+   "id": "resp_1",
+   "object": "response",
+   "model": "gpt-5.5",
+   "output": [],
+   "usage": {
+    "input_tokens": 2000,
+    "input_tokens_details": {
+     "cached_tokens": 1024
+    },
+    "output_tokens": 30,
+    "total_tokens": 2030
+   }
+  },
+  "hmac_key": "prefixwise-conformance-key",
+  "segment_salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "segment_salt_id": "c0ffee00c0ffee00",
+  "edge": "prefixwise-conformance/1.0",
+  "request_id": "00000000-0000-4000-8000-000000000001",
+  "sent_at": 1765432100.125,
+  "done_at": 1765432103.5,
+  "latency_ms": 3375.0,
+  "stream": null
+ },
+ "expected": {
+  "blocks": [
+   [
+    "tools",
+    {
+     "type": "function",
+     "name": "run",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "cmd": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "cmd"
+      ]
+     }
+    }
+   ],
+   [
+    "messages",
+    {
+     "role": "user",
+     "content": "ls"
+    }
+   ],
+   [
+    "messages",
+    {
+     "type": "configuration_update",
+     "reasoning": {
+      "effort": "high"
+     }
+    }
+   ],
+   [
+    "messages",
+    {
+     "type": "additional_tools",
+     "role": "developer",
+     "tools": [
+      {
+       "type": "function",
+       "name": "grep",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "cmd": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "cmd"
+        ]
+       }
+      }
+     ]
+    }
+   ],
+   [
+    "messages",
+    {
+     "role": "user",
+     "content": "now think harder"
+    }
+   ]
+  ],
+  "fingerprints": [
+   {
+    "role": "tools",
+    "index": 0,
+    "raw": "f575c1441939f8c7812acb989fb20a84429decfe0d4ca809307fe071c4a63ac6",
+    "canonical": "608edb0fee44210f1d46485ca0c198e60c59a4e0e847267d89bab400ece4383b",
+    "masked": "608edb0fee44210f1d46485ca0c198e60c59a4e0e847267d89bab400ece4383b",
+    "byte_length": 133,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "608edb0fee44210f1d46485ca0c198e60c59a4e0e847267d89bab400ece4383b",
+    "segments": "",
+    "head": "",
+    "first_at": ""
+   },
+   {
+    "role": "messages",
+    "index": 1,
+    "raw": "aeccae9cafbfcccc67517b0100b06c0c46b06b86049c9f3399ca0e046fcc3574",
+    "canonical": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
+    "masked": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
+    "byte_length": 33,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
+    "segments": "",
+    "head": "",
+    "first_at": ""
+   },
+   {
+    "role": "messages",
+    "index": 2,
+    "raw": "35c8f800a8e45630a4553b678967454b8ae37d74673009e4b92685b9a262f858",
+    "canonical": "f39d5a9dd4c07698c2a3a3f9761abbb2317e84e3cbea948ed4f6bba951a8228c",
+    "masked": "f39d5a9dd4c07698c2a3a3f9761abbb2317e84e3cbea948ed4f6bba951a8228c",
+    "byte_length": 65,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "f39d5a9dd4c07698c2a3a3f9761abbb2317e84e3cbea948ed4f6bba951a8228c",
+    "segments": "",
+    "head": "",
+    "first_at": ""
+   },
+   {
+    "role": "messages",
+    "index": 3,
+    "raw": "ed48a30f07511932b72894c61e0f930ad093b2ad71a096aea7b61f0382252cf1",
+    "canonical": "1be76a9f43cfa19de14155d2c6c88be20e6d49b53e2484f66c605dd19c6bdbda",
+    "masked": "1be76a9f43cfa19de14155d2c6c88be20e6d49b53e2484f66c605dd19c6bdbda",
+    "byte_length": 196,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "1be76a9f43cfa19de14155d2c6c88be20e6d49b53e2484f66c605dd19c6bdbda",
+    "segments": "",
+    "head": "",
+    "first_at": ""
+   },
+   {
+    "role": "messages",
+    "index": 4,
+    "raw": "cb1c5720341e89d7826b5dfc5150e5182d67cd9b8c0b9ccb1803d91c09710398",
+    "canonical": "de99509d5268980d863792200dc51c2c6882eeefaa3007fdecd64a96df22c2fb",
+    "masked": "de99509d5268980d863792200dc51c2c6882eeefaa3007fdecd64a96df22c2fb",
+    "byte_length": 47,
+    "hmac": true,
+    "volatile": [],
+    "token_estimate": null,
+    "rebuilt": false,
+    "rendered": "",
+    "unspaced": "c4c4ac28880c028aa1d0bc1a3e3ab29d80a0a9cf2c6658196ab53a50529776a9",
+    "segments": "",
+    "head": "",
+    "first_at": ""
+   }
+  ],
+  "facts": {
+   "provider": "openai",
+   "model": "gpt-5.5",
+   "prefix_key": "278a3a53801ba151",
+   "prefix_key_canonical": "df08922090fc187e",
+   "prefix_key_masked": "df08922090fc187e",
+   "prefix_key_masked_time": "df08922090fc187e",
+   "prefix_key_masked_id": "df08922090fc187e",
+   "sys_end": 1,
+   "breakpoints": [],
+   "n_pos": 3,
+   "msgs": [
+    "aeccae9cafbfcccc",
+    "35c8f800a8e45630",
+    "ed48a30f07511932",
+    "cb1c5720341e89d7"
+   ],
+   "nothink": [
+    "eca6a9eafcc662b8",
+    "8e072d050d0573d5",
+    "1cb7ed17960fe5a6",
+    "d6a615976f310489"
+   ],
+   "had_thinking": false,
+   "all_1h": false,
+   "server_tools": true,
+   "cache_key": null,
+   "sent_at": 1765432100.125,
+   "done_at": 1765432103.5,
+   "write_5m": 0,
+   "write_1h": 0,
+   "cache_write": 0,
+   "prompt_tokens": 2000,
+   "completion_tokens": 30,
+   "fanout_age": null,
+   "shared_age": null,
+   "shared_write_pos": null,
+   "volatile_shared_age": null,
+   "volatile_shared_wrote": false,
+   "volatile_shared_kind": null,
+   "session_unprotected": false,
+   "no_prefix_cache": false,
+   "continuation": false,
+   "instructions": false,
+   "waited_on": "message",
+   "wait_tool": null
+  },
+  "record": {
+   "provider": "openai",
+   "api": "responses",
+   "model": "gpt-5.5",
+   "session_id": "conformance-session",
+   "agent_id": "proxy",
+   "request_id": "00000000-0000-4000-8000-000000000001",
+   "task_id": null,
+   "session_is_user": false,
+   "fork_of": null,
+   "compaction_event": false,
+   "stream": false,
+   "previous_response_id": null,
+   "blocks": [
+    {
+     "role": "tools",
+     "index": 0,
+     "raw": "f575c1441939f8c7812acb989fb20a84429decfe0d4ca809307fe071c4a63ac6",
+     "canonical": "608edb0fee44210f1d46485ca0c198e60c59a4e0e847267d89bab400ece4383b",
+     "masked": "608edb0fee44210f1d46485ca0c198e60c59a4e0e847267d89bab400ece4383b",
+     "byte_length": 133,
+     "hmac": true,
+     "volatile": [
+      "unspaced:608edb0fee44210f1d46485ca0c198e60c59a4e0e847267d89bab400ece4383b",
+      "edge:prefixwise-conformance/1.0"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "messages",
+     "index": 1,
+     "raw": "aeccae9cafbfcccc67517b0100b06c0c46b06b86049c9f3399ca0e046fcc3574",
+     "canonical": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
+     "masked": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
+     "byte_length": 33,
+     "hmac": true,
+     "volatile": [
+      "unspaced:b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "messages",
+     "index": 2,
+     "raw": "35c8f800a8e45630a4553b678967454b8ae37d74673009e4b92685b9a262f858",
+     "canonical": "f39d5a9dd4c07698c2a3a3f9761abbb2317e84e3cbea948ed4f6bba951a8228c",
+     "masked": "f39d5a9dd4c07698c2a3a3f9761abbb2317e84e3cbea948ed4f6bba951a8228c",
+     "byte_length": 65,
+     "hmac": true,
+     "volatile": [
+      "unspaced:f39d5a9dd4c07698c2a3a3f9761abbb2317e84e3cbea948ed4f6bba951a8228c"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "messages",
+     "index": 3,
+     "raw": "ed48a30f07511932b72894c61e0f930ad093b2ad71a096aea7b61f0382252cf1",
+     "canonical": "1be76a9f43cfa19de14155d2c6c88be20e6d49b53e2484f66c605dd19c6bdbda",
+     "masked": "1be76a9f43cfa19de14155d2c6c88be20e6d49b53e2484f66c605dd19c6bdbda",
+     "byte_length": 196,
+     "hmac": true,
+     "volatile": [
+      "unspaced:1be76a9f43cfa19de14155d2c6c88be20e6d49b53e2484f66c605dd19c6bdbda"
+     ],
+     "token_estimate": null
+    },
+    {
+     "role": "messages",
+     "index": 4,
+     "raw": "cb1c5720341e89d7826b5dfc5150e5182d67cd9b8c0b9ccb1803d91c09710398",
+     "canonical": "de99509d5268980d863792200dc51c2c6882eeefaa3007fdecd64a96df22c2fb",
+     "masked": "de99509d5268980d863792200dc51c2c6882eeefaa3007fdecd64a96df22c2fb",
+     "byte_length": 47,
+     "hmac": true,
+     "volatile": [
+      "unspaced:c4c4ac28880c028aa1d0bc1a3e3ab29d80a0a9cf2c6658196ab53a50529776a9",
+      "waited:message"
+     ],
+     "token_estimate": null
+    }
+   ],
+   "params": {
+    "reasoning": "8bf2af787ae526954dc13aaef9cf77e2"
+   },
+   "has_breakpoint": false,
+   "ttl_seconds": null,
+   "facts": {
+    "provider": "openai",
+    "model": "gpt-5.5",
+    "prefix_key": "278a3a53801ba151",
+    "prefix_key_canonical": "df08922090fc187e",
+    "prefix_key_masked": "df08922090fc187e",
+    "prefix_key_masked_time": "df08922090fc187e",
+    "prefix_key_masked_id": "df08922090fc187e",
+    "sys_end": 1,
+    "breakpoints": [],
+    "n_pos": 3,
+    "msgs": [
+     "aeccae9cafbfcccc",
+     "35c8f800a8e45630",
+     "ed48a30f07511932",
+     "cb1c5720341e89d7"
+    ],
+    "nothink": [
+     "eca6a9eafcc662b8",
+     "8e072d050d0573d5",
+     "1cb7ed17960fe5a6",
+     "d6a615976f310489"
+    ],
+    "had_thinking": false,
+    "all_1h": false,
+    "server_tools": true,
+    "cache_key": null,
+    "sent_at": 1765432100.125,
+    "done_at": 1765432103.5,
+    "write_5m": 0,
+    "write_1h": 0,
+    "cache_write": 0,
+    "prompt_tokens": 2000,
+    "completion_tokens": 30,
+    "fanout_age": null,
+    "shared_age": null,
+    "shared_write_pos": null,
+    "volatile_shared_age": null,
+    "volatile_shared_wrote": false,
+    "volatile_shared_kind": null
+   },
+   "fixes_applied": [],
+   "sent_at": 1765432100.125,
+   "engine": null,
+   "engine_caches": 1,
+   "engine_verdict": null,
+   "engine_block": null,
+   "status": 200,
+   "error": null,
+   "usage": {
+    "input_tokens": 2000,
+    "input_tokens_details": {
+     "cached_tokens": 1024
+    },
+    "output_tokens": 30,
+    "total_tokens": 2030
+   },
+   "response_model": "gpt-5.5",
+   "response_id": "resp_1",
+   "native_reason": null,
+   "latency_ms": 3375.0,
+   "overhead_ms": null,
+   "done_at": 1765432103.5,
+   "version": 1
+  },
+  "wire": "{\"provider\": \"openai\", \"api\": \"responses\", \"model\": \"gpt-5.5\", \"session_id\": \"conformance-session\", \"agent_id\": \"proxy\", \"request_id\": \"00000000-0000-4000-8000-000000000001\", \"task_id\": null, \"session_is_user\": false, \"fork_of\": null, \"compaction_event\": false, \"stream\": false, \"previous_response_id\": null, \"blocks\": [{\"role\": \"tools\", \"index\": 0, \"raw\": \"f575c1441939f8c7812acb989fb20a84429decfe0d4ca809307fe071c4a63ac6\", \"canonical\": \"608edb0fee44210f1d46485ca0c198e60c59a4e0e847267d89bab400ece4383b\", \"masked\": \"608edb0fee44210f1d46485ca0c198e60c59a4e0e847267d89bab400ece4383b\", \"byte_length\": 133, \"hmac\": true, \"volatile\": [\"unspaced:608edb0fee44210f1d46485ca0c198e60c59a4e0e847267d89bab400ece4383b\", \"edge:prefixwise-conformance/1.0\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 1, \"raw\": \"aeccae9cafbfcccc67517b0100b06c0c46b06b86049c9f3399ca0e046fcc3574\", \"canonical\": \"b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4\", \"masked\": \"b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4\", \"byte_length\": 33, \"hmac\": true, \"volatile\": [\"unspaced:b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 2, \"raw\": \"35c8f800a8e45630a4553b678967454b8ae37d74673009e4b92685b9a262f858\", \"canonical\": \"f39d5a9dd4c07698c2a3a3f9761abbb2317e84e3cbea948ed4f6bba951a8228c\", \"masked\": \"f39d5a9dd4c07698c2a3a3f9761abbb2317e84e3cbea948ed4f6bba951a8228c\", \"byte_length\": 65, \"hmac\": true, \"volatile\": [\"unspaced:f39d5a9dd4c07698c2a3a3f9761abbb2317e84e3cbea948ed4f6bba951a8228c\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 3, \"raw\": \"ed48a30f07511932b72894c61e0f930ad093b2ad71a096aea7b61f0382252cf1\", \"canonical\": \"1be76a9f43cfa19de14155d2c6c88be20e6d49b53e2484f66c605dd19c6bdbda\", \"masked\": \"1be76a9f43cfa19de14155d2c6c88be20e6d49b53e2484f66c605dd19c6bdbda\", \"byte_length\": 196, \"hmac\": true, \"volatile\": [\"unspaced:1be76a9f43cfa19de14155d2c6c88be20e6d49b53e2484f66c605dd19c6bdbda\"], \"token_estimate\": null}, {\"role\": \"messages\", \"index\": 4, \"raw\": \"cb1c5720341e89d7826b5dfc5150e5182d67cd9b8c0b9ccb1803d91c09710398\", \"canonical\": \"de99509d5268980d863792200dc51c2c6882eeefaa3007fdecd64a96df22c2fb\", \"masked\": \"de99509d5268980d863792200dc51c2c6882eeefaa3007fdecd64a96df22c2fb\", \"byte_length\": 47, \"hmac\": true, \"volatile\": [\"unspaced:c4c4ac28880c028aa1d0bc1a3e3ab29d80a0a9cf2c6658196ab53a50529776a9\", \"waited:message\"], \"token_estimate\": null}], \"params\": {\"reasoning\": \"8bf2af787ae526954dc13aaef9cf77e2\"}, \"has_breakpoint\": false, \"ttl_seconds\": null, \"facts\": {\"provider\": \"openai\", \"model\": \"gpt-5.5\", \"prefix_key\": \"278a3a53801ba151\", \"prefix_key_canonical\": \"df08922090fc187e\", \"prefix_key_masked\": \"df08922090fc187e\", \"prefix_key_masked_time\": \"df08922090fc187e\", \"prefix_key_masked_id\": \"df08922090fc187e\", \"sys_end\": 1, \"breakpoints\": [], \"n_pos\": 3, \"msgs\": [\"aeccae9cafbfcccc\", \"35c8f800a8e45630\", \"ed48a30f07511932\", \"cb1c5720341e89d7\"], \"nothink\": [\"eca6a9eafcc662b8\", \"8e072d050d0573d5\", \"1cb7ed17960fe5a6\", \"d6a615976f310489\"], \"had_thinking\": false, \"all_1h\": false, \"server_tools\": true, \"cache_key\": null, \"sent_at\": 1765432100.125, \"done_at\": 1765432103.5, \"write_5m\": 0, \"write_1h\": 0, \"cache_write\": 0, \"prompt_tokens\": 2000, \"completion_tokens\": 30, \"fanout_age\": null, \"shared_age\": null, \"shared_write_pos\": null, \"volatile_shared_age\": null, \"volatile_shared_wrote\": false, \"volatile_shared_kind\": null}, \"fixes_applied\": [], \"sent_at\": 1765432100.125, \"engine\": null, \"engine_caches\": 1, \"engine_verdict\": null, \"engine_block\": null, \"status\": 200, \"error\": null, \"usage\": {\"input_tokens\": 2000, \"input_tokens_details\": {\"cached_tokens\": 1024}, \"output_tokens\": 30, \"total_tokens\": 2030}, \"response_model\": \"gpt-5.5\", \"response_id\": \"resp_1\", \"native_reason\": null, \"latency_ms\": 3375.0, \"overhead_ms\": null, \"done_at\": 1765432103.5, \"version\": 1}"
+ }
+}
