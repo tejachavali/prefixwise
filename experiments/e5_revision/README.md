@@ -12,6 +12,7 @@ python3 experiments/e5_revision/e5_revision.py ablation   # run 1
 python3 experiments/e5_revision/e5_revision.py hard       # run 2
 python3 experiments/e5_revision/e5_revision.py sweep      # run 3
 <venv with prefixcash==0.2.1>/bin/python experiments/e5_revision/e5_revision.py baseline   # run 4
+python3 experiments/e5_revision/e5_revision.py canonical  # run 5
 python3 -m pytest tests/test_e5_revision.py
 ```
 
@@ -30,6 +31,10 @@ requests:
 - **capped** (seed 4): 120 conversations, 12 to a session, interleaved at random against a shared mock
   cache capped at 100,000 tokens (LRU, whole prompts), with E5's kinds at 8% of turns and the same
   request sent again at 5%.
+- **re-serializations** (seed 5): true re-serializations that change bytes but not content (key order,
+  whitespace, NFD, reversed `required` / `enum`), in a tool, the system prompt, an earlier message and the
+  whole body, 30 conversations each, scored per fingerprint mode; "invisible" (no hash differs and the mock's
+  prompt did not change) is told from "missed" (run 5).
 
 ## Run 4 mapping (written before the baseline was run)
 
@@ -57,5 +62,5 @@ Scored: named (mapped cause = the injected kind), right section only, `none`, ag
 verdict, and change causes given to append-only turns.
 
 Run records (2026-12-18): `runs/2026-12-18-mock-ablation.md` (run 1), `runs/2026-12-18-mock-hard.md`
-(run 2), `runs/2026-12-18-mock-sweep.md` (run 3), `runs/2026-12-18-mock-prefixcash.md` (run 4). The
+(run 2), `runs/2026-12-18-mock-sweep.md` (run 3), `runs/2026-12-18-mock-prefixcash.md` (run 4), `runs/2026-12-18-mock-canonical.md` (run 5). The
 `unlocated` row was added after the run, for completeness; no request mapped to it.
