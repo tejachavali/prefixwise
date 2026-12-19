@@ -10,7 +10,9 @@
 # MAX_HOURS (default 3), so a hang cannot run up the bill. No keys needed: the model and dataset are public.
 set -uo pipefail
 MODEL="Qwen/Qwen3-4B-Instruct-2507"   # full attention, native context 262,144 (so --full-attention is right)
-CONC=2; ENTRIES=8
+CONC="${CONC:-2}"; ENTRIES="${ENTRIES:-8}"
+# Eviction pressure (check 2): cap SGLang's KV pool, e.g. MAX_TOTAL_TOKENS=200000 CONC=4 ENTRIES=12.
+POOL_ARGS=(); [ -n "${MAX_TOTAL_TOKENS:-}" ] && POOL_ARGS=(--max-total-tokens "$MAX_TOTAL_TOKENS")
 PW_REF="${PW_REF:-claude/agentx-dryrun}"
 MAX_HOURS="${MAX_HOURS:-3}"; KEEP_MINUTES="${KEEP_MINUTES:-60}"
 W="${W:-/workspace}"; OUT="$W/agentx-single"
@@ -52,7 +54,7 @@ uv pip show --python "$W/ax/bin/python" agentx-harness | head -2
 step "start SGLang (cache report + KV events; the first start compiles FlashInfer kernels)"
 PATH="$W/sg312/bin:$PATH" nohup "$W/sg312/bin/python" -m sglang.launch_server --model-path "$MODEL" --port 30000 \
   --context-length "$CONTEXT" --mem-fraction-static 0.85 --enable-metrics --enable-cache-report \
-  --kv-events-config '{"publisher": "zmq", "endpoint": "tcp://*:5557"}' > "$OUT/sglang.log" 2>&1 &
+  --kv-events-config '{"publisher": "zmq", "endpoint": "tcp://*:5557"}' "${POOL_ARGS[@]}" > "$OUT/sglang.log" 2>&1 &
 SG=$!
 for _ in $(seq 240); do
   kill -0 "$SG" 2>/dev/null || fail "SGLang exited (see sglang.log)"
@@ -88,4 +90,11 @@ echo "CHECK 4 - sglang: lines in AgentX's metrics export: $(grep -o '"sglang:' "
 "$W/sg312/bin/python" "$W/prefixwise/experiments/agentx_dryrun/analyze.py" "$OUT/agentx.db" "$OUT/agentx-out" \
   > "$OUT/analyze.txt" 2>&1; head -80 "$OUT/analyze.txt"
 echo "CHECK 2: evicted verdicts marked confirmed in report/analyze. CHECK 3: one session per AgentX agent, no 'default'."
+"$W/sg312/bin/python" - "$OUT/agentx.db" <<'EOF'
+import collections, sqlite3, sys
+rows = sqlite3.connect(sys.argv[1]).execute("select cause, evidence from entries where cause='evicted'").fetchall()
+print("CHECK 2 - evicted verdicts:", len(rows))
+print("  evidence:", collections.Counter((e or "")[:70] for _, e in rows).most_common(5))
+EOF
+grep -ciE "evict" "$OUT/sglang.log" | sed 's/^/SGLang log lines mentioning evict: /'
 finish 0
