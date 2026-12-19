@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # AgentX through Prefixwise on ONE 80 GB GPU on RunPod: the Colab pipeline check (agentx_colab.ipynb) as a script.
 # Pod: 1x H100 or A100 80GB, RunPod's PyTorch template (a CUDA "devel" image: FlashInfer needs nvcc to compile),
-# container disk 50 GB, volume 50 GB at /workspace. In the pod's web terminal:
+# container disk 50 GB, volume 150 GB at /workspace (venvs + model + caches). In the pod's web terminal:
 #   curl -sLO https://raw.githubusercontent.com/tejachavali/prefixwise/claude/agentx-dryrun/experiments/agentx_dryrun/runpod_single_gpu.sh
 #   nohup bash runpod_single_gpu.sh >/dev/null 2>&1 &      # keeps running if the browser closes
 #   tail -f /workspace/agentx-single/run.log
@@ -33,13 +33,16 @@ finish() {
   echo "RESULTS: $W/agentx-single-results.tar.gz. Pod removes itself in $KEEP_MINUTES minutes."
   sleep $((KEEP_MINUTES*60)); remove_pod; exit "${1:-0}"
 }
-fail() { echo "STOPPED: $*"; finish 1; }
+fail() { echo "STOPPED: $*"; df -h "$W" | tail -1; du -sh "$W"/* 2>/dev/null; finish 1; }
 
 step environment
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 MEM=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1)
 [ "${MEM:-0}" -ge 70000 ] 2>/dev/null || fail "need an 80 GB GPU (got '${MEM:-none}' MiB)"
 command -v nvcc >/dev/null || fail "no nvcc: use RunPod's PyTorch template (CUDA devel image)"
+# Venvs (torch, FlashInfer), the model and caches all go on $W: a 50 GB volume ran out mid-download.
+FREE_GB=$(df -BG --output=avail "$W" | tail -1 | tr -dc 0-9); df -h "$W" | tail -1
+[ "${FREE_GB:-0}" -ge "${MIN_FREE_GB:-80}" ] || fail "only ${FREE_GB:-?} GB free on $W: make the volume 150 GB (MIN_FREE_GB=0 skips this)"
 CONTEXT=262144
 
 step "install: SGLang 0.5.23 + Prefixwise in a Python 3.12 venv, AgentX in its own (the Colab-proven stack)"
