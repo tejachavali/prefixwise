@@ -639,3 +639,45 @@ print("bytes/token overall", round(tot_b / tot_t, 3))
 142852 38249 3.73
 bytes/token overall 3.757
 ```
+
+## Addendum: server metrics through Prefixwise (ran, 2026-12-19)
+
+InferenceX's recipes set `AIPERF_REQUIRED_SERVER_METRIC_PREFIX='sglang:'`. That variable is not in
+agentx-harness 1.0.14 (read: no match in the wheel). InferenceX's own wrapper reads it and checks after the run
+(read: `inferencex-e2e/infx/bench/agentic/run.py`, `_check_server_metrics`, InferenceX commit bfb8b36). The
+check needs non-empty `server_metrics_export.json` and `.csv`, and the bytes `"sglang:` in the JSON. The wrapper
+passes `AIPERF_SERVER_METRICS_URLS` (comma-separated) to `agentx profile --server-metrics` (`replay.py`,
+`replay_argv`). AIPerf always also scrapes `--url` + `/metrics` (help text, and "Discovered 1 endpoints" below).
+
+Setup: `standin.py 8100` (now with a `/metrics` in SGLang's `sglang:` naming) and
+`prefixwise serve --port 8200 --upstream http://127.0.0.1:8100 --engine sglang`. Plain `aiperf profile` from the
+AgentX venv (synthetic prompts, 40 requests), since the `agentx` scenario's 900 s minimum adds nothing to a
+metrics test; the scrape code is the same. I did not run InferenceX's check function itself (running code from
+the cloned repo was not allowed here); the grep below applies the same rule.
+
+```bash
+curl -sS http://127.0.0.1:8200/metrics | head -3; curl -sS http://127.0.0.1:8200/metrics | grep -c '^sglang:'
+aiperf profile --url http://localhost:8200 --endpoint /v1/chat/completions --model qwen-standin \
+  --tokenizer Qwen/Qwen2.5-0.5B-Instruct --streaming --concurrency 4 --request-count 40 --output-artifact-dir m1 --ui none
+aiperf profile ... (same) --server-metrics http://127.0.0.1:8100/metrics --output-artifact-dir m2
+for m in m1 m2; do echo "$m json=$(stat -c%s $m/server_metrics_export.json) csv=$(stat -c%s $m/server_metrics_export.csv) \
+  has_\"sglang:=$(grep -c '"sglang:' $m/server_metrics_export.json) has_prefixwise_=$(grep -c 'prefixwise_' $m/server_metrics_export.json)"; \
+  grep -o '"http://[^"]*metrics"' $m/server_metrics_export.json | sort -u; done
+```
+
+```
+HTTP/1.0 200 OK   Content-Type: text/plain; version=0.0.4; charset=utf-8
+# HELP prefixwise_ingest_concurrent_total Turns sent before the compared turn ended (unknown).
+0                                   <- lines starting with sglang: on Prefixwise's /metrics
+m1: Server Metrics: Discovered 1 endpoints: ['http://localhost:8200/metrics']   Server metrics enabled - 1/1 endpoint(s) reachable.
+m2: Server Metrics: Discovered 1 endpoints: ['http://localhost:8200/metrics']   Server metrics enabled - 2/2 endpoint(s) reachable.
+m1 json=10901 csv=3358 has_"sglang:=0 has_prefixwise_=15
+"http://localhost:8200/metrics"
+m2 json=13882 csv=3896 has_"sglang:=2 has_prefixwise_=15
+"http://127.0.0.1:8100/metrics"
+"http://localhost:8200/metrics"
+```
+
+So Prefixwise answers `/metrics` with its own page; it neither proxies it nor returns 404. Run as is, AIPerf
+scrapes only that page and the prefix check fails (m1). Adding `--server-metrics <engine>/metrics` passes it,
+with both endpoints in the export (m2). The GPU recipe in the README uses this.

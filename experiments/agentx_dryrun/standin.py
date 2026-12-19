@@ -91,6 +91,17 @@ def main():
 
     if log or dump:
         upstream.H.do_POST = do_POST
+    get = upstream.H.do_GET
+
+    def do_GET(self):  # /metrics in SGLang's Prometheus naming, for AIPerf's server-metrics scrape
+        if self.path.rstrip("/") != "/metrics":
+            return get(self)
+        held = len(cache.blocks) * PrefixCache.BLOCK_BYTES // 4
+        text = ("# TYPE sglang:cache_hit_rate gauge\nsglang:cache_hit_rate 0\n"
+                f"# TYPE sglang:num_used_tokens gauge\nsglang:num_used_tokens {held}\n")
+        self._send(200, text.encode(), ctype="text/plain; version=0.0.4")
+
+    upstream.H.do_GET = do_GET
     srv = upstream.Server(("127.0.0.1", int(sys.argv[1])), upstream.H)
     print("ready", flush=True)
     srv.serve_forever()
