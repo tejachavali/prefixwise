@@ -339,11 +339,15 @@ def test_engine_evidence_decides_only_when_the_prompt_did_not_change(seed):
     assert classify(prev, curr(routed=("rank 0", "rank 1", 40))).cause is MissCause.ROUTING_MISS
     assert classify(prev, curr(evicted_blocks=0, resident_blocks=40)).cause is MissCause.UNKNOWN  # not an eviction
     applied = rng.choice([m_reorder_tools, m_system_word, m_edit_history])(rng, copy.deepcopy(nxt), "openai")
-    if applied:  # a changed prompt is the cause, whatever the engine saw
+    if applied:  # a changed prompt is the cause, unless the join saw the read stop at a block before it
         changed, expected = applied
         v = classify(prev, _snap(changed, "openai", 20_400, 0, engine=True, evicted_blocks=12))
         assert v.cause is expected
+        v = classify(prev, _snap(changed, "openai", 20_400, 0, engine=True, evicted_blocks=12, evicted_ahead=True))
+        assert v.cause is MissCause.EVICTED and expected in v.secondary  # the change cost nothing
         v = classify(prev, _snap(changed, "openai", 20_400, 0, engine=True, routed=("rank 0", "rank 1", 40)))
+        # Routing keeps the change's verdict: the other cache still held the tail after the change,
+        # so the change did cost that part (splitting the turn between both causes is not done yet).
         assert v.cause is expected
 
 

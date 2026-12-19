@@ -88,6 +88,12 @@ class Restored(tuple):
     the join's half of this one), those removed blocks were never restored from anywhere."""
 
 
+class EvictedAhead(tuple):
+    """A miss's verdict, (blocks removed, 0), where the request stored the removed block at which its
+    read stopped again, unchanged: whatever changed in its prompt came after that block, so the
+    eviction, not the change, stopped the read."""
+
+
 class _Window:
     """Blocks one session's requests reported since its last send, by position."""
 
@@ -284,15 +290,19 @@ class EngineEvents:
                          and self._errors() == check["errors"])
                 self._checks.pop(token, None)
                 return Restored((restored, 0)) if restored and clean else NOTHING
-            key = check["at"].get(max(0, cached_tokens) // check["block_size"])
+            stop = max(0, cached_tokens) // check["block_size"]
+            key = check["at"].get(stop)
         if key is None:
             self._checks.pop(token, None)
             return NOTHING
-        settled = key in check["lost"] or self._settle()  # removals published before the response
+        settled = self._settle()  # removals, and this request's own blocks, published before the response
         with self._lock:
             self._checks.pop(token, None)
             if key in check["lost"]:
-                return len(check["lost"]), 0
+                # The request stored that very block again (same hash: the same tokens up to it), so
+                # its read stopped there before any change in its prompt.
+                ahead = settled and not check["concurrent"] and check["window"].at.get(stop) == key
+                return EvictedAhead((len(check["lost"]), 0)) if ahead else (len(check["lost"]), 0)
             if not settled or self.hybrid or check["concurrent"] or self._errors() != check["errors"]:
                 return NOTHING
             return 0, len(check["keys"] - check["lost"])

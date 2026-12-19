@@ -7,7 +7,7 @@ import pytest
 msgspec = pytest.importorskip("msgspec")  # pip install 'prefixwise[engines]'
 zmq = pytest.importorskip("zmq")
 
-from prefixwise.engines import EngineEvents
+from prefixwise.engines import EngineEvents, EvictedAhead
 from prefixwise.proxy import PrefixwiseProxy
 
 
@@ -78,6 +78,21 @@ def test_judges_the_block_where_the_cache_read_stopped():
     # Turn 3 stopped at block 2 (32 tokens of 16-token blocks) and block 2 was evicted.
     ev.handle(decoded(BlockRemoved(block_hashes=[3], medium="GPU")))
     assert turn(ev, "s", 32) == (1, 0)
+
+
+def test_an_eviction_at_a_block_the_request_repeated_says_so():
+    # AgentX under memory pressure (2026-12-19): a prompt changed deep in the conversation, yet the
+    # read stopped at its first block, which had been removed. The request stored that very block
+    # again (same hash, so the same tokens up to it): the read stopped before the change.
+    ev = EngineEvents()
+    turn(ev, "s", 0, stored([1, 2, 3], "s"))
+    ev.handle(decoded(BlockRemoved(block_hashes=[1, 2, 3], medium="GPU")))
+    v = turn(ev, "s", 0, stored([1, 2, 9], "s"))  # blocks 1-2 recomputed unchanged, block 3 changed
+    assert v == (3, 0) and isinstance(v, EvictedAhead)
+    # The request's own block where the read stopped is another one: the change starts there.
+    ev.handle(decoded(BlockRemoved(block_hashes=[1], medium="GPU")))
+    v = turn(ev, "s", 0, stored([7, 8], "s"))
+    assert v == (1, 0) and not isinstance(v, EvictedAhead)
 
 
 def test_eviction_while_the_request_waits_in_the_queue_counts():
@@ -224,6 +239,33 @@ def two_turns(publisher, cached, *between):
 def test_over_the_wire_confirmed_eviction(publisher):
     res = two_turns(publisher, [0, 0], BlockRemoved(block_hashes=[111, 222], medium="GPU"))
     assert res["cause"] == "evicted"
+
+
+def test_over_the_wire_an_edit_behind_an_eviction_is_the_eviction(publisher):
+    # AgentX under memory pressure (2026-12-19): an earlier reply was rewritten, but the read stopped at
+    # the first block, removed, which the request then stored again unchanged: the edit cost nothing.
+    p, seen = proxy_with(publisher.endpoint, [0, 0])
+    real = p._forward
+    try:
+        warm(publisher, p.engine_events)
+        h = {"x-prefixwise-session-id": "agent-7"}
+        p.handle("openai", dict(NEXT), h)
+        publisher(stored([111, 222, 333], "agent-7"), BlockRemoved(block_hashes=[111, 222, 333], medium="GPU"))
+        assert wait_for(lambda: p.engine_events.snapshot()["removed"] >= 3)
+
+        def forward(*a, **kw):  # the engine computes the request: blocks 1-2 as before, then the edit
+            publisher(stored([111, 222, 999], "agent-7"))
+            assert wait_for(lambda: p.engine_events.snapshot()["stored"] >= 6)
+            return real(*a, **kw)
+        p._forward = forward
+        edited = {**BODY, "messages": NEXT["messages"][:2] + [{"role": "assistant", "content": "Hello, edited."},
+                                                              {"role": "user", "content": "and then?"},
+                                                              {"role": "assistant", "content": "Done."},
+                                                              {"role": "user", "content": "go"}]}
+        res = p.handle("openai", edited, h)[0]
+        assert res["cause"] == "evicted" and res["avoidable_tokens"] == 0
+    finally:
+        p.engine_events.stop()
 
 
 def test_over_the_wire_blocks_still_resident_is_not_an_eviction(publisher):

@@ -826,6 +826,7 @@ class Collector:
         if rec.engine_verdict is not None:
             verdict = rec.engine_verdict
             curr.evicted_blocks, curr.resident_blocks = verdict[0], verdict[1]
+            curr.evicted_ahead = len(verdict) > 3 and verdict[3] == "ahead"
             curr.routed = tuple(verdict[2]) if len(verdict) > 2 and verdict[2] is not None else None
         # Only a verdict the join made on a hit counts as restored (engines.Restored, sent as a 4th
         # element): a miss's removed blocks on a turn the classifier calls a hit were never restored.

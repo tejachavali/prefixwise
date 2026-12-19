@@ -2025,9 +2025,11 @@ class PrefixwiseProxy:
         if engine_verdict is not None:
             routed = engine_verdict[2] if len(engine_verdict) > 2 and engine_verdict[2] is not None else None
             verdict = [engine_verdict[0], engine_verdict[1], list(routed) if routed is not None else None]
-            from .engines import Restored  # loaded with the engine join
+            from .engines import EvictedAhead, Restored  # loaded with the engine join
             if isinstance(engine_verdict, Restored):  # a hit's restored blocks, not a miss's removed ones
                 verdict.append(True)
+            elif isinstance(engine_verdict, EvictedAhead):  # the read stopped before any change (classifier)
+                verdict.append("ahead")
         judged = ctx.get("judge_body") if ctx.get("judge_body") is not None else body
         # A fallback model's answer is that model's turn: its lane, its cache, its price.
         fallback = ctx.get("fallback")

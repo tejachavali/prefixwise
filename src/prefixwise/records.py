@@ -265,7 +265,7 @@ class TurnRecord:
     # -- the engine join, when the edge subscribes to KV events ------------------------------
     engine: str | None = None  # vllm | sglang | None
     engine_caches: int = 1
-    engine_verdict: list | None = None  # [evicted_blocks, resident_blocks, routed] or None
+    engine_verdict: list | None = None  # [evicted_blocks, resident_blocks, routed(, True: restored | "ahead")] or None
     engine_block: int | None = None  # tokens per KV block (page), from the engine's events; None if unseen
     # -- the response ---------------------------------------------------------------------
     status: int = 200
