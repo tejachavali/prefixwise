@@ -8,6 +8,7 @@ each is undone when its run ends (`fingerprints`, `threshold`).
   python3 experiments/e5_revision/e5_revision.py hard       # run 2: pairs, cosmetic+real, a capped cache
   python3 experiments/e5_revision/e5_revision.py sweep      # run 3: each fixed constant at ~5 values
   python3 experiments/e5_revision/e5_revision.py baseline   # run 4: prefixcash on the same request bodies
+  python3 experiments/e5_revision/e5_revision.py canonical  # run 5: true re-serializations, three fingerprint modes
 
 Traffic is generated in advance from fixed seeds (`e5_events`, `injection_events`, `capped_events`), so
 every mode and every threshold value sees the same requests. `e5_events(seed=1)` draws exactly what
@@ -31,6 +32,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -706,6 +708,173 @@ def _baseline_table(rows, ours) -> list[str]:
     return lines
 
 
+# -- run 5: true re-serializations, the canonical hash's own cases --------------------------------------
+# Each kind changes the bytes of one part of the request and not its content. From the injected turn on,
+# the client keeps sending it that way (a serializer changed), so later turns are append-only again.
+
+def _reverse_keys(v):
+    if isinstance(v, dict):
+        return {k: _reverse_keys(x) for k, x in reversed(list(v.items()))}
+    return [_reverse_keys(x) for x in v] if isinstance(v, list) else v
+
+
+def _reverse_lists(v, key: str):
+    """Every list under `key` (a JSON Schema `required` or `enum`) reversed, at any depth."""
+    if isinstance(v, dict):
+        return {k: (x[::-1] if k == key and isinstance(x, list) else _reverse_lists(x, key)) for k, x in v.items()}
+    return [_reverse_lists(x, key) for x in v] if isinstance(v, list) else v
+
+
+def _embedded(text: str, fn=lambda v: v, **dump) -> str:
+    """`text` with the JSON between CONFIG= and END re-serialized: fn applied, dumped with `dump`."""
+    head, rest = text.split("CONFIG=", 1)
+    js, tail = rest.split(" END", 1)
+    return head + "CONFIG=" + json.dumps(fn(json.loads(js)), **dump) + " END" + tail
+
+
+def _nfd(text: str) -> str:
+    return unicodedata.normalize("NFD", text)
+
+
+TEXT_KINDS = {  # inside a string (a system prompt, a message): JSON carried as text, and the text itself
+    "key_order": lambda t: _embedded(t, _reverse_keys),
+    "whitespace": lambda t: _embedded(t, indent=2),
+    "nfd": _nfd,
+    "required": lambda t: _embedded(t, lambda v: _reverse_lists(v, "required")),
+    "enum": lambda t: _embedded(t, lambda v: _reverse_lists(v, "enum")),
+}
+TOOL_KINDS = {  # a tool definition, as JSON in the request
+    "key_order": _reverse_keys,
+    "nfd": lambda t: {**t, "function": {**t["function"], "description": _nfd(t["function"]["description"])}},
+    "required": lambda t: _reverse_lists(t, "required"),
+    "enum": lambda t: _reverse_lists(t, "enum"),
+}
+RESER_KINDS = ([("tools", k) for k in TOOL_KINDS]
+               + [(loc, k) for loc in ("system", "message") for k in ("object_key_order", *TEXT_KINDS)]
+               + [("body", "separators")])
+
+
+def reser_apply(body: dict, loc: str, kind: str, target: int | None) -> dict:
+    """A copy of `body` with one re-serialization applied: to tool `target`, the system prompt (message 0), message
+    `target`, or (`body`) the whole request written as other bytes and parsed back as every edge parses it."""
+    body = copy.deepcopy(body)
+    if loc == "body":
+        assert kind == "separators", kind
+        wire = json.dumps(body, indent=2, ensure_ascii=True).encode()  # other separators, \\u escapes, line breaks
+        assert wire != json.dumps(body).encode()
+        return json.loads(wire)  # (proxy.py _read_json, asgi.py: json.loads of the body bytes)
+    if loc == "tools":
+        body["tools"][target] = TOOL_KINDS[kind](body["tools"][target])
+        return body
+    i = 0 if loc == "system" else target
+    m = body["messages"][i]
+    if kind == "object_key_order":
+        body["messages"][i] = dict(reversed(list(m.items())))
+    else:
+        m["content"] = TEXT_KINDS[kind](m["content"])
+    return body
+
+
+CFG = {"name": "lint", "strict": True, "schema": {"type": "object", "properties": {  # no digits: nothing masked
+    "path": {"type": "string"}, "mode": {"type": "string", "enum": ["fast", "safe", "full"]}},
+    "required": ["path", "mode"]}}
+ACCENTS = " Résumé café, naïve rôle."  # NFC as written
+EMBED = " CONFIG=" + json.dumps(CFG) + " END" + ACCENTS
+# The taxonomy's cause for a re-serialized part, where it has one. The system prompt has none
+# (volatile_system says a date or number changed; system_edit that the wording did), so any cause there is
+# "another cause". A re-serialized whole body is not a change at all once parsed.
+RESER_EXPECTED = {"tools": "tool_reserialize", "message": "history_edit", "system": "(no such cause)", "body": "none"}
+HASHES = ("raw", "canonical", "masked", "unspaced")
+
+
+def _differs(a: dict, b: dict) -> dict:
+    """Per ablation mode, which of the hashes that mode keeps differ between two bodies (any block)."""
+    from prefixwise.proxy import extract_blocks
+    fa, fb = (Fingerprinter().fingerprint_blocks(extract_blocks(x, "openai")) for x in (a, b))
+    diff = [h for h in HASHES if len(fa) != len(fb) or any(getattr(x, h) != getattr(y, h) for x, y in zip(fa, fb))]
+    return {"full": diff, "raw": [h for h in diff if h == "raw"], "canonical": [h for h in diff if h == "canonical"]}
+
+
+def reser_events(seed: int = 5, reps: int = 30, turns: int = 10) -> list[dict]:
+    """One generated conversation per (kind, location), `reps` times. Its system prompt, user messages and tool
+    descriptions carry accented words and its system prompt and user messages a JSON schema as text, its tools
+    an `enum`. At one random turn (3 or later) the kind is applied, and kept on every later turn."""
+    rng = random.Random(seed)
+    out = []
+    for n, (loc, kind) in enumerate(k for _ in range(reps) for k in RESER_KINDS):
+        conv = E.generated(rng, turns)
+        for m in conv:
+            if m["role"] == "user":
+                m["text"] += EMBED
+        state = E.State(conv, rng)
+        head, tail = state.system.rsplit("\nCurrent time: ", 1)
+        state.system = head + EMBED + "\nCurrent time: " + tail
+        for t in state.tools:
+            t["function"]["description"] += ACCENTS
+            t["function"]["parameters"]["properties"]["mode"] = {"type": "string", "enum": ["fast", "safe", "full"]}
+        at, target, sid = rng.randrange(3, turns), None, f"reser-{seed}-{n}"
+        for k in range(turns):
+            body = state.next_body(MODEL)
+            if body is None:
+                break
+            label, extra = ("first_write" if k == 0 else "none"), {}
+            if k >= at:
+                if target is None and loc == "tools":
+                    target = rng.randrange(len(body["tools"]))
+                elif target is None and loc == "message":  # an earlier user message, not the newest
+                    target = rng.choice([i for i, m in enumerate(body["messages"][:-1]) if m["role"] == "user"])
+                plain, body = body, reser_apply(body, loc, kind, target)
+                if k == at:
+                    label = f"{loc}:{kind}"
+                    extra = {"differs": _differs(plain, body),
+                             "mock_sees": E.PrefixCache.render(plain) != E.PrefixCache.render(body)}
+            out.append(_event(sid, body, label, {"expected": RESER_EXPECTED[loc]} if extra else None,
+                              set="reser", loc=loc, kind=kind, **extra))
+    return out
+
+
+def reser_outcome(row: dict, mode: str) -> str:
+    """`invisible`: no hash this mode keeps differs and the mock's rendered prompt did not change either (the
+    correct outcome for a no-op). No hash differs but the mock's prompt did: `missed` (the product cannot see a
+    change the cache saw). Otherwise as `outcome`, where verdict `none` counts as nothing lost when a change
+    cause is kept as secondary or the mock's rendered prompt did not change."""
+    if not row["differs"][mode]:
+        return "missed" if row["mock_sees"] else "invisible"
+    if row["cause"] == row["expected"]:
+        return "named"
+    if row["cause"] in CHANGE_CAUSES:
+        return "other_cause"
+    if row["cause"] == "none" and (set(row["secondary"]) & CHANGE_CAUSES or not row["mock_sees"]):
+        return "seen_nothing_lost"
+    return "missed"
+
+
+def run_canonical(out: Path) -> str:
+    events = reser_events()
+    hit = [e for e in events if e["label"] not in ("none", "first_write")]
+    lines = ["# Run 5: true re-serializations, three fingerprint modes (seed 5, 30 conversations per kind)", "",
+             f"{len(events)} requests, {len(hit)} injected", ""]
+    res = {}
+    for mode in MODES:
+        rows = drive(events, mode)
+        res[mode] = rows
+        lines += [f"## {mode}", "", f"{sum(r['cause'] is None for r in rows)} errors", "",
+                  "| location | kind | n | mock prompt changed | hashes that differ | named | as another cause | "
+                  "seen, nothing lost | missed | invisible | verdicts |", "|---|---|---:|---|---|---|---|---|---|---|---|"]
+        for loc, kind in RESER_KINDS:
+            rs = [r for r in rows if r["label"] == f"{loc}:{kind}"]
+            n, c = len(rs), collections.Counter(reser_outcome(r, mode) for r in rs)
+            hashes = collections.Counter(",".join(r["differs"][mode]) or "-" for r in rs)
+            lines.append(f"| {loc} | {kind} | {n} | {sum(r['mock_sees'] for r in rs)}/{n} | "
+                         + "; ".join(f"{h} {k}" for h, k in hashes.most_common()) + " | "
+                         + " | ".join(frac(c[o], n) for o in ("named", "other_cause", "seen_nothing_lost", "missed", "invisible"))
+                         + " | " + _counts(rs) + " |")
+        fa, g = false_alarms(rows)
+        lines += ["", f"False alarms on append-only turns (a change or waste cause): {frac(fa, g)}", ""]
+    _save(out, "canonical", res)
+    return "\n".join(lines)
+
+
 def _save(out: Path, name: str, res) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{name}_{time.strftime('%Y%m%d-%H%M%S')}.json").write_text(json.dumps(res, indent=1, default=str))
@@ -713,10 +882,11 @@ def _save(out: Path, name: str, res) -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("run", choices=["ablation", "hard", "sweep", "baseline"])
+    ap.add_argument("run", choices=["ablation", "hard", "sweep", "baseline", "canonical"])
     ap.add_argument("--out", default=str(Path(__file__).parent / "results"))
     args = ap.parse_args(argv)
-    text = {"ablation": run_ablation, "hard": run_hard, "sweep": run_sweep, "baseline": run_baseline}[args.run](Path(args.out))
+    text = {"ablation": run_ablation, "hard": run_hard, "sweep": run_sweep, "baseline": run_baseline,
+            "canonical": run_canonical}[args.run](Path(args.out))
     print(text)
     return 0
 

@@ -1,6 +1,7 @@
 """E5 revision harness: ablation switch, harder injections, capped mock, threshold patches, baseline mapping."""
 
 import copy
+import json
 import random
 import sys
 from pathlib import Path
@@ -153,3 +154,77 @@ def test_a_key_order_change_counts_as_a_change():
     for _ in range(4):
         state.next_body("m")
     assert R.inject(state, ["tool_key_reserialize"], rng)["expected"] == "tool_reserialize"
+
+
+def _reser_body():
+    cfg = 'CONFIG={"name": "lint", "schema": {"type": "object", "properties": {"m": {"type": "string", ' \
+          '"enum": ["fast", "safe"]}}, "required": ["m", "p"]}} END Caf\u00e9.'
+    tool = {"type": "function", "function": {"name": "read", "description": "Read caf\u00e9 files.", "parameters": {
+        "type": "object", "properties": {"m": {"type": "string", "enum": ["fast", "safe"]}}, "required": ["m", "p"]}}}
+    return {"model": "m", "tools": [tool], "messages": [{"role": "system", "content": "Sys " + cfg},
+                                                         {"role": "user", "content": "Step 0 " + cfg},
+                                                         {"role": "user", "content": "Step 1"}]}
+
+
+@pytest.mark.parametrize("loc,kind", R.RESER_KINDS)
+def test_each_reserialization_changes_bytes_and_keeps_content(loc, kind):
+    import json
+    import unicodedata
+    body = _reser_body()
+    target = {"tools": 0, "message": 1}.get(loc)
+    after = R.reser_apply(body, loc, kind, target)
+    assert body == _reser_body()  # the input is not changed
+
+    def content(v):  # independent: NFC text, embedded JSON parsed, keys and the two set arrays order-free
+        if isinstance(v, dict):
+            return {k: content(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return sorted((content(x) for x in v), key=lambda x: json.dumps(x, sort_keys=True))
+        if isinstance(v, str):
+            v = unicodedata.normalize("NFC", v)
+            if "CONFIG=" in v:
+                head, rest = v.split("CONFIG=", 1)
+                js, tail = rest.split(" END", 1)
+                return [head, content(json.loads(js)), tail]
+        return v
+    assert content(after) == content(body)
+    if loc == "body":  # only the wire bytes differ: the parse the product does gives the very same dict
+        assert after == body and list(after) == list(body)
+    else:
+        assert json.dumps(after, ensure_ascii=False) != json.dumps(body, ensure_ascii=False)
+
+
+def test_reserialization_events_inject_once_and_keep_sending_it():
+    events = R.reser_events(seed=5, reps=1)
+    assert events == R.reser_events(seed=5, reps=1)  # fixed seed, same traffic
+    by_sid = {}
+    for e in events:
+        by_sid.setdefault(e["sid"], []).append(e)
+    assert len(by_sid) == len(R.RESER_KINDS)
+    for seq in by_sid.values():
+        hit = [i for i, e in enumerate(seq) if e["label"] not in ("none", "first_write")]
+        assert len(hit) == 1 and hit[0] >= 3
+        e, before = seq[hit[0]], seq[hit[0] - 1]
+        part = {"tools": lambda b: json.dumps(b["tools"]), "system": lambda b: json.dumps(b["messages"][0])}.get(e["loc"])
+        if part:  # (serialized: dict equality ignores key order)
+            assert part(e["body"]) != part(before["body"])
+            assert all(part(later["body"]) == part(e["body"]) for later in seq[hit[0]:])
+    one = {(e["loc"], e["kind"]): e for e in events if e["label"] not in ("none", "first_write")}
+    # ALGORITHM.md 2.1: key order at any depth leaves canonical and masked equal; the request is parsed first.
+    assert one["tools", "key_order"]["differs"]["full"] == ["raw"]
+    assert one["body", "separators"]["differs"] == {"full": [], "raw": [], "canonical": []}
+    assert not one["body", "separators"]["mock_sees"]
+    assert one["tools", "key_order"]["mock_sees"]
+
+
+def test_reserialization_outcome_tells_invisible_from_missed():
+    row = {"expected": "tool_reserialize", "secondary": [], "mock_sees": True, "differs": {"full": ["raw"], "raw": ["raw"], "canonical": []}}
+    assert R.reser_outcome(dict(row, cause="tool_reserialize"), "full") == "named"
+    assert R.reser_outcome(dict(row, cause="tool_catalog_change"), "raw") == "other_cause"
+    # No hash the mode keeps differs: a no-op if the cache read on, a miss the product cannot see if it did not.
+    assert R.reser_outcome(dict(row, cause="none", mock_sees=False), "canonical") == "invisible"
+    assert R.reser_outcome(dict(row, cause="evicted"), "canonical") == "missed"
+    assert R.reser_outcome(dict(row, cause="unknown"), "full") == "missed"
+    assert R.reser_outcome(dict(row, cause="none", secondary=["history_edit"]), "full") == "seen_nothing_lost"
+    assert R.reser_outcome(dict(row, cause="none"), "full") == "missed"
+    assert R.reser_outcome(dict(row, cause="none", mock_sees=False), "full") == "seen_nothing_lost"  # nothing to lose
