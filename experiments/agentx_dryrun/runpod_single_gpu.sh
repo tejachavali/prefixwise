@@ -13,9 +13,12 @@ MODEL="Qwen/Qwen3-4B-Instruct-2507"   # full attention, native context 262,144 (
 CONC="${CONC:-2}"; ENTRIES="${ENTRIES:-8}"
 # Eviction pressure (check 2): cap SGLang's KV pool, e.g. MAX_TOTAL_TOKENS=200000 CONC=4 ENTRIES=12.
 POOL_ARGS=(); [ -n "${MAX_TOTAL_TOKENS:-}" ] && POOL_ARGS=(--max-total-tokens "$MAX_TOTAL_TOKENS")
-PW_REF="${PW_REF:-claude/agentx-dryrun}"
+PW_REF="${PW_REF:-claude/agentx-dryrun}"         # clone: the AgentX analysis script lives here
+# Prefixwise itself: this clone by default; PW_INSTALL installs another build instead (e.g. a fix branch, pinned):
+#   PW_INSTALL="prefixwise[engines] @ git+https://github.com/tejachavali/prefixwise@<commit>"
 MAX_HOURS="${MAX_HOURS:-3}"; KEEP_MINUTES="${KEEP_MINUTES:-60}"
 W="${W:-/workspace}"; OUT="$W/agentx-single"
+PW_SPEC=(-e "$W/prefixwise[engines]"); [ -n "${PW_INSTALL:-}" ] && PW_SPEC=("$PW_INSTALL")
 export HF_HOME="$W/hf"
 mkdir -p "$OUT"; exec > >(tee -a "$OUT/run.log") 2>&1
 
@@ -49,9 +52,10 @@ step "install: SGLang 0.5.23 + Prefixwise in a Python 3.12 venv, AgentX in its o
 pip install -q uv || fail "uv install"
 rm -rf "$W/prefixwise"; git clone -q --depth 1 -b "$PW_REF" https://github.com/tejachavali/prefixwise "$W/prefixwise" || fail "clone"
 uv venv -q -p 3.12 "$W/sg312" && uv pip install -q --python "$W/sg312/bin/python" --prerelease=allow \
-  --only-binary outlines_core "sglang==0.5.23" -e "$W/prefixwise[engines]" ninja || fail "SGLang/Prefixwise install"
+  --only-binary outlines_core "sglang==0.5.23" "${PW_SPEC[@]}" ninja || fail "SGLang/Prefixwise install"
 uv venv -q -p 3.12 "$W/ax" && uv pip install -q --python "$W/ax/bin/python" "agentx-harness==1.0.14" || fail "AgentX install"
 "$W/sg312/bin/python" -c "import sglang; print('sglang', sglang.__version__)"; "$W/sg312/bin/prefixwise" --version
+echo "Prefixwise from: ${PW_INSTALL:-$PW_REF clone}"
 uv pip show --python "$W/ax/bin/python" agentx-harness | head -2
 
 step "start SGLang (cache report + KV events; the first start compiles FlashInfer kernels)"
