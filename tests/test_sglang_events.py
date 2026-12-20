@@ -16,7 +16,7 @@ import pytest
 msgspec = pytest.importorskip("msgspec")  # pip install 'prefixwise[engines]'
 zmq = pytest.importorskip("zmq")
 
-from prefixwise.engines import SGLangEvents
+from prefixwise.engines import EvictedAhead, SGLangEvents
 from prefixwise.proxy import PrefixwiseProxy
 
 
@@ -90,6 +90,21 @@ def test_confirmed_where_the_read_stopped_was_evicted():
     two_turns(ev, removed(110, 5), removed(105, 5))  # leaves first, as SGLang evicts
     # Turn 3 read 5 tokens: it stopped at token 5, which was removed with everything after it.
     assert turn(ev, "s", 5) == (10, 0)
+
+
+def test_an_eviction_at_a_block_the_request_repeated_says_so():
+    # AgentX under memory pressure, rerun on PR #396 (2026-12-19): SGLang had removed the session's
+    # chain, and the next request, its history edited further on, stored the same tokens again from
+    # where its read stopped (same chained hash): the read stopped before the edit.
+    ev = SGLangEvents()
+    two_turns(ev, removed(110, 5), removed(105, 5))
+    v = turn(ev, "s", 5, stored(105, 3, parent=104, session="s"), stored(500, 4, parent=107, session="s"))
+    assert v == (10, 0) and isinstance(v, EvictedAhead)
+    # Its own block at the stop is another one: the change starts there.
+    ev = SGLangEvents()
+    two_turns(ev, removed(110, 5), removed(105, 5))
+    v = turn(ev, "s", 5, stored(600, 4, parent=104, session="s"))
+    assert v == (10, 0) and not isinstance(v, EvictedAhead)
 
 
 def test_not_an_eviction_needs_a_full_attention_model():

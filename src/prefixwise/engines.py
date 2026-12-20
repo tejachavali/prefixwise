@@ -1124,16 +1124,14 @@ class SGLangEvents(EngineEvents):
                 self._drop_check(token)
                 return NOTHING
             seg, j, total, gone = judged
-            if self._removed(check, seg, j):
-                self._drop_check(token)
-                return max(gone, 1), 0
-            if self.hybrid or check["concurrent"]:
+            if not self._removed(check, seg, j) and (self.hybrid or check["concurrent"]):
                 self._drop_check(token)
                 return NOTHING
-        # Not removed so far. Wait for this request's own store: SGLang queues events in
-        # order, so it follows every removal made to admit this request. Its first store
-        # starts exactly where its read stopped; the previous request's late finish store
-        # (published after its response) starts elsewhere, so it cannot pass for it.
+        # Wait for this request's own store: SGLang queues events in order, so it follows every
+        # removal made to admit this request. Its first store starts exactly where its read
+        # stopped; the previous request's late finish store (published after its response)
+        # starts elsewhere, so it cannot pass for it. On a removal it says whether the request
+        # stored that very block again (EvictedAhead).
         stop = max(0, cached_tokens)
         end = time.time() + self.barrier_seconds
         while stop not in check["window"][2] and time.time() < end and self._thread is not None:
@@ -1145,7 +1143,9 @@ class SGLangEvents(EngineEvents):
                 return NOTHING
             seg, j, total, gone = judged
             if self._removed(check, seg, j):
-                return max(gone, 1), 0
+                # The same chained hash where the read stopped: the same tokens up to there.
+                ahead = not check["concurrent"] and check["window"][2].get(stop, (None,))[0] == seg.hashes[j]
+                return EvictedAhead((max(gone, 1), 0)) if ahead else (max(gone, 1), 0)
             barrier = stop in check["window"][2] or self._thread is None
             if (not barrier or check["concurrent"] or check["overflowed"]
                     or self._errors() != check["errors"]):
