@@ -1070,7 +1070,7 @@ def classify(prev: RequestSnapshot | None, curr: RequestSnapshot,
         return Classification(MissCause.EVICTED, None,
                               "confirmed: the block where the cache read stopped was removed from GPU memory "
                               f"({curr.evicted_blocks} of the previous request's KV blocks removed; KV events)",
-                              secondary, native_reason)
+                              secondary, native_reason, cold_unchanged=not shared_missed)
 
     if curr.routed:
         before, now, held = curr.routed

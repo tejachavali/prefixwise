@@ -329,8 +329,10 @@ def over_the_wire(publisher, cached, *between, own_store=True, **kw):
 
 
 def test_over_the_wire_confirmed_eviction(publisher):
-    res, _ = over_the_wire(publisher, [0, 0], removed(1000, 3000))
+    res, p = over_the_wire(publisher, [0, 0], removed(1000, 3000))
     assert res["cause"] == "evicted" and res["evidence"].startswith("confirmed")
+    with p.ledger.reader() as conn:  # what the engine had cached and computed again: the capacity loss
+        assert conn.execute("SELECT missed_tokens FROM entries ORDER BY id DESC LIMIT 1").fetchone()[0] == 4000
 
 
 def test_over_the_wire_still_resident_is_not_an_eviction(publisher):

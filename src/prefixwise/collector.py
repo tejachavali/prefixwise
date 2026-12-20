@@ -1063,11 +1063,14 @@ class Collector:
         # turn whose usage reports what it wrote (so what it left is known, zero included), and a
         # request whose own usage does too (so what its markers cover is known).
         left = prev.cached_tokens + prev.cache_written if prev is not None and prev.write_reported else None
+        covered = cached + entry.cache_write_tokens if write_reported(provider, usage) else None
+        if curr.engine and entry.cause == "evicted" and prev is not None:
+            # An engine caches all it computes, with no markers: it held all of the previous prompt.
+            left, covered = prev.prompt_tokens, prompt_tokens
         entry.missed_tokens = missed_for_turn(entry.cause, result.legit, prompt_tokens, cached,
                                               prev.prompt_tokens if prev else None, left,
                                               unchanged=unchanged_prompt,
-                                              covered_tokens=cached + entry.cache_write_tokens
-                                              if write_reported(provider, usage) else None,
+                                              covered_tokens=covered,
                                               marker_shared=last_marker_shared(prev_facts, rec.facts))
         if entry.missed_tokens is not None:
             entry.missed_cost = self.prices.missed_cost(priced_model, entry.missed_tokens, prompt_tokens,

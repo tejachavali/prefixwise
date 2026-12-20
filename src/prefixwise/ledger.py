@@ -258,11 +258,11 @@ def avoidable_for_turn(legit: bool | None, prompt_tokens: int, cached_tokens: in
     return max(0, reusable - cached_tokens)
 
 
-# The expected miss that gets a figure: the cache entry expired. (Not an engine's eviction yet: what
-# an engine held is counted in blocks and its dollars are not priced. Not a miss after a change with
-# a legitimate cause, a compaction or a new tool: how much of the prompt before the change could
-# have been read is not known in tokens.)
-EXPECTED_MISS_CAUSES = frozenset({"ttl_expired"})
+# The expected misses that get a figure: the cache entry expired, and a self-hosted engine evicted it
+# (confirmed from KV events: the engine had cached all of the previous prompt). Not a miss after a
+# change with a legitimate cause, a compaction or a new tool: how much of the prompt before the change
+# could have been read is not known in tokens.
+EXPECTED_MISS_CAUSES = frozenset({"ttl_expired", "evicted"})
 
 
 def missed_for_turn(cause: str | None, legit: bool | None, prompt_tokens: int, cached_tokens: int,
