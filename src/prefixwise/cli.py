@@ -1195,6 +1195,42 @@ def _import_gateway(log_path: str, ledger_path: str, args, since: float | None) 
             "last": st["last"] or entries[-1]["end"], "failed": st["failed"]}
 
 
+def _engines_missing() -> bool:
+    try:
+        import msgspec  # noqa: F401
+        import zmq  # noqa: F401
+    except ImportError:
+        print("prefixwise: this needs pyzmq and msgspec: pip install 'prefixwise[engines]'", file=sys.stderr)
+        return True
+    return False
+
+
+def cmd_record_kv(args) -> int:
+    if _engines_missing():
+        return 2
+    from .evictions import record
+    stats = {"messages": 0, "gaps": 0}
+    try:
+        stats = record(args.endpoint, args.file, seconds=args.seconds)
+    except KeyboardInterrupt:
+        pass
+    lost = f"; {stats['gaps']:,} lost (gaps in the engine's sequence numbers)" if stats["gaps"] else ""
+    print(f"{stats['messages']:,} KV-event messages appended to {args.file}{lost}", file=sys.stderr)
+    return 0
+
+
+def cmd_evictions(args) -> int:
+    if _engines_missing():
+        return 2
+    from .evictions import analyze, read_recording, render
+    errors: list = []
+    result = analyze(read_recording(args.file, errors))
+    print(json.dumps(result, indent=2, default=str) if args.json else render(result))
+    if errors:
+        print(f"prefixwise: {len(errors):,} line(s) of the recording could not be read and were skipped", file=sys.stderr)
+    return 0
+
+
 def cmd_request(args) -> int:
     row = _open_existing_ledger(args).get_request(args.request_id)
     if row is None:
@@ -1590,6 +1626,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fail-on-waste", action="store_true",
                    help="exit 2 if any turn is classified as waste (for CI gates on prompt changes)")
     p.set_defaults(func=cmd_explain)
+    p = sub.add_parser("record-kv", help="record a vLLM or SGLang KV-event stream to a file (for `evictions`)",
+                       description="Append an engine's KV-event stream (its --kv-events-config ZMQ endpoint) to a "
+                                   "file, one JSON line per message: hashes and counts, read later by "
+                                   "`prefixwise evictions`. Runs until --seconds pass or Ctrl-C.")
+    p.add_argument("endpoint", help="the engine's KV-event endpoint, e.g. tcp://127.0.0.1:5557")
+    p.add_argument("file", help="the recording to append to")
+    p.add_argument("--seconds", type=float, default=None, help="stop after this many seconds (default: until Ctrl-C)")
+    p.set_defaults(func=cmd_record_kv)
+    p = sub.add_parser("evictions", help="from a KV-event recording: what evictions made the engine compute again, "
+                                         "who evicted whom, and what would recover it",
+                       description="Eviction blame from a recording made by `prefixwise record-kv`.")
+    p.add_argument("file", help="the recording (gzip or not)")
+    p.add_argument("--json", action="store_true", help="the analysis as JSON")
+    p.set_defaults(func=cmd_evictions)
     _order_commands(sub)
     return ap
 
@@ -1597,7 +1647,7 @@ def build_parser() -> argparse.ArgumentParser:
 # The order `prefixwise --help` lists the commands in: what a new user reaches for first, the
 # collector (for a fleet) last. A command missing from here keeps its place after these.
 COMMAND_ORDER = ("demo", "run", "import", "serve", "report", "fixes", "check", "explain", "prices", "request",
-                 "export", "task", "prune", "collect", "keys")
+                 "export", "task", "prune", "record-kv", "evictions", "collect", "keys")
 
 
 def _order_commands(sub) -> None:

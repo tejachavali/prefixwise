@@ -402,3 +402,26 @@ skew, failed requests), fixed above. The rules above answer all of them.
   clause found that divides a prefix is Llama 3.x's date line in the system header: every session's
   prefix is recomputed once a day at the server's midnight, with no change in the request. Open: a
   run across that midnight.
+
+## Eviction blame: what evictions cost, and what would recover it
+
+Record the engine's KV-event stream while traffic runs, then read it:
+
+```bash
+prefixwise record-kv tcp://127.0.0.1:5557 kv.jsonl --seconds 3600   # beside the engine; hashes and counts only
+prefixwise evictions kv.jsonl
+```
+
+It says how many prompt tokens the engine computed and how many of them it computed again because it had
+evicted them; how soon evicted blocks were needed again; which sessions' requests did the evicting (each
+removal is charged to the session whose blocks the engine stored next: by order, since the events name no
+request); how much of the evictions hit prefixes several sessions share; and what an offload tier keeping
+evicted blocks for 30 s to 10 min would have caught, with the space it needs. That last part is a prediction:
+restoring from CPU memory costs time, so measure it (HiCache, LMCache) before relying on it.
+
+On the AgentX traces under memory pressure (SGLang 0.5.23, 200K KV tokens, 4 sessions at a time, 2026-12-20):
+87% of the tokens computed were computed again after an eviction, needed again a median 47 s later, with no
+session dominating; keeping evicted blocks 120 s (about 292K tokens of space) would have caught 85% of it
+([record](../experiments/e_evict/runs/2026-12-20-agentx-sglang-eviction-blame.md)). On SGLang, which reports only
+the blocks a request newly stores, the share of evictions that hit prefixes several sessions share is not
+measurable and is left out; vLLM in the "full" report mode that Prefixwise asks for reports it.

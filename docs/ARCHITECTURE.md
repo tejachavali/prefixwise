@@ -234,7 +234,8 @@ sequenceDiagram
 | `intake.py` | the copy intake on `prefixwise collect`: a gateway's copies of its calls, queued (bounded), held a short window, judged through `Replay` |
 | `check.py`, `pytest_plugin.py` | `prefixwise check`: the CI gate (findings, allow-list, baseline, projection); the plugin that names each test as a scenario |
 | `demo.py` | `prefixwise demo`: a scripted agent against the built-in mock |
-| `cli.py` (`__main__.py` runs it) | `demo`, `serve`, `collect`, `run`, `check`, `report`, `import`, `explain`, `export`, `task`, `fixes`, `prices`, `prune`, `request` |
+| `evictions.py` | eviction blame from a recorded KV-event stream: what evictions cost, who evicted whom, an offload what-if (`record-kv`, `evictions`) |
+| `cli.py` (`__main__.py` runs it) | `demo`, `serve`, `collect`, `run`, `check`, `report`, `import`, `explain`, `export`, `task`, `fixes`, `prices`, `prune`, `request`, `record-kv`, `evictions` |
 
 ## How a cause is decided
 

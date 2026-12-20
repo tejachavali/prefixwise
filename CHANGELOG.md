@@ -15,6 +15,8 @@
 
 **New:**
 
+- **Eviction blame** (`prefixwise record-kv`, `prefixwise evictions`): from a recording of a vLLM or SGLang KV-event stream, how much of the prefill computed again blocks the engine had evicted, how soon they were needed again, who evicted whom, and what an offload tier would have caught. On the AgentX traces under memory pressure: 87% of computed tokens, needed again after a median 47 s ([record](experiments/e_evict/runs/2026-12-20-agentx-sglang-eviction-blame.md)). Needs the engines extra. docs/ENGINES.md.
+
 - **A short FAQ in the README** (#184), which is also the PyPI page: whether Prefixwise stores your prompts, changes your requests or slows them down, whether you need a proxy, what happens if it fails, what trying it costs, and how it differs from your provider's cache numbers. The Ways in table gains a row for gateways in Rust, Go or another language (the copy intake, or the Rust edge crate).
 
 - **OpenHands tasks, with no setup beyond one variable** (#264). The OpenHands SDK (1.66.0 and later) sends `x-openhands-root-session-id` to the gateways listed in `OH_LLM_GATEWAY_ATTRIBUTION`: the root conversation, which its subagents share. `prefixwise serve`, `import gateway`, the copy intake, the LiteLLM callback and the Rust edge crate (`prefixwise-edge`, shed turns included) read it as the session and as the task, so `report --by task_id` gives an OpenHands task's cost across its subagents. Each subagent's conversation is still compared with its own earlier turns. Prefixwise's own headers, a body `session_id` or `task_id`, Codex's and Claude Code's ids, and LiteLLM's own session id all win over it; the client's generic `x-session-id` does not. The GUIDE lists the header.

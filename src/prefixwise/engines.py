@@ -69,7 +69,7 @@ _POSITIONAL = {
 }
 
 
-def _named(ev):
+def named_event(ev):
     """An event as a map: vLLM >= 0.23.1 and SGLang send maps already; vLLM <= 0.23.0 sends
     [tag, field, ...] by position, trailing defaults omitted. An unknown tag keeps only its type."""
     if isinstance(ev, dict):
@@ -79,6 +79,9 @@ def _named(ev):
         out["type"] = ev[0]
         return out
     raise TypeError(f"not a KV event: {type(ev).__name__}")
+
+
+_named = named_event  # (the name the joins use)
 
 
 class Restored(tuple):
