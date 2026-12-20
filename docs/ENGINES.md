@@ -424,4 +424,7 @@ On the AgentX traces under memory pressure (SGLang 0.5.23, 200K KV tokens, 4 ses
 session dominating; keeping evicted blocks 120 s (about 292K tokens of space) would have caught 85% of it
 ([record](../experiments/e_evict/runs/2026-12-20-agentx-sglang-eviction-blame.md)). On SGLang, which reports only
 the blocks a request newly stores, the share of evictions that hit prefixes several sessions share is not
-measurable and is left out; vLLM in the "full" report mode that Prefixwise asks for reports it.
+measurable and is left out; vLLM in the "full" report mode that Prefixwise asks for reports it. The same run on vLLM
+0.33.0 gave the same answer within a few points (87%, median 50 s, a 120 s tier catching 86%; 2% of evictions
+hit shared prefixes) in 2 min 52 s and 104 MB for a 2.46 GB recording
+([record](../experiments/e_evict/runs/2026-12-20-agentx-vllm-eviction-blame.md)).

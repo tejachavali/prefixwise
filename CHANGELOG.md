@@ -15,7 +15,7 @@
 
 **New:**
 
-- **Eviction blame** (`prefixwise record-kv`, `prefixwise evictions`): from a recording of a vLLM or SGLang KV-event stream, how much of the prefill computed again blocks the engine had evicted, how soon they were needed again, who evicted whom, and what an offload tier would have caught. On the AgentX traces under memory pressure: 87% of computed tokens, needed again after a median 47 s ([record](experiments/e_evict/runs/2026-12-20-agentx-sglang-eviction-blame.md)). Needs the engines extra. docs/ENGINES.md.
+- **Eviction blame** (`prefixwise record-kv`, `prefixwise evictions`): from a recording of a vLLM or SGLang KV-event stream, how much of the prefill computed again blocks the engine had evicted, how soon they were needed again, who evicted whom, and what an offload tier would have caught. On the AgentX traces under memory pressure: 87% of computed tokens, needed again after a median 47 s ([record](experiments/e_evict/runs/2026-12-20-agentx-sglang-eviction-blame.md); on vLLM the same within a few points: [record](experiments/e_evict/runs/2026-12-20-agentx-vllm-eviction-blame.md)). Needs the engines extra. docs/ENGINES.md.
 
 - **A short FAQ in the README** (#184), which is also the PyPI page: whether Prefixwise stores your prompts, changes your requests or slows them down, whether you need a proxy, what happens if it fails, what trying it costs, and how it differs from your provider's cache numbers. The Ways in table gains a row for gateways in Rust, Go or another language (the copy intake, or the Rust edge crate).
 
