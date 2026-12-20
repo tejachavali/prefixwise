@@ -60,6 +60,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import __version__
+from .fixes import skipped_header
 from .proxy import CLASSIFIED_PATHS, MAX_BODY_BYTES, PrefixwiseProxy, StreamAccumulator, _reachable, route
 
 _MISSING = object()
@@ -390,6 +391,9 @@ class _Relay:
         if self.started:
             return
         self.started = True
+        skipped = skipped_header(self.ctx.get("fixes_skipped"))  # known before the answer: on every response
+        if skipped:
+            extra = [*extra, (b"x-prefixwise-fixes-skipped", skipped.encode())]
         await self._send({"type": "http.response.start", "status": self.status, "headers": self.headers + extra})
 
     async def _complete_json(self) -> None:
