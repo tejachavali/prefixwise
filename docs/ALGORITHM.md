@@ -694,8 +694,13 @@ results):
    never waste, whatever changed. The test computes avoidable tokens with the cap the collector
    uses. (The early-breakpoint case in section 5 is the one waste that is bounded by the shorter
    prompt and not by `R`.)
-7. **Engine evidence decides only an unchanged prompt.** An eviction or a routing miss from events
-   never replaces a cause named by a changed block.
+7. **Engine evidence decides an unchanged prompt, and an eviction ahead of a change.** A routing miss
+   from events never replaces a cause named by a changed block. An eviction from events replaces it
+   only when the removed block where the read stopped is one this request stored again with the same
+   hash (block hashes chain, so the prompt was the same up to there): the read stopped before the
+   change, an engine evicts a prefix from its end inwards, and so the change cost nothing; it stays in
+   `secondary`. A read that stops at the change is the change's. Known limit: a change on a turn
+   routed to another cache is all the change's, though the routing cost the part before it.
 8. **Model switch and first turn win** over every rule of 2.1 to 2.3 (2.4's two in-flight facts can
    still leave a turn unjudged, and an engine that keeps no prefix cache still turns a miss into
    `unknown`).

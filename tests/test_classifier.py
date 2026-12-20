@@ -112,6 +112,29 @@ def test_edit_inside_prior_prefix_is_history_edit():
     assert classify(prev, curr).cause is MissCause.HISTORY_EDIT
 
 
+def test_an_edit_behind_an_eviction_cost_nothing():
+    """AgentX under memory pressure (2026-12-19): a history edit deep in the prompt, yet the read
+    stopped at the first few tokens and KV events show that block was removed. Without the edit the
+    read would have stopped there all the same, so the edit cost nothing: the eviction is the cause."""
+    u1 = {"role": "user", "content": "hi"}
+    a1 = {"role": "assistant", "content": "hello"}
+    prev = RequestSnapshot(model="m", engine=True, prompt_tokens=2000,
+                           blocks=FP.fingerprint_blocks(_conv(u1, a1)))
+    edited = _conv(u1, {"role": "assistant", "content": "hello, edited"}, {"role": "user", "content": "more"})
+    curr = RequestSnapshot(model="m", engine=True, prompt_tokens=2100, cached_tokens=6, gap_seconds=30,
+                           evicted_blocks=3, resident_blocks=0, evicted_ahead=True,
+                           blocks=FP.fingerprint_blocks(edited))
+    c = classify(prev, curr)
+    assert c.cause is MissCause.EVICTED and c.legit is not False
+    assert MissCause.HISTORY_EDIT in c.secondary and c.evidence.startswith("confirmed")
+    # Removed, but the request's own block there differs: the read stopped at the edit, the edit's.
+    curr.evicted_ahead = False
+    assert classify(prev, curr).cause is MissCause.HISTORY_EDIT
+    # The block where the read stopped is still on the GPU: the edit is the cause.
+    curr.evicted_blocks, curr.resident_blocks = 0, 12
+    assert classify(prev, curr).cause is MissCause.HISTORY_EDIT
+
+
 def test_truncated_history_is_history_edit():
     u1 = {"role": "user", "content": "hi"}
     a1 = {"role": "assistant", "content": "hello"}

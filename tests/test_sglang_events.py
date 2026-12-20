@@ -16,7 +16,7 @@ import pytest
 msgspec = pytest.importorskip("msgspec")  # pip install 'prefixwise[engines]'
 zmq = pytest.importorskip("zmq")
 
-from prefixwise.engines import SGLangEvents
+from prefixwise.engines import EvictedAhead, SGLangEvents
 from prefixwise.proxy import PrefixwiseProxy
 
 
@@ -90,6 +90,44 @@ def test_confirmed_where_the_read_stopped_was_evicted():
     two_turns(ev, removed(110, 5), removed(105, 5))  # leaves first, as SGLang evicts
     # Turn 3 read 5 tokens: it stopped at token 5, which was removed with everything after it.
     assert turn(ev, "s", 5) == (10, 0)
+
+
+def test_an_eviction_at_a_block_the_request_repeated_says_so():
+    # AgentX under memory pressure, rerun on PR #396 (2026-12-19): SGLang had removed the session's
+    # chain, and the next request, its history edited further on, stored the same tokens again from
+    # where its read stopped (same chained hash): the read stopped before the edit.
+    ev = SGLangEvents()
+    two_turns(ev, removed(110, 5), removed(105, 5))
+    v = turn(ev, "s", 5, stored(105, 3, parent=104, session="s"), stored(500, 4, parent=107, session="s"))
+    assert v == (10, 0) and isinstance(v, EvictedAhead)
+    # Its own block at the stop is another one: the change starts there.
+    ev = SGLangEvents()
+    two_turns(ev, removed(110, 5), removed(105, 5))
+    v = turn(ev, "s", 5, stored(600, 4, parent=104, session="s"))
+    assert v == (10, 0) and not isinstance(v, EvictedAhead)
+
+
+def test_the_next_turn_sent_while_the_previous_is_judged_is_not_concurrent():
+    # Debug run on 032dca3 (2026-12-20): a streamed answer reaches the client before the join judges
+    # it, and the join waits up to barrier_seconds for an evicted turn's own store. The client's next
+    # turn came ~6 ms later, found that check open and was marked concurrent, so its eviction ahead
+    # of a history edit was refused (3 of 3 such turns, each after an evicted turn).
+    ev = SGLangEvents()
+    two_turns(ev)
+    a = ev.request_sent("s")                     # turn 3
+    ev.handle(batch(removed(110, 5), removed(105, 5), stored(105, 5, parent=104, session="s")))
+    ev.answered(a)                               # its answer is complete: the stream to the client ends
+    b = ev.request_sent("s")                     # turn 4, before turn 3 is judged
+    assert ev.request_done(a, 5) == (10, 0)
+    ev.handle(batch(removed(105, 5), stored(105, 3, parent=104, session="s"), stored(700, 2, parent=107, session="s")))
+    v = ev.request_done(b, 5)
+    assert isinstance(v, EvictedAhead), v
+    # A request of the session still being answered is concurrent, as before.
+    c = ev.request_sent("s")
+    d = ev.request_sent("s")
+    ev.handle(batch(removed(105, 3), stored(105, 3, parent=104, session="s")))
+    assert not isinstance(ev.request_done(d, 5), EvictedAhead)
+    ev.discard(c)
 
 
 def test_not_an_eviction_needs_a_full_attention_model():
@@ -291,8 +329,10 @@ def over_the_wire(publisher, cached, *between, own_store=True, **kw):
 
 
 def test_over_the_wire_confirmed_eviction(publisher):
-    res, _ = over_the_wire(publisher, [0, 0], removed(1000, 3000))
+    res, p = over_the_wire(publisher, [0, 0], removed(1000, 3000))
     assert res["cause"] == "evicted" and res["evidence"].startswith("confirmed")
+    with p.ledger.reader() as conn:  # what the engine had cached and computed again: the capacity loss
+        assert conn.execute("SELECT missed_tokens FROM entries ORDER BY id DESC LIMIT 1").fetchone()[0] == 4000
 
 
 def test_over_the_wire_still_resident_is_not_an_eviction(publisher):

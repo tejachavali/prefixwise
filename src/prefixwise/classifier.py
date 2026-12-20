@@ -173,6 +173,9 @@ class RequestSnapshot:
     # evicted_blocks == 0 and resident_blocks > 0 when that block is still on the GPU.
     evicted_blocks: int | None = None
     resident_blocks: int | None = None
+    # The removed block where the read stopped is one this request stored again unchanged (same hash):
+    # its prompt had not changed up to there (engines.EvictedAhead).
+    evicted_ahead: bool = False
     # Several caches: (cache that served the previous request, cache that served this one,
     # blocks of the previous request still resident on the first), when the first still held
     # the block where this request's cache read stopped.
@@ -900,6 +903,16 @@ def classify(prev: RequestSnapshot | None, curr: RequestSnapshot,
                                   f"{_since(curr)} exceeds the cache TTL {ttl:.0f}s and nothing "
                                   f"was read; the {changed.cause.value} after it cost nothing more",
                                   secondary + [changed.cause], native_reason, score=False)
+        if curr.evicted_blocks and curr.evicted_ahead:
+            # KV events: the read stopped at a removed block this request sent again unchanged, so
+            # before the change. An engine evicts a prefix from its end inwards: without the change
+            # the read would have stopped there too. (A read that stops at the change is the
+            # change's: its old blocks may be evicted only afterwards.)
+            return Classification(MissCause.EVICTED, None,
+                                  "confirmed: the block where the cache read stopped was removed from GPU memory "
+                                  f"({curr.evicted_blocks} of the previous request's KV blocks removed; KV events); "
+                                  f"the {changed.cause.value} after it cost nothing more",
+                                  secondary + [changed.cause], native_reason, score=False)
         if (curr.provider == "anthropic" and not curr.engine and not curr.has_breakpoint and curr.usage_known
                 and curr.cached_tokens == 0 and _wrote_nothing(prev)
                 and MissCause.BREAKPOINT_MISPLACED not in changed.secondary):
@@ -1057,7 +1070,7 @@ def classify(prev: RequestSnapshot | None, curr: RequestSnapshot,
         return Classification(MissCause.EVICTED, None,
                               "confirmed: the block where the cache read stopped was removed from GPU memory "
                               f"({curr.evicted_blocks} of the previous request's KV blocks removed; KV events)",
-                              secondary, native_reason)
+                              secondary, native_reason, cold_unchanged=not shared_missed)
 
     if curr.routed:
         before, now, held = curr.routed

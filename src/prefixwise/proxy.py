@@ -2025,9 +2025,11 @@ class PrefixwiseProxy:
         if engine_verdict is not None:
             routed = engine_verdict[2] if len(engine_verdict) > 2 and engine_verdict[2] is not None else None
             verdict = [engine_verdict[0], engine_verdict[1], list(routed) if routed is not None else None]
-            from .engines import Restored  # loaded with the engine join
+            from .engines import EvictedAhead, Restored  # loaded with the engine join
             if isinstance(engine_verdict, Restored):  # a hit's restored blocks, not a miss's removed ones
                 verdict.append(True)
+            elif isinstance(engine_verdict, EvictedAhead):  # the read stopped before any change (classifier)
+                verdict.append("ahead")
         judged = ctx.get("judge_body") if ctx.get("judge_body") is not None else body
         # A fallback model's answer is that model's turn: its lane, its cache, its price.
         fallback = ctx.get("fallback")
@@ -4076,6 +4078,10 @@ def make_handler(proxy: PrefixwiseProxy):
                         recording = proxy.begin_recording(ctx, (payload or {}).get("id"))
                     # HTTP/1.0: the stream ends when the connection does. End it for the client
                     # now, so classifying, the ledger write and any KV-event wait never delay it.
+                    # First tell the engine join the answer is complete: the client's next turn
+                    # can arrive before this one is judged, and is not concurrent with it.
+                    if proxy.engine_events is not None:
+                        proxy.engine_events.answered(ctx.get("engine_token"))
                     try:
                         self.wfile.flush()
                         self.connection.shutdown(socket.SHUT_WR)

@@ -20,7 +20,7 @@ RATES = PriceTable.load("").rates_for(OPUS)   # USD per million tokens
 
 
 def test_missed_tokens_are_what_the_cache_had_held_and_was_not_read():
-    assert EXPECTED_MISS_CAUSES == {"ttl_expired"}
+    assert EXPECTED_MISS_CAUSES == {"ttl_expired", "evicted"}
     far = {"covered_tokens": 3200}  # this request's own markers reach the whole of what was left
     assert missed_for_turn("ttl_expired", True, 3200, 0, 3000, 3000, **far) == 3000    # the previous prompt, not the new tail
     assert missed_for_turn("ttl_expired", True, 3200, 500, 3000, 3000, **far) == 2500  # less what was read all the same
@@ -34,7 +34,7 @@ def test_missed_tokens_are_what_the_cache_had_held_and_was_not_read():
     assert missed_for_turn("ttl_expired", True, 3200, 0, 3000, 3000, unchanged=False, **far) is None
     assert missed_for_turn("ttl_expired", False, 3200, 0, 3000, 3000, **far) is None   # waste is in avoidable_tokens, never both
     assert missed_for_turn("ttl_expired", True, 3200, 0, 3000, 3000) is None           # what its markers cover is not known
-    for cause in ("none", "first_write", "model_switch", "compaction_rewrite", "tool_catalog_change", "evicted",
+    for cause in ("none", "first_write", "model_switch", "compaction_rewrite", "tool_catalog_change",
                   "volatile_system", "routing_miss", "unknown", None):
         assert missed_for_turn(cause, True, 3200, 0, 3000, 3000, **far) is None, cause
     # its markers cover less than was left: a figure only when its last marker is where the previous
@@ -43,6 +43,11 @@ def test_missed_tokens_are_what_the_cache_had_held_and_was_not_read():
     assert missed_for_turn("ttl_expired", True, 30300, 0, 30300, 30000, covered_tokens=3000, marker_shared=True) == 3000
     assert missed_for_turn("ttl_expired", True, 30300, 1000, 30300, 30000, covered_tokens=3000, marker_shared=True) == 2000
     assert missed_for_turn("ttl_expired", True, 30300, 0, 30300, 30000, covered_tokens=30000) == 30000
+    # A self-hosted engine's eviction (AgentX on SGLang, 2026-12-20: 140 of 232 later turns, the report said
+    # "no avoidable waste" and gave them no figure). The engine had cached all of the previous prompt.
+    engine = {"covered_tokens": 3200}
+    assert missed_for_turn("evicted", None, 3200, 6, 3000, 3000, **engine) == 2994
+    assert missed_for_turn("evicted", None, 3200, 6, 3000, 3000, unchanged=False, **engine) is None  # an edit ahead: where is not known
 
 
 def two(first, second, u1, u2, seconds):
@@ -467,3 +472,16 @@ def test_the_line_reads_right_with_one_priced_a_tiny_sum_and_large_counts():
                                prompt_tokens=10, cached_tokens=0, avoidable_tokens=0, avoidable_cost=None, legit=True))
     line = next(ln for ln in render(findings(led)).splitlines() if ln.startswith("Expected misses"))
     assert "1,500 x switched model" in line
+
+
+def test_capacity_losses_are_named_beside_no_avoidable_waste():
+    """AgentX on SGLang (2026-12-20): the report said "No avoidable waste found" while 87% of prefill
+    recomputed prompts the engine had evicted. A capacity loss is not waste, but it is the saving."""
+    from prefixwise.findings import no_waste_line
+    f = {"unexplained": [], "summary": {"cost_usd": None, "prompt_tokens": 18_000_000},
+         "expected": [{"cause": "evicted", "requests": 140, "missed_tokens": 9_000_000}]}
+    line = no_waste_line(f)
+    assert line.startswith("No avoidable waste found: every miss had a legitimate cause.")
+    assert "9,000,000 tokens" in line and "50%" in line and "evicted" in line
+    f["expected"][0]["missed_tokens"] = 900_000          # 5%: below the note's threshold
+    assert "evicted" not in no_waste_line(f)

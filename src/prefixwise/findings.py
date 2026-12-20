@@ -775,7 +775,20 @@ def no_waste_line(f: dict) -> str:
         text = "No avoidable waste found in the prompts."
     else:
         text = "No avoidable waste found: every miss had a legitimate cause."
-    return text + _expiry_note(f, f["summary"])
+    return text + _expiry_note(f, f["summary"]) + _eviction_note(f, f["summary"])
+
+
+def _eviction_note(f: dict, s: dict) -> str:
+    """When a self-hosted engine's evictions made it compute again 10% or more of all prompt tokens, the
+    "no avoidable waste" line says so: not waste in the prompts, but the capacity to recover."""
+    evicted = next((e for e in f.get("expected") or [] if e.get("cause") == "evicted"), None)
+    tokens, total = (evicted or {}).get("missed_tokens"), s.get("prompt_tokens")
+    if not tokens or not total or tokens < 0.1 * total:
+        return ""
+    return (f" But the engine evicted cached prompts that conversations needed again: {_n(tokens)} tokens "
+            f"computed again, {_share(tokens, total)} of all prompt tokens. Not waste in the prompts, but "
+            "capacity to recover: more KV memory, a CPU offload tier, or routing each session to the "
+            "replica that holds it.")
 
 
 def expected_details(e: dict) -> list[tuple[str, str | None]]:

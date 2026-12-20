@@ -88,6 +88,12 @@ class Restored(tuple):
     the join's half of this one), those removed blocks were never restored from anywhere."""
 
 
+class EvictedAhead(tuple):
+    """A miss's verdict, (blocks removed, 0), where the request stored the removed block at which its
+    read stopped again, unchanged: whatever changed in its prompt came after that block, so the
+    eviction, not the change, stopped the read."""
+
+
 class _Window:
     """Blocks one session's requests reported since its last send, by position."""
 
@@ -243,7 +249,7 @@ class EngineEvents:
         with self._lock:
             concurrent = False
             for check in self._checks.values():
-                if check["session"] == session_id:  # another request of this session in flight
+                if check["session"] == session_id and not check.get("answered"):  # another request of this session in flight
                     check["concurrent"] = concurrent = True
             prev = self._windows.pop(session_id, None)
             window = self._windows[session_id] = _Window(mixed=concurrent)
@@ -258,6 +264,15 @@ class EngineEvents:
             while len(self._checks) > self.max_sessions:  # requests that never completed
                 self._checks.popitem(last=False)
             return token
+
+    def answered(self, token: int | None) -> None:
+        """The request's answer is complete (sent before it is judged, so a client's next turn can
+        arrive meanwhile): it stores no more prompt blocks, so a request of its session sent now is
+        not concurrent with it."""
+        with self._lock:
+            check = self._checks.get(token)
+            if check is not None:
+                check["answered"] = True
 
     def request_done(self, token: int, cached_tokens: int | None,
                      prompt_tokens: int | None = None) -> tuple[int | None, int | None]:
@@ -284,15 +299,19 @@ class EngineEvents:
                          and self._errors() == check["errors"])
                 self._checks.pop(token, None)
                 return Restored((restored, 0)) if restored and clean else NOTHING
-            key = check["at"].get(max(0, cached_tokens) // check["block_size"])
+            stop = max(0, cached_tokens) // check["block_size"]
+            key = check["at"].get(stop)
         if key is None:
             self._checks.pop(token, None)
             return NOTHING
-        settled = key in check["lost"] or self._settle()  # removals published before the response
+        settled = self._settle()  # removals, and this request's own blocks, published before the response
         with self._lock:
             self._checks.pop(token, None)
             if key in check["lost"]:
-                return len(check["lost"]), 0
+                # The request stored that very block again (same hash: the same tokens up to it), so
+                # its read stopped there before any change in its prompt.
+                ahead = settled and not check["concurrent"] and check["window"].at.get(stop) == key
+                return EvictedAhead((len(check["lost"]), 0)) if ahead else (len(check["lost"]), 0)
             if not settled or self.hybrid or check["concurrent"] or self._errors() != check["errors"]:
                 return NOTHING
             return 0, len(check["keys"] - check["lost"])
@@ -651,6 +670,13 @@ class EngineFleet:
                 for s, t in zip(old, stale):
                     s.discard(t)
             return token
+
+    def answered(self, token: int | None) -> None:
+        with self._lock:
+            entry = self._checks.get(token)
+        if entry is not None:
+            for s, t in zip(entry[2], entry[1]):
+                s.answered(t)
 
     def discard(self, token: int | None) -> None:
         if token is None:
@@ -1024,7 +1050,7 @@ class SGLangEvents(EngineEvents):
         with self._lock:
             concurrent = False
             for check in self._checks.values():
-                if check["session"] == session_id:
+                if check["session"] == session_id and not check.get("answered"):
                     check["concurrent"] = concurrent = True
             prev = self._tails.pop(session_id, None)  # its held tokens move to the check
             window = self._tails[session_id] = [None, concurrent, {}]
@@ -1114,16 +1140,14 @@ class SGLangEvents(EngineEvents):
                 self._drop_check(token)
                 return NOTHING
             seg, j, total, gone = judged
-            if self._removed(check, seg, j):
-                self._drop_check(token)
-                return max(gone, 1), 0
-            if self.hybrid or check["concurrent"]:
+            if not self._removed(check, seg, j) and (self.hybrid or check["concurrent"]):
                 self._drop_check(token)
                 return NOTHING
-        # Not removed so far. Wait for this request's own store: SGLang queues events in
-        # order, so it follows every removal made to admit this request. Its first store
-        # starts exactly where its read stopped; the previous request's late finish store
-        # (published after its response) starts elsewhere, so it cannot pass for it.
+        # Wait for this request's own store: SGLang queues events in order, so it follows every
+        # removal made to admit this request. Its first store starts exactly where its read
+        # stopped; the previous request's late finish store (published after its response)
+        # starts elsewhere, so it cannot pass for it. On a removal it says whether the request
+        # stored that very block again (EvictedAhead).
         stop = max(0, cached_tokens)
         end = time.time() + self.barrier_seconds
         while stop not in check["window"][2] and time.time() < end and self._thread is not None:
@@ -1135,7 +1159,9 @@ class SGLangEvents(EngineEvents):
                 return NOTHING
             seg, j, total, gone = judged
             if self._removed(check, seg, j):
-                return max(gone, 1), 0
+                # The same chained hash where the read stopped: the same tokens up to there.
+                ahead = not check["concurrent"] and check["window"][2].get(stop, (None,))[0] == seg.hashes[j]
+                return EvictedAhead((max(gone, 1), 0)) if ahead else (max(gone, 1), 0)
             barrier = stop in check["window"][2] or self._thread is None
             if (not barrier or check["concurrent"] or check["overflowed"]
                     or self._errors() != check["errors"]):
