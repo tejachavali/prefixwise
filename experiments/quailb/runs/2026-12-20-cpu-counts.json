@@ -1,0 +1,46 @@
+{
+  "reports": 500,
+  "terms": 1127,
+  "mean_report_tokens_all_500": 4065.7,
+  "mean_join_prefix_tokens_all_500": 4118.8,
+  "mean_join_suffix_tokens": 22.3,
+  "reports_per_480k_kv_tokens": 116.5,
+  "what_if_32b_labels": {
+    "serious_reports": 319,
+    "neuro_terms": 505,
+    "cardio_terms": 394,
+    "reports_matched_in_join1": 304,
+    "join1_requests": 161095,
+    "join2_requests": 119776,
+    "join_requests": 280871,
+    "mean_request_tokens": 3788.6,
+    "join1_reuse": {
+      "prompt_tokens": 622888403,
+      "must_compute": 4812539,
+      "cacheable": 618075864
+    },
+    "join2_reuse": {
+      "prompt_tokens": 441224768,
+      "must_compute": 3784328,
+      "cacheable": 437440440
+    },
+    "cacheable_share": 0.9919
+  },
+  "blog": {
+    "reports": 500,
+    "terms": 1127,
+    "join_requests": 248198,
+    "mean_request_tokens": 3965,
+    "kv_cache_tokens": 480000
+  },
+  "blog_count_factorizations_R_times_NplusC": [
+    [
+      193,
+      1286
+    ],
+    [
+      386,
+      643
+    ]
+  ]
+}
