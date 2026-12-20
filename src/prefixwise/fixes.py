@@ -262,6 +262,12 @@ def apply_fixes(body: dict, fixes: tuple[str, ...] | list[str]) -> tuple[dict, l
     return out, applied
 
 
+def skipped_header(skipped: dict | None) -> str | None:
+    """X-Prefixwise-Fixes-Skipped: `fix=reason,...` for each fix that was on but left the request as it was
+    (each reason is a branch where PrefixwiseProxy._prepare applies the fixes) None when there is none."""
+    return ",".join(f"{fix}={why}" for fix, why in skipped.items()) if skipped else None
+
+
 def parse_fixes(spec: str | list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
     """'canonical_tools,other' or a list -> validated tuple. 'optimize' stands for PROVEN_FIXES.
     Unknown names raise."""
