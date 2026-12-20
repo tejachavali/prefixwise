@@ -249,7 +249,7 @@ class EngineEvents:
         with self._lock:
             concurrent = False
             for check in self._checks.values():
-                if check["session"] == session_id:  # another request of this session in flight
+                if check["session"] == session_id and not check.get("answered"):  # another request of this session in flight
                     check["concurrent"] = concurrent = True
             prev = self._windows.pop(session_id, None)
             window = self._windows[session_id] = _Window(mixed=concurrent)
@@ -264,6 +264,15 @@ class EngineEvents:
             while len(self._checks) > self.max_sessions:  # requests that never completed
                 self._checks.popitem(last=False)
             return token
+
+    def answered(self, token: int | None) -> None:
+        """The request's answer is complete (sent before it is judged, so a client's next turn can
+        arrive meanwhile): it stores no more prompt blocks, so a request of its session sent now is
+        not concurrent with it."""
+        with self._lock:
+            check = self._checks.get(token)
+            if check is not None:
+                check["answered"] = True
 
     def request_done(self, token: int, cached_tokens: int | None,
                      prompt_tokens: int | None = None) -> tuple[int | None, int | None]:
@@ -662,6 +671,13 @@ class EngineFleet:
                     s.discard(t)
             return token
 
+    def answered(self, token: int | None) -> None:
+        with self._lock:
+            entry = self._checks.get(token)
+        if entry is not None:
+            for s, t in zip(entry[2], entry[1]):
+                s.answered(t)
+
     def discard(self, token: int | None) -> None:
         if token is None:
             return
@@ -1034,7 +1050,7 @@ class SGLangEvents(EngineEvents):
         with self._lock:
             concurrent = False
             for check in self._checks.values():
-                if check["session"] == session_id:
+                if check["session"] == session_id and not check.get("answered"):
                     check["concurrent"] = concurrent = True
             prev = self._tails.pop(session_id, None)  # its held tokens move to the check
             window = self._tails[session_id] = [None, concurrent, {}]

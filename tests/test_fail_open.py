@@ -597,3 +597,39 @@ def test_overhead_counts_the_time_spent_reading_the_request():
         assert rows(proxy, "overhead_ms")[0][0] >= 50
     finally:
         server.shutdown(); up.server.shutdown()
+
+
+def test_a_streamed_answer_is_reported_answered_before_the_client_can_send_its_next_turn():
+    """Debug run on 032dca3 (2026-12-20): the stream ends for the client before the turn is judged,
+    and the client's next turn arrived while the join still held this turn open, so it read as
+    concurrent. The join must hear that the answer is complete before the client does."""
+    calls = []
+
+    class Events:
+        def request_sent(self, session_id):
+            calls.append(("sent", time.monotonic()))
+            return session_id
+
+        def answered(self, token):
+            calls.append(("answered", time.monotonic()))
+
+        def request_done(self, token, cached, prompt=None):
+            time.sleep(0.3)  # the join waiting for the engine's own store
+            calls.append(("done", time.monotonic()))
+            return (None, None)
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    up = FakeUpstream(stream_lines=[CONTENT, FINISH, DONE])
+    proxy, server, port = run_proxy(upstream_url=up.url, engine="vllm")
+    try:
+        proxy.engine_events = Events()
+        raw_post(port, "/v1/chat/completions", json.dumps({**BODY, "stream": True}).encode())
+        client_done = time.monotonic()
+        time.sleep(0.5)
+        when = dict(calls)
+        assert [c for c, _ in calls] == ["sent", "answered", "done"], calls
+        assert when["answered"] <= client_done < when["done"]
+    finally:
+        server.shutdown(); up.server.shutdown()

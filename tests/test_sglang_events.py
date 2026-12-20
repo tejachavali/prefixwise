@@ -107,6 +107,29 @@ def test_an_eviction_at_a_block_the_request_repeated_says_so():
     assert v == (10, 0) and not isinstance(v, EvictedAhead)
 
 
+def test_the_next_turn_sent_while_the_previous_is_judged_is_not_concurrent():
+    # Debug run on 032dca3 (2026-12-20): a streamed answer reaches the client before the join judges
+    # it, and the join waits up to barrier_seconds for an evicted turn's own store. The client's next
+    # turn came ~6 ms later, found that check open and was marked concurrent, so its eviction ahead
+    # of a history edit was refused (3 of 3 such turns, each after an evicted turn).
+    ev = SGLangEvents()
+    two_turns(ev)
+    a = ev.request_sent("s")                     # turn 3
+    ev.handle(batch(removed(110, 5), removed(105, 5), stored(105, 5, parent=104, session="s")))
+    ev.answered(a)                               # its answer is complete: the stream to the client ends
+    b = ev.request_sent("s")                     # turn 4, before turn 3 is judged
+    assert ev.request_done(a, 5) == (10, 0)
+    ev.handle(batch(removed(105, 5), stored(105, 3, parent=104, session="s"), stored(700, 2, parent=107, session="s")))
+    v = ev.request_done(b, 5)
+    assert isinstance(v, EvictedAhead), v
+    # A request of the session still being answered is concurrent, as before.
+    c = ev.request_sent("s")
+    d = ev.request_sent("s")
+    ev.handle(batch(removed(105, 3), stored(105, 3, parent=104, session="s")))
+    assert not isinstance(ev.request_done(d, 5), EvictedAhead)
+    ev.discard(c)
+
+
 def test_not_an_eviction_needs_a_full_attention_model():
     ev = SGLangEvents(full_attention=True)
     two_turns(ev)

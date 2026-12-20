@@ -4078,6 +4078,10 @@ def make_handler(proxy: PrefixwiseProxy):
                         recording = proxy.begin_recording(ctx, (payload or {}).get("id"))
                     # HTTP/1.0: the stream ends when the connection does. End it for the client
                     # now, so classifying, the ledger write and any KV-event wait never delay it.
+                    # First tell the engine join the answer is complete: the client's next turn
+                    # can arrive before this one is judged, and is not concurrent with it.
+                    if proxy.engine_events is not None:
+                        proxy.engine_events.answered(ctx.get("engine_token"))
                     try:
                         self.wfile.flush()
                         self.connection.shutdown(socket.SHUT_WR)
