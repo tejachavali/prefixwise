@@ -1110,6 +1110,21 @@ class SGLangEvents(EngineEvents):
 
     def request_done(self, token: int, cached_tokens: int | None,
                      prompt_tokens: int | None = None) -> tuple[int | None, int | None]:
+        # [DEBUG-join] temporary: one line per judged request, which branch the join took (claude/debug-join only)
+        t0 = time.time()
+        with self._lock:
+            check = self._checks.get(token)
+            info = {"t_done": round(t0, 3), "session": check["session"] if check else None, "cached": cached_tokens, "prompt": prompt_tokens,
+                    "tail": bool(check and check["tail"]), "concurrent": bool(check and check["concurrent"]),
+                    "overflowed": bool(check and check["overflowed"]),
+                    "starts_at_send": sorted(check["window"][2])[:5] if check else None}
+        v = self._request_done(token, cached_tokens, prompt_tokens, info)
+        info.update(verdict=list(v) if v is not None else None, kind=type(v).__name__, waited=round(time.time() - t0, 4))
+        print("[DEBUG-join]", info, file=sys.stderr, flush=True)
+        return v
+
+    def _request_done(self, token: int, cached_tokens: int | None,
+                      prompt_tokens: int | None, info: dict) -> tuple[int | None, int | None]:
         with self._lock:
             check = self._checks.get(token)
             if check is None or cached_tokens is None:
@@ -1121,6 +1136,7 @@ class SGLangEvents(EngineEvents):
                 return Restored((restored, 0)) if restored else NOTHING
             judged = self._judge(check, max(0, cached_tokens))
             if judged is None:
+                info["first_judge"] = "none"
                 self._drop_check(token)
                 return NOTHING
             seg, j, total, gone = judged
@@ -1142,6 +1158,9 @@ class SGLangEvents(EngineEvents):
             if judged is None:
                 return NOTHING
             seg, j, total, gone = judged
+            info.update(judged=True, removed=self._removed(check, seg, j), stop_in_window=stop in check["window"][2],
+                        own=str(check["window"][2].get(stop, (None,))[0]), prev=str(seg.hashes[j]),
+                        starts=sorted(check["window"][2])[:5], ambiguous=seg.ambiguous)
             if self._removed(check, seg, j):
                 # The same chained hash where the read stopped: the same tokens up to there.
                 ahead = not check["concurrent"] and check["window"][2].get(stop, (None,))[0] == seg.hashes[j]
