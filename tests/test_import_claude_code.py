@@ -255,6 +255,9 @@ def test_review_findings(tmp_path):
     # and later, Opus 5.5 and later, Sonnet 5.5 and later, and Haiku 5.5", an effort change can keep the cache.
     ("claude-opus-5-6", "unknown"), ("claude-sonnet-5-6", "unknown"), ("claude-fable-5-2", "unknown"),
     ("claude-opus-5", "param_rendered"), ("claude-sonnet-5", "param_rendered"),  # older: the change is the cause
+    ("us.anthropic.claude-opus-5-6-v1:0", "unknown"), ("claude-opus-5-6[1m]", "unknown"),  # other spellings
+    ("claude-fable-5-20260301", "param_rendered"),  # Fable 5, dated: the date's digits are no version
+    ("claude-haiku-5-6", "param_rendered"),  # the page names Haiku 5.5 only
 ])
 def test_an_effort_change_is_the_cause_only_on_models_that_do_not_keep_the_cache(tmp_path, model, cause):
     def effort(log):
