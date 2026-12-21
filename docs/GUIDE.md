@@ -196,6 +196,8 @@ The costly regressions are code changes that pass every functional test: a tool 
     command: pytest tests/agent_scenarios
 ```
 
+The Action writes the check's output to the job summary and adds an annotation for each scenario and cause that failed: on the test function when the scenario is a pytest node id (so it shows in the pull request's Files tab), with the turns, the first changed block, the evidence and the fix. Allow-listed findings are notices and the check's warnings are warnings. Annotations never change the job's result; the check's exit code does.
+
 ### Running the proxy yourself
 
 For a long-running proxy, start it and point any OpenAI- or Anthropic-compatible client at it:

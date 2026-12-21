@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""GitHub annotations from a `prefixwise check --json-file` report, for the Action (action.yml).
+
+One `::error` per scenario and cause that failed the gate, placed on the test function when the
+scenario is a pytest node id (`tests/test_agent.py::test_tools`), `::notice` for allow-listed
+findings, `::warning` for the check's warnings. Standard library only, and it reads the JSON, so it
+works with whichever Prefixwise version the Action installed. It never fails the job: the check's
+own exit code decides that.
+
+    python tools/action_annotate.py prefixwise-check.json
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+TITLE = "prefixwise check"
+
+
+def _data(s: str) -> str:
+    return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _prop(s: str) -> str:
+    return _data(s).replace(":", "%3A").replace(",", "%2C")
+
+
+def _where(scenario: str, root: Path) -> str:
+    """`file=…,line=…,` for a pytest node id whose file is inside the workspace, else ''."""
+    path, sep, rest = scenario.partition("::")
+    if not sep:
+        return ""
+    base = root.resolve()
+    file = (base / path).resolve()
+    if base not in file.parents or not file.is_file():
+        return ""
+    name = re.sub(r"\[.*$", "", rest.split("::")[-1])
+    line = 1
+    pat = re.compile(rf"^\s*(async\s+)?def\s+{re.escape(name)}\s*\(")
+    for i, text in enumerate(file.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        if pat.match(text):
+            line = i
+            break
+    return f"file={_prop(file.relative_to(base).as_posix())},line={line},"
+
+
+def _block(f: dict) -> str:
+    if f.get("divergence_role") is None:
+        return "no block differed (markers or parameters)"
+    idx = "" if f.get("divergence_index") is None else f"[{f['divergence_index']}]"
+    return f"first changed block {f['divergence_role']}{idx}"
+
+
+def annotations(report: dict, root: Path) -> list[str]:
+    groups: dict[tuple, list[dict]] = {}
+    for f in report.get("findings", []):
+        groups.setdefault((f["scenario"], f["cause"], f.get("allowed", False)), []).append(f)
+    out = []
+    for (scenario, cause, allowed), fs in groups.items():
+        f = fs[0]
+        turns = ", ".join(str(x["turn"]) for x in fs)
+        where = _where(scenario, root)
+        msg = ("" if where else f"scenario {scenario}, ") + f"turn{'s' if len(fs) > 1 else ''} {turns}: {_block(f)}."
+        if f.get("evidence"):
+            msg += f" {f['evidence']}."
+        if allowed:
+            msg += " Allowed by the allow-list."
+        elif f.get("fix"):
+            msg += f" Fix: {f['fix']}" + (f" ({f['fix_status']})" if f.get("fix_status") else "")
+        level = "notice" if allowed else "error"
+        out.append(f"::{level} {where}title={_prop(f'{TITLE}: {cause}')}::{_data(msg)}")
+    out += [f"::warning title={_prop(TITLE)}::{_data(w)}" for w in report.get("warnings", [])]
+    return out
+
+
+def main(argv: list[str]) -> int:
+    try:
+        report = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
+        print("\n".join(annotations(report, Path.cwd())))
+    except Exception as exc:  # annotations are a convenience: never fail the job over them
+        print(f"::warning title={_prop(TITLE)}::{_data(f'no annotations: {exc}')}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
