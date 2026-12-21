@@ -18,6 +18,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::edge::lock;
+use crate::prefixes::Recent;
 use crate::{NoRuntime, Recorder, Request, Sender, SenderConfig, SenderStats, Turn, TurnRecord};
 
 /// Turns waiting to be fingerprinted, across all builders. A turn holds its request body (shared, not copied), so
@@ -130,12 +131,32 @@ impl Job {
         }
     }
 
+    /// A request on its way to the provider.
+    fn is_sent(&self) -> bool {
+        match self {
+            Job::Sent(_) => true,
+            #[cfg(feature = "tower")]
+            Job::SentCall(_) => true,
+            _ => false,
+        }
+    }
+
     /// A body known to be over `max` (as bytes).
     fn over(&self, max: usize) -> bool {
         match self {
             Job::Turn(t) => t.body.known_len() > max || t.response.payload.known_len() > max,
             Job::Sent(r) => r.body.known_len() > max,
             _ => false,
+        }
+    }
+
+    /// The request id of a turn, to let go of when the turn is dropped.
+    fn into_turn_id(self) -> Option<String> {
+        match self {
+            Job::Turn(t) => t.request_id,
+            #[cfg(feature = "tower")]
+            Job::Call(c) => Some(c.into_request_id()),
+            _ => None,
         }
     }
 
@@ -207,6 +228,10 @@ struct Counts {
 /// One builder's queue.
 struct Shard {
     tx: SyncSender<(Job, usize)>,
+    /// The request ids of turns dropped before the queue, for its builder to let go of (`Recorder::forget`). Bounded
+    /// as the queue is: an id that does not fit is not let go of, and its request counts as in flight until it is
+    /// forgotten.
+    dropped: SyncSender<String>,
     /// Jobs in it now.
     depth: Arc<AtomicUsize>,
 }
@@ -317,11 +342,14 @@ impl Edge {
         let (mut shards, mut builders) = (Vec::with_capacity(n), Vec::with_capacity(n));
         for i in 0..n {
             let (tx, rx) = sync_channel::<(Job, usize)>(per);
+            let (dropped_tx, dropped) = sync_channel::<String>(per);
             let depth = Arc::new(AtomicUsize::new(0));
             let builder = Builder {
                 recorder: recorder.clone(),
                 sender: sender.clone(),
                 rx,
+                dropped,
+                dropped_early: Recent::default(),
                 depth: depth.clone(),
                 capacity: per,
                 shed_from,
@@ -348,7 +376,11 @@ impl Edge {
                     return Err(StartError::Thread(e));
                 }
             }
-            shards.push(Shard { tx, depth });
+            shards.push(Shard {
+                tx,
+                dropped: dropped_tx,
+                depth,
+            });
         }
         Ok(Edge {
             recorder,
@@ -397,12 +429,21 @@ impl Edge {
     pub(crate) fn submit(&self, job: Job) -> bool {
         match self.enqueue(job) {
             Ok(()) => true,
-            Err(why) => {
+            Err((why, job)) => {
                 self.counts.dropped.fetch_add(1, Relaxed);
                 self.sender.note_dropped(why);
+                if let Some(id) = job.into_turn_id() {
+                    self.let_go(id);
+                }
                 false
             }
         }
+    }
+
+    /// Tells the request's builder that its turn was dropped. No lock and nothing allocated: the id is moved.
+    fn let_go(&self, request_id: String) {
+        let shard = &self.shards[self.shard_index(&request_id)];
+        let _ = shard.dropped.try_send(request_id);
     }
 
     /// The limits this edge was started with.
@@ -411,11 +452,19 @@ impl Edge {
         &self.limits
     }
 
-    /// A turn not recorded because a body was over the limit (the tower layer counts its calls here).
+    /// A turn not recorded because a body was over the limit (the tower layer counts its calls here), with its
+    /// request id when the builder was told of its request.
     #[cfg(feature = "tower")]
-    pub(crate) fn note_too_large(&self) {
+    pub(crate) fn note_too_large(&self, request_id: Option<String>) {
         self.counts.dropped.fetch_add(1, Relaxed);
         self.sender.note_dropped(TOO_LARGE);
+        if let Some(id) = request_id {
+            self.let_go(id);
+        }
+    }
+
+    fn shard_index(&self, request_id: &str) -> usize {
+        fnv1a(request_id.as_bytes()) as usize % self.shards.len()
     }
 
     fn shard_of(&self, job: &Job) -> &Shard {
@@ -423,24 +472,28 @@ impl Edge {
             return &self.shards[0];
         }
         let i = match job.request_id() {
-            Some(id) => fnv1a(id.as_bytes()) as usize,
-            None => self.next.fetch_add(1, Relaxed),
+            Some(id) => self.shard_index(id),
+            None => self.next.fetch_add(1, Relaxed) % self.shards.len(),
         };
-        &self.shards[i % self.shards.len()]
+        &self.shards[i]
     }
 
-    fn enqueue(&self, job: Job) -> Result<(), &'static str> {
+    /// Queues a job, or gives it back with why it was not taken.
+    fn enqueue(&self, job: Job) -> Result<(), (&'static str, Job)> {
         if self.closed.load(Relaxed) {
-            return Err("the edge is closed");
+            return Err(("the edge is closed", job));
         }
         let size = job.known_bytes();
         if job.over(self.limits.max_body_bytes) {
-            return Err(TOO_LARGE);
+            return Err((TOO_LARGE, job));
         }
         let before = self.queued.fetch_add(size, Relaxed);
         if before + size > self.limits.queue_bytes {
             self.queued.fetch_sub(size, Relaxed);
-            return Err("the edge's build queue holds its limit of bytes (Limits::queue_bytes)");
+            return Err((
+                "the edge's build queue holds its limit of bytes (Limits::queue_bytes)",
+                job,
+            ));
         }
         let shard = self.shard_of(&job);
         shard.depth.fetch_add(1, Relaxed);
@@ -450,8 +503,8 @@ impl Edge {
                 shard.depth.fetch_sub(1, Relaxed);
                 self.queued.fetch_sub(size, Relaxed);
                 Err(match e {
-                    TrySendError::Full(_) => "the edge's build queue is full",
-                    TrySendError::Disconnected(_) => "the edge's builder has stopped",
+                    TrySendError::Full((job, _)) => ("the edge's build queue is full", job),
+                    TrySendError::Disconnected((job, _)) => ("the edge's builder has stopped", job),
                 })
             }
         }
@@ -512,6 +565,11 @@ struct Builder {
     recorder: Recorder,
     sender: Arc<Sender>,
     rx: Receiver<(Job, usize)>,
+    /// Turns dropped before the queue (`Shard::dropped`).
+    dropped: Receiver<String>,
+    /// Those whose request this builder has not been told of: its `sent` was skipped, or is still in the queue (the
+    /// drop overtook it), and is then not read.
+    dropped_early: Recent<()>,
     depth: Arc<AtomicUsize>,
     capacity: usize,
     shed_from: f64,
@@ -523,14 +581,30 @@ struct Builder {
 }
 
 impl Builder {
+    /// Lets go of the requests whose turns were dropped, so what they said of other requests does not outlast them.
+    fn let_go(&mut self) {
+        while let Ok(id) = self.dropped.try_recv() {
+            if !self.recorder.forget(&id) {
+                self.dropped_early.insert(id, ());
+            }
+        }
+    }
+
     fn run(mut self) {
         loop {
-            let (job, size) = match self.rx.recv_timeout(IDLE) {
+            let next = self.rx.recv_timeout(IDLE);
+            self.let_go(); // (before the job: a turn dropped before it was queued is let go of first)
+            let (job, size) = match next {
                 Ok(j) => j,
                 Err(RecvTimeoutError::Timeout) if self.closed.load(Relaxed) => return,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
+            let request_id = job.request_id().map(String::from);
+            let turn_dropped = job.is_sent()
+                && request_id
+                    .as_deref()
+                    .is_some_and(|id| self.dropped_early.remove(id).is_some());
             // The share of turns to shed now: 0 up to the high-water mark, rising to 1 as the queue fills.
             let waiting = self.depth.load(Relaxed);
             let rate = shed_rate(waiting, self.capacity, self.shed_from);
@@ -543,12 +617,15 @@ impl Builder {
                 {
                     self.sender.note_dropped(TOO_LARGE);
                     self.counts.dropped.fetch_add(1, Relaxed);
+                    if let Some(id) = &turn.request_id {
+                        r.forget(id);
+                    }
                     None
                 }
                 Job::Turn(turn) if shed => Some((r.shed(&turn, rate), true)),
                 Job::Turn(turn) => Some((r.build(&turn), false)),
                 // (optional work: under load it is the first to go)
-                Job::Sent(_) if rate > 0.0 => {
+                Job::Sent(_) if rate > 0.0 || turn_dropped => {
                     self.counts.hints_skipped.fetch_add(1, Relaxed);
                     None
                 }
@@ -561,7 +638,7 @@ impl Builder {
                     None
                 }
                 #[cfg(feature = "tower")]
-                Job::SentCall(_) if rate > 0.0 => {
+                Job::SentCall(_) if rate > 0.0 || turn_dropped => {
                     self.counts.hints_skipped.fetch_add(1, Relaxed);
                     None
                 }
@@ -596,7 +673,10 @@ impl Builder {
                 Err(_) => {
                     self.counts.dropped.fetch_add(1, Relaxed);
                     self.sender
-                        .note_dropped("a turn could not be recorded (a bug in prefixwise-edge)")
+                        .note_dropped("a turn could not be recorded (a bug in prefixwise-edge)");
+                    if let Some(id) = &request_id {
+                        self.recorder.forget(id);
+                    }
                 }
             }
         }

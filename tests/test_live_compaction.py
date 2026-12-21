@@ -185,6 +185,28 @@ def test_a_carrier_never_settled_is_taken_as_answered_after_the_upstream_timeout
     assert _send(p)["compaction_event"] is False
 
 
+def test_a_failed_compaction_whose_row_cannot_be_built_is_let_go_too():
+    """#391: record_failure returned before it let go of the summaries when the failure's record could not be built, so
+    the request stayed in flight, and its retry over ten minutes later was a history_edit, counted as waste."""
+    from types import SimpleNamespace
+
+    from prefixwise.proxy import UPSTREAM_TIMEOUT
+    now = [1_000.0]
+    p = PrefixwiseProxy(mock=True)
+    p.clock = SimpleNamespace(time=lambda: now[0])
+    first = _send(p)
+    build = p._record
+
+    def broken(*args, **kwargs):
+        raise ValueError("a bug")
+
+    p._record = broken
+    p.record_failure(first, 529, _BUSY)
+    p._record = build
+    now[0] += UPSTREAM_TIMEOUT + 60
+    assert _send(p)["compaction_event"] is True
+
+
 def test_the_proxy_reads_it_on_the_way_in():
     p = PrefixwiseProxy(mock=True)
     ctx = p.prepare("anthropic", body([CC_SUMMARY]), {"x-prefixwise-session-id": "s"})
