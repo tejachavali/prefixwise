@@ -15,7 +15,7 @@
 
 **New:**
 
-- **Prices:** Claude Opus 5.6 and Sonnet 5.6, at Opus 5.5's and Sonnet 5.5's rates (Anthropic's page, read 2026-12-21), with the same Bedrock, GovCloud and Google Cloud premiums; Sonnet 5.6 also 1.1x in an Azure US Data Zone (Opus 5.6 is not hosted on Azure). Until now both were priced by approximation as the 5.5 models and listed under "priced at a related model's rate"; the cost is unchanged, except that Opus 5.6 behind an Azure deployment declared in the `us` zone is now priced at the Global rate (it has no Data Zone). Gemini Helium (GA 2026-12-18), at Gemini 4 Hydrogen's rates.
+- **Prices:** Claude Opus 5.6 and Sonnet 5.6, at Opus 5.5's and Sonnet 5.5's rates (Anthropic's page, read 2026-12-21), with the same Bedrock, GovCloud and Google Cloud premiums; Sonnet 5.6 also 1.1x in an Azure US Data Zone (Opus 5.6 is not hosted on Azure). Until now both were priced by approximation as the 5.5 models and listed under "priced at a related model's rate"; the cost is unchanged, except that Opus 5.6 behind an Azure deployment declared in the `us` zone is now priced at the Global rate (it has no Data Zone). So is a newer Opus the table has no row for (say `claude-opus-5-7`) in that zone, since its nearest row is now Opus 5.6. Gemini Helium (GA 2026-12-18), at Gemini 4 Hydrogen's rates.
 
 - **A short FAQ in the README** (#184), which is also the PyPI page: whether Prefixwise stores your prompts, changes your requests or slows them down, whether you need a proxy, what happens if it fails, what trying it costs, and how it differs from your provider's cache numbers. The Ways in table gains a row for gateways in Rust, Go or another language (the copy intake, or the Rust edge crate).
 

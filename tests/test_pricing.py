@@ -562,7 +562,8 @@ def test_claude_5_6_is_its_own_row_at_the_page_s_rates(model, rates):
 
 def test_gemini_helium_is_its_own_row_at_the_page_s_rates():
     # Gemini API pricing page (read 2026-12-21; GA 2026-12-18): $1.50 input, $0.075 cache read, $7.50 output.
-    assert T.resolve("gemini-helium")[:3:2] == ("gemini-helium", False)
+    name, _, approximate = T.resolve("gemini-helium")
+    assert (name, approximate) == ("gemini-helium", False)
     # 4,000 x 1.50 + 6,000 x 0.075 + 1,000 x 7.50 = 13,950 per 1M
     assert T.request_cost("gemini-helium", "gemini", GEMINI_USAGE) == pytest.approx(0.01395)
 

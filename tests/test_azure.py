@@ -824,8 +824,8 @@ def test_check_starts_whatever_the_azure_setting(tmp_path):
 GPT6_APAC = {"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra"}  # the GPT-6 rows with an APAC Data Zone meter
 GPT6 = {"gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-sol"}
 GPT56 = {"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"}
-ON_AZURE_46 = {"claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-sonnet-5",
-               "claude-haiku-5-5"}
+ON_AZURE_46 = {"claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5-6", "claude-sonnet-5-5",
+               "claude-sonnet-5", "claude-haiku-5-5"}
 
 
 def test_exactly_the_rows_azure_prices_higher_in_a_data_zone_carry_the_premium():
