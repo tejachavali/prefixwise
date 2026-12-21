@@ -10,6 +10,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from prefixwise.importers import import_claude_code
 from prefixwise.ledger import Ledger
 
@@ -246,6 +248,19 @@ def test_review_findings(tmp_path):
     r = one_log(tmp_path / "f", sidechain)
     assert sorted((x[0], x[1]) for x in r) == [("main", "first_write"), ("main", "none"),
                                                ("subagent:unknown", "first_write")]
+
+
+@pytest.mark.parametrize("model,cause", [
+    # Claude Code's prompt-caching page (code.claude.com/docs/en/prompt-caching, read 2026-12-21): "On Fable 5.1
+    # and later, Opus 5.5 and later, Sonnet 5.5 and later, and Haiku 5.5", an effort change can keep the cache.
+    ("claude-opus-5-6", "unknown"), ("claude-sonnet-5-6", "unknown"), ("claude-fable-5-2", "unknown"),
+    ("claude-opus-5", "param_rendered"), ("claude-sonnet-5", "param_rendered"),  # older: the change is the cause
+])
+def test_an_effort_change_is_the_cause_only_on_models_that_do_not_keep_the_cache(tmp_path, model, cause):
+    def effort(log):
+        log.user(0); log.reply(5, usage(w1h=20000), perTurnEffort="medium", model=model)
+        log.user(10); log.reply(15, usage(w1h=20100), perTurnEffort="high", model=model)
+    assert [x[1] for x in one_log(tmp_path, effort)] == ["first_write", cause]
 
 
 def test_unreadable_files_are_skipped_not_fatal(tmp_path):

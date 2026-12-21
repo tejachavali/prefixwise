@@ -81,8 +81,10 @@ ANY_TTL = 3600.0  # the longest Anthropic keeps a cache entry: past it, expired 
 # Appended after the cached prefix: context for an unexplained miss, never a cause.
 _APPENDED = {"deferred_tools_delta": "deferred tools loaded", "mcp_instructions_delta": "MCP instructions updated",
              "skill_listing": "skill listing", "agent_listing_delta": "agent listing updated", "date": "date notice"}
-# Models on which changing effort does not break the cache (Claude Code prompt-caching docs).
-_EFFORT_SAFE = re.compile(r"opus-5-5|sonnet-5-5|haiku-5-5|fable-5-1")
+# Models on which changing effort does not break the cache (Claude Code prompt-caching docs: Fable 5.1 and
+# later, Opus 5.5 and later, Sonnet 5.5 and later, Haiku 5.5).
+# shortcut: a 6.x model is not matched, so its effort change is named as the cause; widen when one ships.
+_EFFORT_SAFE = re.compile(r"opus-5-[5-9]|sonnet-5-[5-9]|haiku-5-5|fable-5-[1-9]")
 
 
 def _int(v) -> int:
