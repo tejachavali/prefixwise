@@ -427,4 +427,7 @@ the blocks a request newly stores, the share of evictions that hit prefixes seve
 measurable and is left out; vLLM in the "full" report mode that Prefixwise asks for reports it. The same run on vLLM
 0.33.0 gave the same answer within a few points (87%, median 50 s, a 120 s tier catching 86%; 2% of evictions
 hit shared prefixes) in 2 min 52 s and 104 MB for a 2.46 GB recording
-([record](../experiments/e_evict/runs/2026-12-20-agentx-vllm-eviction-blame.md)).
+([record](../experiments/e_evict/runs/2026-12-20-agentx-vllm-eviction-blame.md)). Tested live (E8): SGLang
+with a 300K-token HiCache host pool on the same traffic served 78% from cache instead of 37%, and cut the tokens
+evicted turns computed by 78% on the same work, against the 85% predicted; restored turns still waited for
+their first token far longer than GPU hits ([record](../experiments/e_evict/runs/2026-12-20-agentx-sglang-hicache-e8.md)).
