@@ -824,7 +824,7 @@ def test_check_starts_whatever_the_azure_setting(tmp_path):
 GPT6_APAC = {"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra"}  # the GPT-6 rows with an APAC Data Zone meter
 GPT6 = {"gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-sol"}
 GPT56 = {"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"}
-ON_AZURE_46 = {"claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5-5", "claude-sonnet-5",
+ON_AZURE_46 = {"claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-sonnet-5",
                "claude-haiku-5-5"}
 
 
@@ -1278,7 +1278,7 @@ def test_a_declared_model_whose_price_has_lapsed_still_starts(tmp_path):
     assert proxy.azure_deployments == {"d": ("us", "promo-model")}
 
 
-@pytest.mark.parametrize("model", ["claude-haiku-3", "claude-opus-1", "claude-opus-9-9", "claude-opus-5-6",
+@pytest.mark.parametrize("model", ["claude-haiku-3", "claude-opus-1", "claude-opus-9-9", "claude-opus-5-7",
                                    "claude-haiku-5"])
 def test_a_declared_model_is_never_the_nearest_of_its_family(monkeypatch, model):
     """A model of a listed family that has no row of its own is refused, not priced as a neighbour."""
@@ -1352,8 +1352,8 @@ def test_the_report_names_an_approximation_on_azure_rows_by_the_model_priced(tmp
     ledger = Ledger(str(tmp_path / "r.db"))
     c = Collector(ledger, T)
     for i, (model, answered, zone, declared) in enumerate([
-            ("claude-opus-5-6", "claude-opus-5-6", None, None),  # not Azure's: as before
-            ("dep2", "claude-opus-5-6", "us", None),  # Azure, answered by a model priced by approximation
+            ("claude-opus-5-9", "claude-opus-5-9", None, None),  # not Azure's: as before
+            ("dep2", "claude-opus-5-9", "us", None),  # Azure, answered by a model priced by approximation
             ("dep3", CLAUDE, "us", None),  # Azure, exact
             ("claude-opus-5-7", CLAUDE, "us", None),  # a deployment named like a model, answered exactly
             ("claude-opus-5-8", "claude-opus-5-8", "us", CLAUDE)]):  # one that echoes its name, declared exact
@@ -1362,10 +1362,10 @@ def test_the_report_names_an_approximation_on_azure_rows_by_the_model_priced(tmp
         c.ingest(TurnRecord.from_dict(rec.to_dict()))
     with ledger.reader() as conn:
         assert conn.execute("SELECT model, priced_model FROM entries ORDER BY id").fetchall() == [
-            ("claude-opus-5-6", None), ("dep2", "azure/us/claude-opus-5-6"), ("dep3", f"azure/us/{CLAUDE}"),
+            ("claude-opus-5-9", None), ("dep2", "azure/us/claude-opus-5-9"), ("dep3", f"azure/us/{CLAUDE}"),
             ("claude-opus-5-7", f"azure/us/{CLAUDE}"), ("claude-opus-5-8", f"azure/us/{CLAUDE}")]
-    assert findings(ledger, prices=T)["approximate_prices"] == [("claude-opus-5-6", "claude-opus-5-5"),
-                                                                ("dep2 (claude-opus-5-6)", "claude-opus-5-5")]
+    assert findings(ledger, prices=T)["approximate_prices"] == [("claude-opus-5-9", "claude-opus-5-6"),
+                                                                ("dep2 (claude-opus-5-9)", "claude-opus-5-6")]
 
 
 def test_the_report_reads_a_ledger_from_before_the_priced_model_column():
@@ -1401,8 +1401,8 @@ def test_a_response_the_table_places_is_priced_as_itself_never_as_the_declared_m
     from prefixwise.findings import findings
     ledger = Ledger(str(tmp_path / "r.db"))
     c = Collector(ledger, T)
-    opus = _foundry(c, 0, "depB", "claude-opus-5-6", "claude-sonnet-5")  # an Opus answered: not Sonnet's price
-    assert opus.cost == pytest.approx(T.request_cost("azure/us/claude-opus-5-5", "anthropic", FOUNDRY_USAGE))
+    opus = _foundry(c, 0, "depB", "claude-opus-5-7", "claude-sonnet-5")  # an Opus answered: not Sonnet's price
+    assert opus.cost == pytest.approx(T.request_cost("azure/us/claude-opus-5-6", "anthropic", FOUNDRY_USAGE))
     assert opus.cost != pytest.approx(T.request_cost("azure/us/claude-sonnet-5", "anthropic", FOUNDRY_USAGE))
     named = _foundry(c, 1, "depD", "depD", "claude-sonnet-5")  # the response names the deployment
     assert named.cost == pytest.approx(T.request_cost("azure/us/claude-sonnet-5", "anthropic", FOUNDRY_USAGE))
@@ -1410,8 +1410,8 @@ def test_a_response_the_table_places_is_priced_as_itself_never_as_the_declared_m
     assert exact.cost == pytest.approx(T.request_cost(f"azure/us/{CLAUDE}", "anthropic", FOUNDRY_USAGE))
     with ledger.reader() as conn:
         assert [p for (p,) in conn.execute("SELECT priced_model FROM entries ORDER BY id")] == [
-            "azure/us/claude-opus-5-6", "azure/us/claude-sonnet-5", f"azure/us/{CLAUDE}"]
-    assert findings(ledger, prices=T)["approximate_prices"] == [("depB (claude-opus-5-6)", "claude-opus-5-5")]
+            "azure/us/claude-opus-5-7", "azure/us/claude-sonnet-5", f"azure/us/{CLAUDE}"]
+    assert findings(ledger, prices=T)["approximate_prices"] == [("depB (claude-opus-5-7)", "claude-opus-5-6")]
 
 
 def test_a_collector_ignores_a_declared_model_its_table_does_not_name(capsys):
@@ -1502,11 +1502,11 @@ def test_the_edge_tells_an_echo_by_the_deployment_in_the_url():
 def test_a_declared_model_passed_over_for_another_answer_is_warned_of_once_per_deployment(capsys):
     c = Collector(Ledger(":memory:"), T)
     for i, deployment in enumerate(("depB", "depB", "depC")):
-        entry = _foundry(c, i, deployment, "claude-opus-5-6", "claude-sonnet-5")
-        assert entry.priced_model == "azure/us/claude-opus-5-6"  # the answer, by family (and flagged)
+        entry = _foundry(c, i, deployment, "claude-opus-5-7", "claude-sonnet-5")
+        assert entry.priced_model == "azure/us/claude-opus-5-7"  # the answer, by family (and flagged)
     _foundry(c, 7, "depE", "claude-sonnet-5-20261001", "claude-sonnet-5")  # the declared row itself: no warning
     err = capsys.readouterr().err
-    assert err.count("is declared 'claude-sonnet-5', but its response names 'claude-opus-5-6'") == 2
+    assert err.count("is declared 'claude-sonnet-5', but its response names 'claude-opus-5-7'") == 2
     assert "'depB'" in err and "'depC'" in err and "'depE'" not in err
 
 
@@ -1515,13 +1515,13 @@ def test_an_edge_with_a_remote_collector_warns_of_a_passed_over_declaration_too(
     edge = PrefixwiseProxy(upstream_url="https://r.services.ai.azure.com", mock=False, ledger_path=":memory:",
                            azure_deployments="depB=claude-sonnet-5@us", collector_url="")
     edge.collector = RemoteCollector(Sender("http://127.0.0.1:1", queue_size=5, max_attempts=1, timeout=0.2), T)
-    edge._forward = lambda *a, **k: (200, claude_reply("claude-opus-5-6"))
+    edge._forward = lambda *a, **k: (200, claude_reply("claude-opus-5-7"))
     body = {"model": "depB", "max_tokens": 8, "messages": MESSAGES}
     for _ in range(2):
         edge.handle("anthropic", dict(body), {}, azure=azure_route("/anthropic/v1/messages"))
     edge.close(timeout=1)
     err = capsys.readouterr().err
-    assert err.count("deployment 'depB' is declared 'claude-sonnet-5', but its response names 'claude-opus-5-6'") == 1
+    assert err.count("deployment 'depB' is declared 'claude-sonnet-5', but its response names 'claude-opus-5-7'") == 1
     # one process with its own collector warns once, not twice
     local = PrefixwiseProxy(upstream_url="https://r.services.ai.azure.com", mock=False, ledger_path=":memory:",
                             azure_deployments="depB=claude-sonnet-5@us", collector_url="")
@@ -1599,8 +1599,8 @@ def test_the_report_does_not_list_a_family_response_priced_as_the_declared_model
     ledger = Ledger(str(tmp_path / "r.db"))
     c = Collector(ledger, T)
     _foundry(c, 0, "depH", "claude-haiku-5", HAIKU)
-    _foundry(c, 1, "depB", "claude-opus-5-6", "claude-sonnet-5")  # another family: flagged, as before
-    assert findings(ledger, prices=T)["approximate_prices"] == [("depB (claude-opus-5-6)", "claude-opus-5-5")]
+    _foundry(c, 1, "depB", "claude-opus-5-7", "claude-sonnet-5")  # another family: flagged, as before
+    assert findings(ledger, prices=T)["approximate_prices"] == [("depB (claude-opus-5-7)", "claude-opus-5-6")]
 
 
 def test_the_other_cases_on_a_deployment_declared_in_a_family_are_unchanged(capsys):
@@ -1612,15 +1612,15 @@ def test_the_other_cases_on_a_deployment_declared_in_a_family_are_unchanged(caps
     # nothing the table can place: the declared model
     assert _foundry(c, 2, "depN", "my-own-name", HAIKU).priced_model == f"azure/us/{HAIKU}"
     # another family that the table lists: that family's nearest row, as before (an Opus is not a Sonnet)
-    opus = _foundry(c, 3, "depB", "claude-opus-5-6", "claude-sonnet-5")
-    assert opus.priced_model == "azure/us/claude-opus-5-6"
-    assert opus.cost == pytest.approx(T.request_cost("azure/us/claude-opus-5-5", "anthropic", FOUNDRY_USAGE))
+    opus = _foundry(c, 3, "depB", "claude-opus-5-7", "claude-sonnet-5")
+    assert opus.priced_model == "azure/us/claude-opus-5-7"
+    assert opus.cost == pytest.approx(T.request_cost("azure/us/claude-opus-5-6", "anthropic", FOUNDRY_USAGE))
     # a variant (-fast) is no bare family id: the table cannot place it, so the declared model (step 4)
     assert T.resolve("claude-haiku-5-fast")[0] is None
     assert _foundry(c, 4, "depV", "claude-haiku-5-fast", HAIKU).priced_model == f"azure/us/{HAIKU}"
     err = capsys.readouterr().err
     assert "'depS' is declared 'claude-haiku-5-5', but its response names 'claude-haiku-4-5'" in err
-    assert "'depB' is declared 'claude-sonnet-5', but its response names 'claude-opus-5-6'" in err
+    assert "'depB' is declared 'claude-sonnet-5', but its response names 'claude-opus-5-7'" in err
     assert err.count("is declared") == 2
     assert SUBSTITUTED not in err  # none of these is a substitution
 
@@ -1632,10 +1632,10 @@ def test_the_family_is_the_table_s_family_approximation():
     assert not T.in_family_of("claude-haiku-5-fast", HAIKU)  # not a bare id: no family
     assert not T.in_family_of("claude-haiku-5", None)
     # Google Cloud's @default names the family's model too (and a version suffix, behind a cloud prefix)
-    assert T.resolve("claude-opus-5-6@default") == ("claude-opus-5-5", T.models["claude-opus-5-5"], True)
-    assert T.in_family_of("claude-opus-5-6@default", "claude-opus-5-5")
+    assert T.resolve("claude-opus-5-7@default") == ("claude-opus-5-6", T.models["claude-opus-5-6"], True)
+    assert T.in_family_of("claude-opus-5-7@default", "claude-opus-5-6")
     assert T.covers_in_family("claude-opus-5-2@default", "claude-opus-5-5")
-    assert T.resolve("us.anthropic.claude-opus-5-6-v1:0")[0] == "claude-opus-5-5"
+    assert T.resolve("us.anthropic.claude-opus-5-7-v1:0")[0] == "claude-opus-5-6"
     # the version direction: the row at the response's version or newer
     assert T.covers_in_family("claude-haiku-5", HAIKU) and T.covers_in_family("claude-haiku-5-05", HAIKU)
     assert not T.covers_in_family("claude-haiku-6", "claude-haiku-4-5")
@@ -1754,12 +1754,12 @@ SUB, NEAREST = "declared", "nearest"
     ("claude-opus-4-9", "claude-opus-5-5", SUB, "claude-opus-5-5", False),
     ("claude-haiku-5-05", "claude-haiku-5-5", SUB, "claude-haiku-5-5", False),  # the same version, spelled
     ("claude-opus-5-0", "claude-opus-5", SUB, "claude-opus-5", False),
-    ("claude-opus-5-9", "claude-opus-5-5", NEAREST, "claude-opus-5-5", False),  # newer: its nearest is declared
+    ("claude-opus-5-9", "claude-opus-5-6", NEAREST, "claude-opus-5-6", False),  # newer: its nearest is declared
     ("claude-haiku-6", "claude-haiku-4-5", NEAREST, "claude-haiku-5-5", True),  # newer
-    ("claude-opus-6", "claude-opus-4", NEAREST, "claude-opus-5-5", True),
-    ("claude-opus-5-6", "claude-opus-4-1", NEAREST, "claude-opus-5-5", True),
-    ("claude-opus-5-6", "claude-opus-4", NEAREST, "claude-opus-5-5", True),
-    ("claude-sonnet-5-9", "claude-sonnet-4-5", NEAREST, "claude-sonnet-5-5", True),
+    ("claude-opus-6", "claude-opus-4", NEAREST, "claude-opus-5-6", True),
+    ("claude-opus-5-7", "claude-opus-4-1", NEAREST, "claude-opus-5-6", True),
+    ("claude-opus-5-7", "claude-opus-4", NEAREST, "claude-opus-5-6", True),
+    ("claude-sonnet-5-9", "claude-sonnet-4-5", NEAREST, "claude-sonnet-5-6", True),
     ("claude-fable-5-3", "claude-fable-5", NEAREST, "claude-fable-5-2", True),
 ])
 def test_only_a_declared_model_at_the_response_s_version_or_newer_is_substituted(answered, declared, how, row,

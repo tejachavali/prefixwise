@@ -13,7 +13,7 @@ T = PriceTable.load()
 
 
 def test_builtin_table_is_dated_and_sourced():
-    assert T.as_of == "2026-12-14"
+    assert T.as_of == "2026-12-21"
     official = {"anthropic": "platform.claude.com", "openai": "developers.openai.com", "gemini": "ai.google.dev"}
     # Vertex AI's rows for models the Gemini API has no price for: Google Cloud's page only
     vertex_only = {"publishers/google/models/gemini-3.7-flash", "publishers/google/models/gemini-3.5-flash"}
@@ -397,7 +397,7 @@ def test_a_price_file_can_set_or_clear_the_premium_and_a_bad_one_is_refused(tmp_
 PREMIUM = {"claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-5", "claude-opus-4-6", "claude-sonnet-4-6",
            "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-fable-5-1",
            "claude-fable-5-2", "claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2", "claude-opus-5-5",
-           "claude-sonnet-5-5", "claude-haiku-5-5"}
+           "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-6", "claude-sonnet-5-6"}
 
 
 def test_exactly_the_rows_aws_prices_higher_off_the_global_endpoint_carry_the_premiums():
@@ -539,6 +539,32 @@ def test_gpt_6_3_astra_is_its_own_row_and_prices_a_request_at_the_page_s_rates()
     long = {"prompt_tokens": 300_000, "completion_tokens": 1_000, "prompt_tokens_details": {"cached_tokens": 200_000}}
     # above 272K: 100,000 at $16 + 200,000 at $0.80 + 1,000 at $60
     assert T.request_cost("gpt-6.3-astra", "openai", long) == pytest.approx(1.82)
+
+
+@pytest.mark.parametrize("model,rates", [
+    # Anthropic's pricing page (read 2026-12-21): input, 5m write, 1h write, cache hit, output
+    ("claude-opus-5-6", (4.0, 5.0, 8.0, 0.2, 20.0)),
+    ("claude-sonnet-5-6", (2.0, 2.5, 4.0, 0.1, 10.0)),
+])
+def test_claude_5_6_is_its_own_row_at_the_page_s_rates(model, rates):
+    name, row, approximate = T.resolve(model)
+    assert (name, approximate) == (model, False)
+    assert (row["input"], row["cache_write_5m"], row["cache_write_1h"], row["cache_read"], row["output"]) == rates
+    assert T.resolve(f"global.anthropic.{model}-v1:0")[0] == model  # Bedrock's id
+    usage = {"input_tokens": 1_000, "cache_read_input_tokens": 10_000, "cache_creation_input_tokens": 2_000,
+             "cache_creation": {"ephemeral_5m_input_tokens": 1_000, "ephemeral_1h_input_tokens": 1_000},
+             "output_tokens": 500}
+    # worked by hand from the page's rates, per 1M
+    expected = {"claude-opus-5-6": 4_000 + 2_000 + 5_000 + 8_000 + 10_000,
+                "claude-sonnet-5-6": 2_000 + 1_000 + 2_500 + 4_000 + 5_000}[model] / 1e6
+    assert T.request_cost(model, "anthropic", usage) == pytest.approx(expected)
+
+
+def test_gemini_helium_is_its_own_row_at_the_page_s_rates():
+    # Gemini API pricing page (read 2026-12-21; GA 2026-12-18): $1.50 input, $0.075 cache read, $7.50 output.
+    assert T.resolve("gemini-helium")[:3:2] == ("gemini-helium", False)
+    # 4,000 x 1.50 + 6,000 x 0.075 + 1,000 x 7.50 = 13,950 per 1M
+    assert T.request_cost("gemini-helium", "gemini", GEMINI_USAGE) == pytest.approx(0.01395)
 
 
 def test_claude_through_an_openai_compatible_gateway_prices_its_writes_at_the_5_minute_rate():
