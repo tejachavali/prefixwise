@@ -91,3 +91,26 @@ def test_the_action_annotates_after_the_check_without_changing_its_exit_code():
     step = action[action.index("prefixwise check \"${args[@]}\""):]
     assert 'tools/action_annotate.py" "$report"' in step
     assert step.index("action_annotate.py") < step.index("exit $code")
+
+
+def test_a_method_resolves_within_its_class_and_keeps_its_case_id(tmp_path):
+    (tmp_path / "t.py").write_text("class TestA:\n    def test_tools(self):\n        pass\n\nclass TestB:\n    def test_tools(self):\n        pass\n")
+    a, b = annotate.annotations(report(finding(scenario="t.py::TestA::test_tools"),
+                                       finding(scenario="t.py::TestB::test_tools")), tmp_path)
+    assert a.startswith("::error file=t.py,line=2,") and b.startswith("::error file=t.py,line=6,")
+
+
+def test_a_parameter_id_with_double_colons_keeps_the_function_and_the_case(tmp_path):
+    (tmp_path / "t.py").write_text("import pytest\n\n\ndef test_tools(p):\n    pass\n")
+    [line] = annotate.annotations(report(finding(scenario="t.py::test_tools[x::y]")), tmp_path)
+    assert line.startswith("::error file=t.py,line=4,") and "case [x::y]" in line
+
+
+def test_an_uncertain_location_is_left_out(tmp_path):
+    (tmp_path / "t.py").write_text("def test_a(): pass\n\ndef test_a(): pass\n")       # defined twice
+    (tmp_path / "u.py").write_text("def other(): pass\n")                             # not defined
+    (tmp_path / "v.py").write_text("def test_c(:\n")                                   # does not parse
+    lines = annotate.annotations(report(finding(scenario="t.py::test_a"), finding(scenario="u.py::test_b"),
+                                        finding(scenario="v.py::test_c")), tmp_path)
+    assert len(lines) == 3 and not any("file=" in x for x in lines)
+    assert all("scenario " in x for x in lines)
