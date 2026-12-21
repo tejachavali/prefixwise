@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 TITLE = "prefixwise check"
+MAX_ERRORS = 10  # GitHub shows at most 10 error annotations per step and drops the rest silently
 
 
 def _data(s: str) -> str:
@@ -71,6 +72,10 @@ def annotations(report: dict, root: Path) -> list[str]:
             msg += f" Fix: {f['fix']}" + (f" ({f['fix_status']})" if f.get("fix_status") else "")
         level = "notice" if allowed else "error"
         out.append(f"::{level} {where}title={_prop(f'{TITLE}: {cause}')}::{_data(msg)}")
+    errors = [x for x in out if x.startswith("::error ")]
+    if len(errors) > MAX_ERRORS:
+        out = [x for x in out if x not in errors[MAX_ERRORS:]]
+        out.append(f"::notice title={_prop(TITLE)}::{len(errors) - MAX_ERRORS} more failing findings: see the job summary.")
     out += [f"::warning title={_prop(TITLE)}::{_data(w)}" for w in report.get("warnings", [])]
     return out
 

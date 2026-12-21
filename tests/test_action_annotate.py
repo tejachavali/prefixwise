@@ -66,6 +66,13 @@ def test_values_are_escaped_and_paths_stay_in_the_workspace(tmp_path):
     assert "file=a%2Cb%3Ac.py,line=1" in line   # property values: comma and colon escaped
 
 
+def test_errors_stop_at_githubs_limit_and_say_how_many_more(tmp_path):
+    many = [finding(scenario=f"s{i}") for i in range(15)]
+    lines = annotate.annotations(report(*many), tmp_path)
+    assert sum(x.startswith("::error ") for x in lines) == 10
+    assert any(x.startswith("::notice ") and "5 more failing findings" in x for x in lines)
+
+
 def test_the_script_never_fails_the_job(tmp_path):
     bad = tmp_path / "r.json"
     bad.write_text("{not json")
