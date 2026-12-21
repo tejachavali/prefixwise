@@ -375,7 +375,7 @@ design and limits: [ENGINES.md](ENGINES.md).
   OpenAI also routes by.)
 - **No prompt text.** Hashes (HMAC when a key is set), counts, Prefixwise's own words, the names of
   the tools a conversation called (`waited_on`, unkeyed; never their input or output), the owner
-  labels the customer chose (`team`, `org`, `project`, as given) and the edge's name and version. One
+  labels the customer chose (`team`, `org`, `project`, as given), the request's `tag` (as given) and the edge's name and version. One
   exception, in memory on the edge only: an Anthropic message thread's conversation (system prompt,
   tools, messages, replies; not `mcp_servers` or `container`), held as compact JSON so a continue
   request can be judged as the conversation it stands for, and for two minutes the turn of a continue

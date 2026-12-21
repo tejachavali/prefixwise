@@ -993,12 +993,15 @@ def checked_upstream(url: str, name: str = "the upstream") -> str:
 
 # The headers that name a request's owner (GLOSSARY.md: Owner): never forwarded upstream (no x-prefixwise- header is).
 OWNER_HEADERS = {"team": "x-prefixwise-team", "org": "x-prefixwise-org", "project": "x-prefixwise-project"}
+# With the request's own tag (GLOSSARY.md: Tag), which says what the request is part of, not whose it is: every header
+# whose value is a plain label on the row.
+LABEL_HEADERS = {**OWNER_HEADERS, "tag": "x-prefixwise-tag"}
 
 
-def owner_of(headers: dict) -> dict:
-    """team, org and project from a request's (lower-cased) headers: each a plain label (records.owner_label), or None:
-    a value that is not one is dropped, and the request is recorded all the same."""
-    return {name: owner_label(headers.get(header)) for name, header in OWNER_HEADERS.items()}
+def labels_of(headers: dict) -> dict:
+    """team, org, project and tag from a request's (lower-cased) headers: each a plain label (records.owner_label),
+    or None: a value that is not one is dropped, and the request is recorded all the same."""
+    return {name: owner_label(headers.get(header)) for name, header in LABEL_HEADERS.items()}
 
 
 class PrefixwiseProxy:
@@ -1832,7 +1835,7 @@ class PrefixwiseProxy:
             # no conversation id at all, on an edge whose default session holds many conversations
             "session_shared": not given and self.default_session_shared and not self.check_mode,
             "ttl_seconds": cache_ttl_seconds(provider, judge_body if judge_body is not None else body, headers),
-            **owner_of(headers), "edge": self.edge,
+            **labels_of(headers), "edge": self.edge,
         }
 
     def _thread_conversation(self, key: tuple, is_thread: bool, mark: bool = True) -> bool:
@@ -1920,7 +1923,7 @@ class PrefixwiseProxy:
                 "model": _storable(str(body.get("model", "unknown"))), "compaction_event": False,
                 "stream": bool(body.get("stream")), "t0": t0, "fixes_applied": [],
                 "fork_of": None, "thread_key": None, "session_is_user": False, "ttl_seconds": None,
-                **owner_of(low), "edge": self.edge,
+                **labels_of(low), "edge": self.edge,
             }
 
     def finalize(self, ctx: dict, status: int, payload: dict) -> tuple[dict, LedgerEntry]:

@@ -2411,7 +2411,7 @@ def test_the_owner_is_read_from_each_place_litellm_keeps_metadata(where):
         kw["litellm_params"][where] = meta
     spy = _Spy()
     PrefixwiseCallback(recorder=spy)._record(kw, _response({"prompt_tokens": 10, "completion_tokens": 1}), None, None)
-    assert spy.calls[0][3]["owner"] == {"team": "ml-platform", "org": "org-1", "project": "proj-1"}
+    assert spy.calls[0][3]["owner"] == {"team": "ml-platform", "org": "org-1", "project": "proj-1", "tag": None}
 
 
 def test_an_alias_that_is_not_a_plain_label_falls_back_to_the_id_and_no_owner_is_none():
@@ -2425,8 +2425,9 @@ def test_an_alias_that_is_not_a_plain_label_falls_back_to_the_id_and_no_owner_is
         PrefixwiseCallback(recorder=spy)._record(kw, _response({"prompt_tokens": 10, "completion_tokens": 1}),
                                                  None, None)
         got.append(spy.calls[0][3]["owner"])
-    assert got == [{"team": "team-1", "org": "org-1", "project": None}, {"team": None, "org": None, "project": None},
-                   {"team": None, "org": None, "project": None}]
+    assert got == [{"team": "team-1", "org": "org-1", "project": None, "tag": None},
+                   {"team": None, "org": None, "project": None, "tag": None},
+                   {"team": None, "org": None, "project": None, "tag": None}]
 
 
 def test_the_row_names_litellm_and_its_installed_version_as_its_edge(base, cb):

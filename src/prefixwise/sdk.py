@@ -43,7 +43,7 @@ import time
 
 from . import __version__
 from .ledger import LedgerEntry
-from .proxy import OWNER_HEADERS
+from .proxy import LABEL_HEADERS
 from .records import valid_edge
 
 _session: contextvars.ContextVar[str | None] = contextvars.ContextVar("prefixwise_session", default=None)
@@ -111,8 +111,8 @@ class Recorder:
         ("litellm": LiteLLM's cache_control_injection_points). gateway_note: added to the evidence when the verdict
         is on an unchanged prompt that was written to the cache again, and only when the verdict is made in this
         process (not by a remote collector, PREFIXWISE_COLLECTOR). owner: the request's {"team", "org", "project"}
-        (GLOSSARY.md: Owner), each kept only when it is a plain label. edge: the edge to record the row as, when it is
-        not this Recorder's own (the LiteLLM callback: litellm/<version>). Returns the row, or None if recording failed
+        (GLOSSARY.md: Owner) and {"tag"} (GLOSSARY.md: Tag), each kept only when it is a plain label. edge: the edge to
+        record the row as, when it is not this Recorder's own (the LiteLLM callback: litellm/<version>). Returns the row, or None if recording failed
         (it never raises)."""
         ctx = None
         try:
@@ -164,7 +164,7 @@ class Recorder:
 
     def _headers(self, session_id, agent_id, task_id, owner: dict | None = None) -> dict:
         headers = {"x-prefixwise-agent-id": agent_id or self.agent_id}
-        for name, header in OWNER_HEADERS.items():  # read and checked where every edge's are: proxy.owner_of
+        for name, header in LABEL_HEADERS.items():  # read and checked where every edge's are: proxy.labels_of
             if (owner or {}).get(name) is not None:
                 headers[header] = owner[name]
         sid = session_id or _session.get()
@@ -325,7 +325,7 @@ class _Call:
     def __init__(self, recorder: Recorder, provider: str, api: str, request: dict, agent_id: str | None,
                  location: str | None = None, azure: dict | None = None, owner: dict | None = None):
         self.recorder, self.provider, self.api, self.agent_id = recorder, provider, api, agent_id
-        self.owner = owner  # the X-Prefixwise-Team, -Org and -Project headers of the call (_take_owner)
+        self.owner = owner  # the X-Prefixwise-Team, -Org, -Project and -Tag headers of the call (_take_owner)
         self.request = request
         self.location = location  # Google Cloud: the client's region
         self.azure = azure  # Azure: the client's deployment, if it is fixed
@@ -477,17 +477,18 @@ def _refused_usage(exc: Exception, kwargs: dict) -> bool:
 
 
 def _take_owner(kwargs: dict) -> tuple[dict, dict | None]:
-    """The call's arguments without the X-Prefixwise-Team, -Org and -Project headers in its extra_headers, and the
-    owner they name (None when they name none). Those headers are Prefixwise's, so the provider is not sent them."""
+    """The call's arguments without the X-Prefixwise-Team, -Org, -Project and -Tag headers in its extra_headers,
+    and the labels they name (None when they name none). Those headers are Prefixwise's, so the provider
+    is not sent them."""
     headers = kwargs.get("extra_headers")
     if not isinstance(headers, dict):
         return kwargs, None
-    owner_headers = set(OWNER_HEADERS.values())
+    owner_headers = set(LABEL_HEADERS.values())
     found = {str(k).lower(): v for k, v in headers.items() if str(k).lower() in owner_headers}
     if not found:
         return kwargs, None
     rest = {k: v for k, v in headers.items() if str(k).lower() not in owner_headers}
-    owner = {name: found.get(header) for name, header in OWNER_HEADERS.items()}
+    owner = {name: found.get(header) for name, header in LABEL_HEADERS.items()}
     return {**kwargs, "extra_headers": rest}, owner
 
 

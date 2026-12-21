@@ -335,6 +335,24 @@ fn a_shed_turn_takes_openhands_root_conversation_as_its_session_and_task() {
 }
 
 #[test]
+fn a_requests_tag_travels_on_a_judged_turn_and_on_a_shed_one() {
+    for (tag, kept) in [("prompt-v2", true), ("two words", false)] {
+        let mut t = turn(1);
+        t.headers.push(("X-Prefixwise-Tag".into(), tag.into()));
+        for rec in [fixed().build(&t), fixed().shed(&t, 0.5)] {
+            assert_eq!(rec.tag.as_deref(), kept.then_some(tag));
+            let wire: Value = serde_json::from_str(&rec.to_wire_string()).unwrap();
+            assert!(wire.get("tag").is_none()); // never a field: an older collector refuses those
+            let carried = wire["blocks"][0]["volatile"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(format!("tag:{tag}")));
+            assert_eq!(carried, kept);
+        }
+    }
+}
+
+#[test]
 fn a_shed_record_reads_only_the_answer_and_the_headers() {
     let mut t = turn(3);
     t.body = Bytes::from_static(b"not json either").into();

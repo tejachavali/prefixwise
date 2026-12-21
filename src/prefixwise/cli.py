@@ -509,9 +509,10 @@ def cmd_report(args) -> int:
     return 0
 
 
-# A row no team (org, project) was named for still counts, under this label (GLOSSARY.md: Owner); and a row from
+# A row no team (org, project, tag) was named for still counts, under this label (GLOSSARY.md: Owner); and a row from
 # before the edge was recorded.
-_EMPTY_GROUP = {"team": "(no team)", "org": "(no org)", "project": "(no project)", "edge": "(no edge)"}
+_EMPTY_GROUP = {"team": "(no team)", "org": "(no org)", "project": "(no project)", "tag": "(no tag)",
+                "edge": "(no edge)"}
 
 
 def _report_html_names(now: float | None = None):
@@ -1492,7 +1493,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("report", help="summarise the ledger")
     p.add_argument("--by", default=None, choices=["cause", "session_id", "agent_id", "model",
-                                                  "provider", "task_id", "team", "org", "project", "edge"],
+                                                  "provider", "task_id", "team", "org", "project", "tag", "edge"],
                    help="print the per-group table, grouped by this (implies --detail)")
     p.add_argument("--limit", type=int, default=20, help="rows in the --by breakdown (default 20)")
     p.add_argument("--json", action="store_true", help="the report as JSON on stdout")

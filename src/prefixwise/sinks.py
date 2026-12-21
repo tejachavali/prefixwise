@@ -62,13 +62,14 @@ _LATER_COLUMNS = {"cost_cache_read": 7, "cost_input": 7, "cost_cache_write": 7, 
                   "cache_markers_from": 13,
                   "waited_on": 14,
                   "team": 15, "org": 15, "project": 15, "edge": 15,
-                  "cache_write_12h_tokens": 16}
+                  "cache_write_12h_tokens": 16,
+                  "tag": 17}
 # ClickHouse: every later column is left out of a row while it is None.
 _CLICKHOUSE_OMIT_FROM = min(_LATER_COLUMNS.values())
 # JSONL: schema 7 to 9's keys have always been on every line, as null when empty, and a file's readers may
 # expect them, so they stay; a column from schema 10 on (priced_model, 0.12.9; divergence_offset and
 # divergence_span, schema 11; instructions_uncached_tokens and _cost, schema 12; the rebuild columns, schema 13;
-# waited_on, schema 14; team, org, project and edge, schema 15; cache_write_12h_tokens, schema 16)
+# waited_on, schema 14; team, org, project and edge, schema 15; cache_write_12h_tokens, schema 16; tag, schema 17)
 # is written only with a value.
 _JSONL_OMIT_FROM = 10
 

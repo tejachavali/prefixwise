@@ -77,6 +77,8 @@ pub struct TurnRecord {
     pub team: Option<String>,
     pub org: Option<String>,
     pub project: Option<String>,
+    /// What the caller marked the request as (`x-prefixwise-tag`): an experiment, a prompt version, a rollout.
+    pub tag: Option<String>,
     pub edge: Option<String>,
     pub sent_at: f64,
     pub status: i64,
@@ -302,6 +304,7 @@ impl TurnRecord {
             ("team", &self.team),
             ("org", &self.org),
             ("project", &self.project),
+            ("tag", &self.tag),
             ("edge", &self.edge),
         ] {
             if let Some(v) = value {

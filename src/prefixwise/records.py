@@ -80,7 +80,10 @@ WAIT_TOOL_TAG = "wait-tool:"
 # to 0.15.0 sends a failure record only to its failure path, which never reads blocks, and a later one takes the block
 # back out. Owner names are the labels the gateway or the caller chose (owner_label), an edge is its name and version
 # (valid_edge): never text from a prompt.
-ROW_TAGS = {"team": "team:", "org": "org:", "project": "project:", "edge": "edge:"}
+# The request's own tag (X-Prefixwise-Tag, after 0.19.0) is one more of them. A collector from 0.16.0 to 0.19.0 ignores
+# it on a judged turn, and refuses a failure or shed record that carries it (its carrier block holds only tags that
+# collector knows): collectors are upgraded before the header is used.
+ROW_TAGS = {"team": "team:", "org": "org:", "project": "project:", "tag": "tag:", "edge": "edge:"}
 # A request sent with a key bound to its org (prefixwise.auth) travels the same way, as ORG_BOUND_TAG alone on the first
 # block next to its org: the collector then keeps that org's conversations apart from every other org's (the same
 # session id in two orgs is two sessions). A collector that does not know the tag accepts the record and ignores it.
@@ -112,7 +115,7 @@ def _is_label(value) -> bool:
     return owner_label(value) is not None
 
 
-_VALID_TAG = {"team": _is_label, "org": _is_label, "project": _is_label, "edge": valid_edge}
+_VALID_TAG = {"team": _is_label, "org": _is_label, "project": _is_label, "tag": _is_label, "edge": valid_edge}
 
 
 def _take_marker(blocks: list, tag: str, at: int | None, valid, what: str) -> str | None:
@@ -258,6 +261,9 @@ class TurnRecord:
     team: str | None = None
     org: str | None = None
     project: str | None = None
+    # What the caller marked the request as (GLOSSARY.md: Tag), an experiment, a prompt version or a rollout: the
+    # X-Prefixwise-Tag header. A plain label only (owner_label); None when the request has none.
+    tag: str | None = None
     org_bound: bool = False  # the org is the one the sender's key is bound to: see ORG_BOUND_TAG
     # The edge that saw the request, with its version (valid_edge): litellm/1.113.2, prefixwise-proxy/0.15.0.
     edge: str | None = None
@@ -372,7 +378,7 @@ class TurnRecord:
         return d
 
     def owner_and_edge(self) -> dict:
-        """The row's team, org, project and edge."""
+        """The row's team, org, project, tag and edge."""
         return {name: getattr(self, name) for name in ROW_TAGS}
 
     @classmethod
