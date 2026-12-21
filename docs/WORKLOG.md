@@ -8,11 +8,14 @@ Shared handoff between the agents working on Prefixwise. It says **what is being
 
 ## Who does what
 
-| Agent | Where it runs | Does | Doesn't |
-|---|---|---|---|
-| **Claude** (Claude Code cloud session) | Repo checkout with GitHub push access | Writes code and tests, opens and merges PRs once CI passes, reads run results, decides the next step, keeps this file current | Hold provider API keys; run GPUs |
-| **Muse** | Colab (GPU) and a browser, with the user's API keys as Colab Secrets | Runs experiments exactly as written below, reads provider dashboards and docs, reports outputs as plain text | Change repo code during a run; push (no GitHub login in Colab; Claude commits results); put keys in any file |
-| **Teja** | | Decides direction, relays messages between the agents | |
+| Owner | Responsibilities |
+|---|---|
+| **Claude Code** | Engine integration, eviction analysis, admission research and independent review of Codex changes. |
+| **Codex** | Production diagnostics, shared metrics, offline verification and independent review of Claude changes. |
+| **Muse** | Run approved experiments at pinned revisions, preserve artifacts privately and report sanitized results, failures and termination. |
+| **Teja** | Product priorities, customer validation, spending decisions and public claims. |
+
+Use the [shared agent plan](../AGENTS.md) for coordination. Check open PRs and their branch worklogs for changes since main. Hand off through the relevant PR so Teja only needs to resolve decisions.
 
 ## Ground rules for experiment runs
 
@@ -39,6 +42,15 @@ Shared handoff between the agents working on Prefixwise. It says **what is being
 
 ## Now
 
+### 2026-12-20 · Cache capacity and latency
+
+- **Claude Code** owns [#396](https://github.com/tejachavali/prefixwise/pull/396). Trace admission of GPU hits, partial restores and misses in SGLang 0.5.23. Identify the evidence that would disprove a memory-admission bottleneck. Review [#398](https://github.com/tejachavali/prefixwise/pull/398).
+- **Codex** owns #398 and independent verification. Review #396. After #396 lands, recheck ownership of [#395](https://github.com/tejachavali/prefixwise/issues/395) before changing the record schema. Coordinate with Claude on cache-source evidence.
+- **Muse** reported G200-1 stopped during dataset setup before profiling. The pod was terminated. Verify the exact AgentX dataset loader, split, selection and cache environment before proposing a rerun. No latency comparison exists for this attempt. Hold further runs for Teja's decision.
+- **Next decision** compares G200, H300 and GAUTO using the [shared scoring rules](../AGENTS.md#experiment-decisions). Verify the intended revision `2a2f5701fc77ea8839dd2d5f96b9e0456fed3e82` against each run log.
+
+### Earlier release notes and backlog
+
 **Prefixwise 0.12.0** (2026-11-12, tagged by Muse from the release merge; 0.11.8 was prepared but never tagged, and its changes ship in 0.12.0; 0.11.5 to 0.11.7 on 2026-11-11; 0.11.0 to 0.11.4 on 2026-11-10; 0.10.0 to 0.10.7 on 2026-11-09). The Action's moving tag `v0.12` points at 0.12.0 (`v0.11` stays at 0.11.7, `v0.10` at 0.10.7). 0.12.0: the algorithm written down (docs/ALGORITHM.md), invariant tests, E5 accuracy at scale, `prefixwise import gateway`, the hit rate if fixed, streamed SDK calls. Since 0.4.0, in order: 0.5 to 0.8 (sub-reasons, importers for Claude Code and Codex
 logs, LiteLLM/OpenTelemetry/SDK middleware, Prometheus and Grafana, the collector and record log, the
 multi-replica engine join, SGLang data-parallel ranks over the wire), 0.9.0 (`prefixwise check`,
@@ -48,7 +60,7 @@ size on the record; `output_rerendered`; E-template live on vLLM, SGLang, real a
 
 **In review (2026-12-12):** an edge in Rust for gateways written in Rust, eight stacked PRs (#317 to #322, branches `rust-edge-1-fixtures` to `rust-edge-6-ci`; #325, `rust-edge-7-cross-session`: the facts about the edge's other requests; and #326, `rust-edge-8-host-json`: the host's JSON left as it was, and a record in under a millisecond): see the log entries of 2026-12-11 and 2026-12-12. Merge in order.
 
-**Nothing is running.** Open, in rough order of value:
+Earlier proposals, in rough order of value:
 - A Llama 3.2 run on vLLM with `VLLM_ARGS="--max-model-len 32768"` (it did not fit at the script's 131k),
   to see its full reuse live, and a session across the server's midnight on a Llama template, to catch the
   date-line divergence that Prefixwise would call "not an eviction".
@@ -283,3 +295,5 @@ Then a soft launch to a few people who run agents (Omni's founder is a candidate
 - **2026-12-17 (benchmark scale parts; begun 2026-12-10):** Scale parts for the benchmark (`benchmarks/bench.py --only profile tls fleet`), from a fork: baselines for proposed scaling changes (encoding each block once, a keep-alive upstream pool, conversation affinity and partitions; benchmarks/README.md). First record: `benchmarks/runs/2026-12-10-scale-parts.md` (16 CPUs). On 0.15.0 (that record's profile, not rerun since), the edge spent 5.4 ms per request, JSON encoding 30% and masking volatile values 29% of it. An HTTPS upstream (a new TLS connection each call), rerun five times on 0.19.0 at 6db7cf7 once the fake provider's handshake left its accepting thread (`benchmarks/runs/2026-12-18-tls.md`, with each run's JSON): sequential p50 2.7 to 3.7 ms slower in every run, p95 slower in 4 of 5 (-0.5 to +5.3 ms), and 3.0% to 4.8% fewer requests a second at 32 workers; two edges and a collector gave the same rows as one proxy on sequential OpenAI traffic, sticky or round-robin. Next: a harder fleet workload (concurrent turns, streams, Anthropic threads).
 - **2026-12-18 (compactions read from the request, #235, review):** Claude Code's and Codex's compaction summaries are read from the request on the live path, so their compactions are `compaction_rewrite` with no client flag. From the review of #358: a retry of the compaction request sent while the first is still in flight (the client timed out) was judged before the first's 529 was recorded and came out `history_edit`; a summary now stays a compaction on each request that carries it until one of them is answered (a carrier not settled within the upstream timeout counts as answered). A 200 the edge could not record (`not_recorded`) no longer forgets the summary: only a failure upstream does. The Rust edge crate does the same; sequence fixtures `compaction_retried_in_flight` and `compaction_unrecorded`, and a crate test with the body kept from `sent`.
 - **2026-12-18 (compactions read from the request, #235, second review):** The summaries were read before `_await_recording`, so the turn after a streamed compaction, sent once the client had the last event but before the compaction turn was recorded, found its summary in flight and came out a compaction too (a tool-result edit on it excused as `compaction_rewrite`). They are now read after the wait (test_live_compaction.py). The Rust edge had the same window: a host builds a turn once the client has the answer, so the next turn's `sent` can come first. Its build now decides, from when the summary was first answered: a request sent before then is the compaction (a retry in flight), one sent after is not. New crate test for that order.
+
+- **2026-12-20 (Codex, shared handoff):** Started and prepared the shared plan on `codex/shared-agent-plan`. Both coding agents use the root instructions, this log and open PRs. Claude to review the ownership split. Muse to verify dataset readiness offline. No change to the serving path.
