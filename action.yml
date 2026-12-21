@@ -81,6 +81,7 @@ runs:
         text="$RUNNER_TEMP/prefixwise-check.txt"
         prefixwise check "${args[@]}" --json-file "$report" -- bash -c "$COMMAND" | tee "$text"
         code=${PIPESTATUS[0]}
+        python "$GITHUB_ACTION_PATH/tools/action_annotate.py" "$report" || true
         echo "report=$report" >> "$GITHUB_OUTPUT"
         {
           echo "## prefixwise check"

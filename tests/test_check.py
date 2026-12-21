@@ -495,6 +495,14 @@ def test_export_baseline_writes_the_file_and_check_picks_it_up_from_the_working_
 
 # -- packaging -----------------------------------------------------------------------------
 
+def test_json_findings_carry_the_fix_the_text_report_prints(tmp_path):
+    """The Action's annotations read the fix from the JSON, so it must be there, not only in the text."""
+    rep = json.loads(run_check(tmp_path, "--first-turn-delay", "0", "--json", scenarios=("shuffled",)).stdout)
+    f = rep["findings"][0]
+    assert f["cause"] == "tool_reserialize"
+    assert f["fix"].startswith("Send tools in a fixed order") and f["fix_status"] == "proven"
+
+
 def test_the_action_runs_prefixwise_check_and_the_plugin_is_an_entry_point():
     action = (ROOT / "action.yml").read_text()
     assert "using: composite" in action and "prefixwise check" in action and "PIPESTATUS" in action
