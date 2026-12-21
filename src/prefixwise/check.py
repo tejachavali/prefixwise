@@ -143,7 +143,7 @@ class Report:
                             "eligible_turns_by_model": self.eligible_by_model, "findings": len(self.findings),
                             "allowed": sum(f.allowed for f in self.findings), "agent_exit": self.agent_exit,
                             "mock": self.mock, "nothing_checked": self.nothing_checked},
-                "findings": [asdict(f) for f in self.findings], "warnings": list(self.warnings),
+                "findings": [{**asdict(f), **_fix(f)} for f in self.findings], "warnings": list(self.warnings),
                 "projections": [asdict(p) for p in self.projections]}
 
 
@@ -402,6 +402,12 @@ def _usd(x: float) -> str:
     return f"${x:,.0f}" if x >= 100 else f"${x:,.2f}"
 
 
+def _fix(f: Finding) -> dict:
+    """The fix `render` prints for a finding's cause, and its status (proven, ...) when Prefixwise can apply it."""
+    advice = FIX_ADVICE.get(f.cause, {})
+    return {"fix": advice.get("fix"), "fix_status": FIX_STATUS.get(advice.get("toggle") or "", {}).get("status")}
+
+
 def _block(f: Finding) -> str:
     if f.divergence_role is None:
         return "no block differed (markers or parameters)"
@@ -416,10 +422,9 @@ def render(rep: Report) -> str:
         lines.append(f"{tag} {f.cause}  scenario={f.scenario}  turn={f.turn}  {_block(f)}")
         if f.evidence:
             lines.append(f"      {f.evidence}")
-        advice = FIX_ADVICE.get(f.cause, {})
-        if advice.get("fix") and not f.allowed:
-            status = FIX_STATUS.get(advice.get("toggle") or "", {}).get("status")
-            lines.append(f"      fix: {advice['fix']}" + (f" [{status}]" if status else ""))
+        fix = _fix(f)
+        if fix["fix"] and not f.allowed:
+            lines.append(f"      fix: {fix['fix']}" + (f" [{fix['fix_status']}]" if fix["fix_status"] else ""))
     for p in rep.projections:
         head = (f"{p.cause} on {p.model}: {p.affected} of {p.eligible} eligible turns in this run "
                 f"({p.share:.0%})")
