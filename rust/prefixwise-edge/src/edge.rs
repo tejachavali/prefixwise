@@ -586,9 +586,9 @@ impl Recorder {
     }
 
     /// `PrefixwiseProxy._settle_summaries`: the request that carried compaction summaries as a compaction is over.
-    /// Answered, they are seen. Failed upstream (a 529 on the compaction request, then the retry), it no longer
-    /// carries them, and once no other request in flight does they are forgotten, so the client's retry is judged
-    /// the compaction, not a history edit (#235).
+    /// Answered, they are seen. Failed upstream (a 529 on the compaction request, then the retry) or never judged
+    /// ([`Recorder::forget`]), it no longer carries them, and once no other request in flight does they are
+    /// forgotten, so the client's retry is judged the compaction, not a history edit (#235).
     fn settle_summaries(state: &mut State, request_id: &str, answered: bool, done_at: f64) {
         for key in state.summaries_first.remove(request_id).unwrap_or_default() {
             let Some(Summary::Flying(carriers)) = state.summaries.get(&key) else {
@@ -667,6 +667,20 @@ impl Recorder {
             .get(request_id)
             .and_then(|p| p.facts.prefix_key.clone());
         state.prefixes.started(key.as_deref(), request_id);
+    }
+
+    /// The request's turn will not be judged (shed, or dropped before its build), answered or not: it is no longer in
+    /// flight, its write (if any) is not claimed for other sessions, and the compaction summaries it carried as a
+    /// compaction are let go, so the next turn that carries them is the compaction (#391). True when [`Recorder::sent`]
+    /// had told of it.
+    pub(crate) fn forget(&self, request_id: &str) -> bool {
+        let mut state = lock(&self.state);
+        Self::settle_summaries(&mut state, request_id, false, 0.0);
+        let Some(p) = state.take_pending(request_id) else {
+            return false;
+        };
+        state.prefixes.released(&p.facts, request_id, None);
+        true
     }
 
     /// The turn's record. Never panics on any JSON body; an unreadable one gives a record with fewer facts.
@@ -925,13 +939,9 @@ impl Recorder {
             .or_else(|| openhands_root.clone())
             .or_else(|| id_header("x-session-id").map(String::from));
         let request_id = turn.request_id.clone().unwrap_or_else(random_uuid);
-        {
-            // No longer in flight. Its write, if any, is not claimed for other sessions: it was not judged.
-            let mut state = lock(&self.state);
-            if let Some(p) = state.take_pending(&request_id) {
-                state.prefixes.released(&p.facts, &request_id, None);
-            }
-        }
+        // Not judged, so the next turn is compared with the one before this. If this was its conversation's
+        // compaction, the next turn's prompt holds the rewrite: that turn is the compaction then (#391).
+        self.forget(&request_id);
         let status = turn.response.status as i64;
         let payload = turn.response.payload.read();
         let mut error = (status >= 400 || turn.response.error.is_some())
@@ -949,12 +959,6 @@ impl Recorder {
             }
         }
         let failed = error.is_some();
-        Self::settle_summaries(
-            &mut lock(&self.state),
-            &request_id,
-            !Self::failed_upstream(turn),
-            turn.done_at,
-        );
         let answered = py::get(&payload, "model")
             .filter(|m| py::truthy(m))
             .map(py::str_of);

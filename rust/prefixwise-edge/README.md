@@ -176,7 +176,8 @@ cheap facts only (usage, timing, model, labels; no fingerprints), a share that r
 turn when the queue is full. Each such record carries the share (`shed`), and the collector writes it as a row with
 its tokens and cost and no verdict ("not judged: shed under load"; collector 0.17 or later). The optional `sent`
 work is skipped first. A shed turn's session comes from its headers only (one only the body names is `default`).
-`Edge::work()` counts turns built, shed and dropped.
+A shed or dropped turn is let go of: its request no longer counts as in flight, and if it was its conversation's
+compaction, the next turn is. `Edge::work()` counts turns built, shed and dropped.
 
 To keep the edge off the gateway's cores, or below its priority, `Options::on_thread_start` is called on each of
 the edge's threads as it starts, with its name (`prefixwise-edge-build-0`, `prefixwise-edge-send`). This crate
