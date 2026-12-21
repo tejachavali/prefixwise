@@ -101,7 +101,7 @@ def test_an_imported_gateway_log_records_it(tmp_path):
 
 
 def test_a_schema_15_ledger_gains_the_column_without_rewriting_its_rows(tmp_path):
-    assert SCHEMA_VERSION == 16
+    assert SCHEMA_VERSION == 17
     path = tmp_path / "v15.db"
     conn = sqlite3.connect(path)
     conn.execute("""CREATE TABLE entries (id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -109,7 +109,7 @@ def test_a_schema_15_ledger_gains_the_column_without_rewriting_its_rows(tmp_path
         prompt_tokens INTEGER, cached_tokens INTEGER, avoidable_tokens INTEGER,
         avoidable_cost REAL, task_success INTEGER, native_reason TEXT, classifier_version TEXT)""")
     for col, typ in _MIGRATIONS.items():
-        if col != "cache_write_12h_tokens":  # schema 15's columns
+        if col not in ("cache_write_12h_tokens", "tag"):  # schema 15's columns
             conn.execute(f"ALTER TABLE entries ADD COLUMN {col} {typ}")
     conn.execute("INSERT INTO entries (session_id, provider, cause, prompt_tokens, cache_write_tokens, "
                  "schema_version, recorded_at) VALUES ('old', 'openai', 'none', 300000, 50000, 15, 1)")
