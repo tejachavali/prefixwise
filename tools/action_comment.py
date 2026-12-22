@@ -24,8 +24,9 @@ from action_annotate import TITLE, _data, _prop
 # name in the marker when someone runs two.
 MARKER = "<!-- prefixwise check -->"
 BOT = "github-actions[bot]"  # whose comments github.token writes; anyone can type the marker
-UPLOADED = ("Prefixwise uploaded nothing: the scenarios ran against a mock on this runner. This comment, the "
-            "annotations and the job summary hold causes, counts and scenario names, never prompt text.")
+# (not the job summary: the command's own output is in it)
+UPLOADED = ("Prefixwise uploaded nothing: the scenarios ran against a mock on this runner. This comment and the "
+            "annotations hold causes, counts and scenario names, never prompt text.")
 
 
 def _code(s) -> str:
@@ -42,64 +43,81 @@ def _usd(x: float) -> str:
 
 
 def _monthly(rep: dict, rates: dict) -> dict:
-    """{(cause, model): projected USD a month}: the share of the run's eligible turns, at what they cost in a month."""
-    n = Counter((f["cause"], f["model"]) for f in rep["findings"])
-    return {(c, m): k / rep["summary"]["eligible_turns_by_model"][m] * rates[m] for (c, m), k in n.items()}
+    """{model: projected USD a month}: the share of the run's eligible turns with a finding, at a month's cost."""
+    n = Counter(f["model"] for f in rep["findings"])
+    return {m: n[m] / turns * rates[m] for m, turns in rep["summary"]["eligible_turns_by_model"].items()}
 
 
 def _unpriced(rep: dict, rates: dict) -> set:
     return {m for m in rep["summary"]["eligible_turns_by_model"] if rates.get(m) is None}
 
 
+def _hides(cause: str, here: dict, other: dict) -> bool:
+    """Whether `cause` could be in a scenario's turns `here` without showing: a turn has one cause, so another cause
+    on more of them than in the `other` run may stand in front of it."""
+    return any(n > other.get(c, 0) for c, n in here.items() if c not in (cause, "none"))
+
+
 def compare(before: dict, after: dict) -> dict:
-    """What an earlier run says about this one: `worse` (causes on more turns of a scenario both runs judged),
-    `unsure` (whether that is so cannot be told), the state of the earlier run's fix, the cost table, and `why`
-    something could not be compared."""
+    """What an earlier run says about this one: `worse` (causes on more turns than the scenario's own growth can
+    explain), `unsure` (a cause on more turns, and whether the change did it cannot be told), the state of the
+    earlier run's fix, the cost table, and `why` something could not be compared."""
     b, a = before["summary"], after["summary"]
-    was = Counter((f["scenario"], f["cause"]) for f in before["findings"])
-    now = Counter((f["scenario"], f["cause"]) for f in after["findings"] if not f["allowed"])
-    apart = set(b["scenario_names"]) ^ set(a["scenario_names"])
+    was, now = b["eligible_turns_by_scenario"], a["eligible_turns_by_scenario"]  # {scenario: {cause: turns}}
+    size = lambda causes: sum(causes.values())  # noqa: E731
     worse, unsure = set(), False
-    for (scenario, cause), n in now.items():
-        if n > was[scenario, cause]:
-            if not before["first"]["gaps"] and scenario in b["scenario_names"] and cause in before["fail_on"]:
-                worse.add(cause)
-            else:
-                unsure = True
+    for (scenario, cause), n in Counter((f["scenario"], f["cause"]) for f in after["findings"] if not f["allowed"]).items():
+        x, y = was.get(scenario), now[scenario]
+        more = n - (x or {}).get(cause, 0)
+        if x is not None and not before["first"]["gaps"] and more > max(0, size(y) - size(x)) and not _hides(cause, x, y):
+            worse.add(cause)
+        elif more > 0:
+            unsure = True
+
     why = [f"Earlier run: {g}" for g in before["first"]["gaps"]]
-    if apart:
-        why.append(f"{_n(len(apart), 'scenario')} {'is' if len(apart) == 1 else 'are'} in only one of the two runs.")
-    if set(before["fail_on"]) != set(after["fail_on"]):
-        why.append("The two runs did not judge the same causes.")
-    if b["avoidable_not_gated"]:
-        why.append("The earlier run had avoidable causes this check does not judge.")
+    if apart := len(was.keys() ^ now.keys()):
+        why.append(f"{_n(apart, 'scenario')} {'is' if apart == 1 else 'are'} in only one of the two runs.")
+    elif {s: size(c) for s, c in was.items()} != {s: size(c) for s, c in now.items()} \
+            or b["eligible_turns_by_model"] != a["eligible_turns_by_model"]:
+        why.append("The two runs did not have the same number of turns on each model in every scenario.")
+    else:
+        rest = [{s: {c: n for c, n in x.items() if c != "none" and c not in after["fail_on"]} for s, x in run.items()}
+                for run in (was, now)]
+        if rest[0] != rest[1]:
+            why.append("Different turns missed for causes this check does not judge. A turn has one cause, so one of "
+                       "those can hide another.")
 
     first = before["first"]
     if first["status"] != "change":
         state = "The earlier run named nothing to change, so there is no fix to check."
     else:
         cause = first["cause"]
-        old, new = (sum(f["cause"] == cause for f in r["findings"]) for r in (before, after))
+        old, new = (sum(x.get(cause, 0) for x in run.values()) for run in (was, now))
+        gone = not after["first"]["gaps"] and all(
+            s in now and size(now[s]) >= size(x) and not _hides(cause, now[s], x) for s, x in was.items() if x.get(cause))
         if new:
             state = f"Still there: {_code(cause)}, on {_n(old, 'turn')} before, {new:,} now."
-        elif after["first"]["gaps"] or set(b["scenario_names"]) - set(a["scenario_names"]) \
-                or cause not in after["fail_on"]:
-            state = (f"Not determined: {_code(cause)} was on {_n(old, 'turn')} before. This run does not show it and "
-                     "cannot rule it out.")
-        else:
+        elif gone:
             state = (f"Not in this run: {_code(cause)}, on {_n(old, 'turn')} before, none now. That is what a working "
                      "fix looks like. It does not prove the two runs did the same work.")
+        else:
+            state = (f"Not determined: {_code(cause)} was on {_n(old, 'turn')} before. This run does not show it and "
+                     "cannot rule it out.")
 
     table, rates = [], after["monthly_miss_usd"]
-    if rates is not None and not (why or after["first"]["gaps"] or a["avoidable_not_gated"]
-                                  or _unpriced(before, rates) or _unpriced(after, rates)):
-        x, y = _monthly(before, rates), _monthly(after, rates)
-        rows = [(f"{_code(k[0])} on {_code(k[1])}", x.get(k, 0), y.get(k, 0)) for k in sorted({*x, *y})]
-        if len(rows) > 1:
-            rows.append(("Total", sum(x.values()), sum(y.values())))
-        for name, p, q in rows:
-            sign = "" if p == q else "+" if q > p else "-"
-            table.append(f"| {name} | {_usd(p)} | {_usd(q)} | {sign}{_usd(abs(q - p))} |")
+    if rates is not None:
+        why += [f"Dollars for {_code(m)}, in the earlier run: the baseline has no turns or no price for it."
+                for m in sorted(_unpriced(before, rates) - _unpriced(after, rates))]
+        whole = not (why or after["first"]["gaps"] or a["avoidable_not_gated"] or b["avoidable_not_gated"]
+                     or _unpriced(after, rates))
+        if whole and (before["findings"] or after["findings"]):
+            x, y = _monthly(before, rates), _monthly(after, rates)
+            rows = [(_code(m), x[m], y[m]) for m in sorted(x)]
+            if len(rows) > 1:
+                rows.append(("Total", sum(x.values()), sum(y.values())))
+            for name, p, q in rows:
+                sign = "" if p == q else "+" if q > p else "-"
+                table.append(f"| {name} | {_usd(p)} | {_usd(q)} | {sign}{_usd(abs(q - p))} |")
     return {"worse": sorted(worse), "unsure": unsure, "state": state, "table": table, "why": why}
 
 
@@ -114,12 +132,16 @@ def _title(after: dict, c: dict | None) -> str:
     if failing:
         return "no regression, what was found was there before"
     if after["findings"]:
-        return "nothing new, every finding is on the allow-list"
+        return "every finding is on the allow-list"
     return "no regression found in the causes this check judges"
 
 
-def body(after: dict, c: dict | None, why: list[str]) -> str:
-    """The comment. `c`: compare()'s answer, or None with the reason in `why`."""
+def _foot(commit: str) -> str:
+    return f"<sub>{UPLOADED}{commit}</sub>"
+
+
+def body(after: dict, c: dict | None, why: list[str], commit: str) -> str:
+    """The comment. `c`: compare()'s answer, or None with the reason in `why`. `commit`: a sentence, or ""."""
     first, s, rates = after["first"], after["summary"], after["monthly_miss_usd"]
     out = [MARKER, f"### Prefixwise: {_title(after, c)}", "", "#### What to change first"]
     unknown = list(first["gaps"]) + (c["why"] if c else why)
@@ -140,10 +162,10 @@ def body(after: dict, c: dict | None, why: list[str]) -> str:
     else:
         out.append("Not determined: this run cannot rule avoidable cost out.")
     if c and c["table"]:
-        out += ["", "#### Cost change, projected per month (estimate)", "| cause | before | after | change |",
+        out += ["", "#### Avoidable cost, projected per month (estimate)", "| model | before | after | change |",
                 "|---|--:|--:|--:|", *c["table"], "",
-                "The share of these scenarios' turns that missed, at your production baseline's turns, prompt size and "
-                "list prices."]
+                "The share of these scenarios' turns with a finding, at your production baseline's turns, prompt size and "
+                "list prices." + (f" {_n(s['allowed'], 'finding')} on the allow-list included." if s["allowed"] else "")]
     out += ["", "#### Compare after fix",
             c["state"] if c else "No comparison. Save this check's JSON from the base branch and pass it as `before`."]
     if rates is None:
@@ -155,7 +177,7 @@ def body(after: dict, c: dict | None, why: list[str]) -> str:
     unknown += [f"{_code(cause)} on {_n(n, 'turn')}: avoidable, and not a cause this check judges."
                 for cause, n in s["avoidable_not_gated"].items()]
     unknown.append("Your actual bill, response times and whether the answers were right: this check does not measure them.")
-    return "\n".join([*out, "", "#### Not determined", *(f"- {u}" for u in unknown), "", f"<sub>{UPLOADED}</sub>", ""])
+    return "\n".join([*out, "", "#### Not determined", *(f"- {u}" for u in unknown), "", _foot(commit), ""])
 
 
 def _load(path: str) -> dict:
@@ -191,26 +213,35 @@ def post(number: int, text: str) -> None:
 def main(argv: list[str]) -> int:
     say = lambda text: print(f"::notice title={_prop(TITLE)}::{_data(text)}")  # noqa: E731
     try:
-        after = _load(argv[1])
-        if "first" not in after:
+        pr = _load(os.environ["GITHUB_EVENT_PATH"]).get("pull_request")
+        commit = f" Commit {pr['head']['sha'][:7]}." if pr else ""
+        try:
+            after = _load(argv[1])
+        except (OSError, ValueError):  # no report: the last commit's verdict must not stay up as this one's
+            after = None
+        if after is None:
+            text = "\n".join([MARKER, "### Prefixwise: not determined", "", "The check wrote no report for this commit: "
+                              "see the job log.", "", _foot(commit), ""])
+        elif "first" not in after:
             say("no pull request comment: it needs a newer Prefixwise than the one `version` installs.")
             return 0
-        c, why = None, ["Whether this change added it: there is no earlier run to compare with (`before`)."]
-        if len(argv) > 2:
-            try:
-                c = compare(_load(argv[2]), after)
-            except Exception as exc:  # any shape at all may be in that file
-                why = [f"The earlier report could not be compared ({type(exc).__name__}): pass the JSON that "
-                       "`prefixwise check --json-file` of this version wrote."]
-        text = body(after, c, why)
+        else:
+            c, why = None, ["Whether this change added it: there is no earlier run to compare with (`before`)."]
+            if len(argv) > 2:
+                try:
+                    c = compare(_load(argv[2]), after)
+                except Exception as exc:  # any shape at all may be in that file
+                    why = [f"The earlier report could not be compared ({type(exc).__name__}): pass the JSON that "
+                           "`prefixwise check --json-file` of this version wrote."]
+            text = body(after, c, why, commit)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
             fh.write(text + "\n")
-        pr = _load(os.environ["GITHUB_EVENT_PATH"]).get("pull_request")
         if pr:
-            post(pr["number"], text.replace("</sub>", f" Commit {pr['head']['sha'][:7]}.</sub>"))
+            post(pr["number"], text)
     except urllib.error.HTTPError as exc:
-        say(f"no pull request comment (GitHub answered {exc.code}): the job needs `permissions: pull-requests: write`, "
-            "and a pull request from a fork never has it. The same text is in the job summary.")
+        say(f"no pull request comment (GitHub answered {exc.code})"
+            + (": the job needs `permissions: pull-requests: write`, and a pull request from a fork never has it"
+               if exc.code in (401, 403, 404) else "") + ". The same text is in the job summary.")
     except Exception as exc:  # the comment is a convenience: never fail the job over it
         print(f"::warning title={_prop(TITLE)}::{_data(f'no pull request comment: {type(exc).__name__}: {exc}')}")
     return 0
