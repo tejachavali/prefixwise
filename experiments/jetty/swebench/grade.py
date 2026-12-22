@@ -3,6 +3,8 @@
 
     python3 grade.py --instance instances/X.json --run --patch /app/results/model.patch  # as the check runs it
     python3 grade.py --instance instances/X.json --log FILE                             # grade an existing log
+    python3 grade.py --instance instances/X.json --run --patch model.patch \
+        --provenance chain.jsonl --run-id ID --provenance-key FILE   # only a patch the runner's log accounts for
 
 `--run` runs the task's `eval_script` (SWE-bench's own, from swebench 4.1.0's harness: it resets the test
 files to the base commit, applies the hidden test patch, runs the tests) with bash, stdout and stderr
@@ -20,6 +22,9 @@ nothing but the standard library (swebench is MIT licensed; https://github.com/S
 - `test_passed` (PASSED or XFAIL) and `test_failed` (missing, FAILED or ERROR); a test that is neither
   (SKIPPED, say) counts for neither, as in `get_eval_tests_report`;
 - `get_resolution_status`: RESOLVED_FULL when every FAIL_TO_PASS and every PASS_TO_PASS test passes.
+
+With `--provenance`, a patch the runner's log does not account for (provenance.py) is PROVENANCE_REJECTED and
+its tests never run.
 
 The last two lines: `SWEBENCH_RESULT {json}`, then a one-line verdict. Exit 0 only when RESOLVED_FULL.
 """
@@ -160,6 +165,10 @@ def load_instance(arg: str) -> dict:
     return inst
 
 
+def _bytes(path: str) -> bytes:
+    return Path(path).read_bytes() if Path(path).is_file() else b""
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--instance", required=True, help="an instances/<id>.json file, or its instance id")
@@ -170,8 +179,26 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--testbed", default="/testbed", help="with --patch: the repository (default /testbed)")
     ap.add_argument("--log-out", help="with --run: also write the log here")
     ap.add_argument("--timeout", type=int, default=780, help="with --run: seconds for the eval script")
+    ap.add_argument("--provenance", help="with --patch: the runner's log of the run (provenance.py); a patch it "
+                                         "does not account for is not graded")
+    ap.add_argument("--run-id", help="with --provenance: the run this patch is scored for")
+    ap.add_argument("--provenance-key", help="with --provenance: the file with the runner's key")
     a = ap.parse_args(argv)
+    proof = (a.provenance, a.run_id, a.provenance_key)
+    if any(proof) and not (all(proof) and a.run and a.patch):
+        ap.error("--provenance, --run-id and --provenance-key go together, with --run and --patch")
     inst = load_instance(a.instance)
+    if a.provenance:
+        import provenance  # here: only these runs need the file beside this one
+        rejected = provenance.check(
+            _bytes(a.provenance).decode(errors="replace"), Path(a.provenance_key).read_bytes(),
+            {"run_id": a.run_id, "instance_id": inst["instance_id"], "base_commit": inst["base_commit"]},
+            _bytes(a.patch), a.testbed)
+        if rejected:
+            print("SWEBENCH_RESULT " + json.dumps({"instance_id": inst["instance_id"], "provenance": rejected,
+                                                   "status": "PROVENANCE_REJECTED"}, separators=(",", ":")))
+            print(f"PROVENANCE_REJECTED: {rejected}")
+            return 1
     if a.run:
         err = apply_patch(inst, Path(a.patch), a.testbed) if a.patch else None
         log = (APPLY_PATCH_FAIL + "\n" + err + "\n") if err else run_eval(inst["eval_script"], a.timeout)
@@ -181,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         log = Path(a.log).read_text(errors="replace")
     res = grade(inst, log)
+    if a.provenance:
+        res["provenance"] = "verified"
     f2p, p2p = res["FAIL_TO_PASS"], res["PASS_TO_PASS"]
     print("SWEBENCH_RESULT " + json.dumps(res, separators=(",", ":"), sort_keys=True))
     no_patch = bool(a.patch) and not (Path(a.patch).is_file() and Path(a.patch).read_text(errors="replace").strip())
