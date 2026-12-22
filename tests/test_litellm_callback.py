@@ -2527,3 +2527,57 @@ def _tier_rows(ledger, n, timeout=10.0):
         if len(out) >= n or time.monotonic() > deadline:
             return out
         time.sleep(0.05)
+
+
+# -- #370: the no-body fallback keeps functions and the tool choice ---------------------------------
+# What LiteLLM 1.111.0 passes a success callback for litellm.completion(model="openai/gpt-4o", messages=...,
+# functions=FUNCTIONS, function_call={"name": "get_weather"}) posted to a local OpenAI-compatible server
+# (checked 2026-12-22): both at the top of kwargs and in optional_params. Here complete_input_dict is left out,
+# as when LiteLLM passed on no body.
+FUNCTIONS = [{"name": "get_weather", "description": "Weather for a city.",
+              "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}]
+FUNCTIONS_2 = FUNCTIONS + [{"name": "get_time", "description": "Time in a city.",
+                            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}]
+
+
+def _no_body_kwargs(call, top=True, **params):
+    kw = _kwargs(model="openai/gpt-5.6-terra", litellm_call_id=call,
+                 litellm_params={"custom_llm_provider": "openai", "metadata": {"session_id": "fn"}},
+                 optional_params=dict(params), additional_args={})
+    if top:
+        kw.update(params)
+    return kw
+
+
+@pytest.mark.parametrize("top", [True, False], ids=["kwargs", "optional_params"])
+def test_the_no_body_fallback_keeps_functions_and_the_tool_choice(top):
+    spy = _Spy()
+    c = PrefixwiseCallback(recorder=spy)
+    c._record(_no_body_kwargs("a", top, functions=FUNCTIONS, function_call={"name": "get_weather"},
+                              tool_choice="auto"),
+              _response({"prompt_tokens": 2000, "completion_tokens": 1}, model="gpt-5.6-terra"), None, None)
+    [(provider, body, _, _)] = spy.calls
+    assert provider == "openai"
+    assert body["functions"] == FUNCTIONS and body["function_call"] == {"name": "get_weather"}
+    assert body["tool_choice"] == "auto"
+
+
+def test_the_no_body_fallback_adds_nothing_the_call_did_not_send():
+    spy = _Spy()
+    c = PrefixwiseCallback(recorder=spy)
+    c._record(_no_body_kwargs("a"), _response({"prompt_tokens": 2000, "completion_tokens": 1},
+                                              model="gpt-5.6-terra"), None, None)
+    [(_, body, _, _)] = spy.calls
+    assert not {"functions", "function_call", "tool_choice"} & set(body)
+
+
+@pytest.mark.parametrize("second,cause", [
+    ({"functions": FUNCTIONS_2}, "tool_catalog_change"),
+    ({"functions": FUNCTIONS, "function_call": {"name": "get_weather"}}, "param_rendered"),
+], ids=["functions_added", "function_call_set"])
+def test_a_change_to_functions_without_a_body_is_named(second, cause):
+    c = PrefixwiseCallback(recorder=Recorder(":memory:"))
+    usage = {"prompt_tokens": 2000, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 0}}
+    c._record(_no_body_kwargs("a", functions=FUNCTIONS), _response(usage, model="gpt-5.6-terra"), None, None)
+    c._record(_no_body_kwargs("b", **second), _response(usage, model="gpt-5.6-terra"), None, None)
+    assert [r[4] for r in rows(c, 2)] == ["first_write", cause]
