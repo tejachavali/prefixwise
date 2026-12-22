@@ -43,6 +43,7 @@ def test_demo_names_three_causes_and_the_fixed_run_has_none(tmp_path):
     assert "\033[" not in text                      # no colour codes into a pipe
     assert "illustrative" in text                   # mock numbers are labelled as such
     assert "prefixwise import claude-code" in text  # and it says where to go next
+    assert "prefixwise import codex" in after
     # the ledgers it kept say the same: nine turns each, avoidable tokens only before
     rows = {}
     for name in ("before", "after"):

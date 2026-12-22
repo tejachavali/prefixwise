@@ -434,6 +434,7 @@ def main(argv: list[str] | None = None, prog: str = "prefixwise demo") -> int:
     say()
     say("next, on your own traffic", BOLD)
     say("  prefixwise import claude-code     # the Claude Code logs already on this machine; no key")
+    say("  prefixwise import codex           # the Codex logs already on this machine; no key")
     say("  prefixwise run -- <your agent>    # any agent that reads ANTHROPIC_BASE_URL or OPENAI_BASE_URL")
     return 0
 
