@@ -12,6 +12,8 @@
 
 - **The LiteLLM callback keeps `functions` and every compared parameter when LiteLLM passed on no body** (#370). With no `complete_input_dict` (and no stream body kept), the callback rebuilds the chat body from the call's arguments, and took only `messages` and `tools`. A call using the older `functions` list was recorded with no tool blocks and no tool choice, so a changed function list or tool choice read as a change elsewhere, or as none, and so did every other compared parameter (`response_format`, `reasoning_effort` and the rest). They are now taken from the call's arguments, or from `optional_params`, where LiteLLM 1.111.0 keeps them too, with the engine's own fields from its `extra_body`. **Verdicts that change**, on that path only: a changed `functions` list is `tool_catalog_change` (or `tool_reserialize`), and a changed parameter is `param_rendered`, as with the body in hand.
 
+- **Docs: what waste is** (#412). The README and GLOSSARY.md now define it, and GLOSSARY.md avoidable tokens too: a cache miss the request could have avoided (`legit = false`), whose avoidable tokens are the part of the previous turn's prompt that could have been read from the cache and was not. Legitimate and undecided misses count none.
+
 ## 0.20.1: 2027-01-01
 
 - Streamed gateway logs that report time to first token in milliseconds (`ttft_ms`) but no end time or duration now retain the logged value instead of 0 ms. Rows already imported as 0 ms are not corrected. To recover the original values, import those logs again into a new ledger. Thanks to [cloris-lin](https://github.com/cloris-lin) for [#485](https://github.com/tejachavali/prefixwise/pull/485).
