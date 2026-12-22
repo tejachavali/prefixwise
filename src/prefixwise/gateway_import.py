@@ -27,7 +27,8 @@ a response with usage.
   owner          team, org, project   (used where the logged headers name none; a log whose org or project field
                  means something else, a provider's organization or a cloud project, is read as the owner too)
   tag            tag   (a plain label, used where the logged headers name none)
-  first byte     ttft_ms, time_to_first_token_ms, completion_start_time   (optional; otherwise the end)
+  first byte     ttft_ms, time_to_first_token_ms, completion_start_time   (optional; otherwise the end; recorded as the
+                 row's ttft_ms when the call was streamed)
   status         status, status_code   (a number; "success"/"ok" is 200, any other text a failure; default 200)
   provider       provider   (otherwise inferred: Anthropic's message shape, else OpenAI's)
 
@@ -244,6 +245,8 @@ def entry_of(raw, where: str = "") -> dict | None:
             "status": status,
             # When the answer began: the cache entry existed from then on.
             "first": min(max(first, start), max(start, end)) if first is not None else max(start, end),
+            # When the log says so, the time to the answer's first bytes (recorded for a streamed call only).
+            "ttft_ms": (min(max(first, start), max(start, end)) - start) * 1000 if first is not None else None,
             # A log without durations says nothing about overlap: its requests are
             # replayed one after another, never as in flight together.
             "timed": _get(raw, END_KEYS + LATENCY_MS_KEYS + LATENCY_S_KEYS) is not None,
@@ -431,6 +434,8 @@ class Replay:
             # The stream fields are left out of what is prepared (a replay never streams), but the row
             # still says whether the logged call was streamed, as the proxy's does (#275).
             ctx["stream"] = bool(e["body"].get("stream"))
+            if e.get("ttft_ms") is not None:
+                ctx["ttft_ms"] = e["ttft_ms"]
             ctx["span_start"] = t
             if e.get("edge"):  # the sender named itself (the copy intake): its rows are its own
                 ctx["edge"] = e["edge"]

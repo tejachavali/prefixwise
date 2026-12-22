@@ -89,6 +89,21 @@ ROW_TAGS = {"team": "team:", "org": "org:", "project": "project:", "tag": "tag:"
 # session id in two orgs is two sessions). A collector that does not know the tag accepts the record and ignores it.
 ORG_BOUND_TAG = "org-bound:"
 CARRIER_ROLE = "carrier"
+# A streamed answer's time to its first bytes (TurnRecord.ttft_ms, after 0.19.0) travels the same way: TTFT_TAG + whole
+# milliseconds in the `volatile` list of the record's first block, and only on a record with prompt blocks of its own
+# (a judged turn), never on a carrier: a collector up to 0.19.0 ignores it there, where on a carrier it would refuse the
+# record. A number, never text.
+TTFT_TAG = "ttft:"
+TTFT_MAX_MS = 999_999_999
+_TTFT = re.compile(r"\d{1,9}")
+
+
+def ttft_ms_of(ms) -> int | None:
+    """A time to first byte as a record carries it: whole milliseconds (cut, not rounded, as the Rust edge cuts them),
+    at most TTFT_MAX_MS; None when it is not a finite number of 0 or more."""
+    if isinstance(ms, bool) or not isinstance(ms, (int, float)) or not math.isfinite(ms) or ms < 0:
+        return None
+    return min(int(ms), TTFT_MAX_MS)
 _ZERO = "0" * 64
 # The facts that travel only in `volatile`, by their tag: a record that sends one as a facts key is refused.
 VOLATILE_FACTS = {"instructions": INSTRUCTIONS_TAG, "waited_on": WAITED_TAG, "wait_tool": WAIT_TOOL_TAG}
@@ -301,6 +316,9 @@ class TurnRecord:
     response_id: str | None = None
     native_reason: str | None = None  # the provider's own cache-miss reason, if it gave one
     latency_ms: float | None = None  # upstream time
+    # A streamed answer: milliseconds from the request's send to the first bytes of its answer, which come once the
+    # prompt is read (from the cache or not); whole milliseconds (ttft_ms_of). None for an answer sent whole.
+    ttft_ms: int | None = None
     overhead_ms: float | None = None  # the edge's own time
     done_at: float = 0.0  # unix time the response completed
     version: int = RECORD_VERSION
@@ -370,6 +388,9 @@ class TurnRecord:
             tags.append(ORG_BOUND_TAG)
         for name in ROW_TAGS:
             d.pop(name, None)
+        ttft = d.pop("ttft_ms", None)  # (after 0.19.0) in `volatile`, on a judged turn only: see TTFT_TAG
+        if ttft is not None and d["blocks"] and not self.failed and self.shed is None:
+            d["blocks"][0]["volatile"] = [*d["blocks"][0]["volatile"], f"{TTFT_TAG}{ttft}"]
         if tags and not d["blocks"] and (self.failed or self.shed is not None):  # one block to carry them (CARRIER_ROLE)
             d["blocks"] = [{"role": CARRIER_ROLE, "index": 0, "raw": _ZERO, "canonical": _ZERO, "masked": _ZERO,
                             "byte_length": 0, "volatile": []}]
@@ -388,7 +409,7 @@ class TurnRecord:
         version = d.get("version")
         if version != RECORD_VERSION:
             raise RecordError(f"record version {version!r}; this collector reads version {RECORD_VERSION}")
-        known = {f.name for f in fields(cls)} - {"gateway_note", "org_bound"} - set(ROW_TAGS)  # (never on the wire)
+        known = {f.name for f in fields(cls)} - {"gateway_note", "org_bound", "ttft_ms"} - set(ROW_TAGS)  # (never on the wire)
         unknown = sorted(set(d) - known)
         if unknown:
             raise RecordError(f"unknown record fields: {unknown}")
@@ -460,9 +481,12 @@ class TurnRecord:
                  for name, tag in ROW_TAGS.items()}
         bound = _take_marker(blocks, ORG_BOUND_TAG, 0, lambda rest: rest == "", "the org-bound marker (first block)")
         owner["org_bound"] = bound is not None and owner["org"] is not None
+        ttft = _take_marker(blocks, TTFT_TAG, 0, _TTFT.fullmatch, "the time to first byte (first block)")
         carried = any(b.role == CARRIER_ROLE for b in blocks)  # a failure's tags (CARRIER_ROLE): not a prompt block
         if carried and (len(blocks) != 1 or blocks[0].volatile or blocks[0].byte_length):
             raise RecordError("a carrier block is only the one block of a failure or shed record, carrying its tags alone")
+        if ttft is not None and (carried or not blocks):
+            raise RecordError("a time to first byte is sent only on a judged turn")
         if d.get("vertex_location") is not None and not isinstance(d["vertex_location"], str):
             raise RecordError("record field 'vertex_location' must be a string")
         for name in ("azure_zone", "azure_model", "azure_deployment", "cache_markers_from"):
@@ -482,7 +506,8 @@ class TurnRecord:
         problem = usage_problem(rest.get("usage"))
         if problem:
             raise RecordError(problem)
-        rec = cls(blocks=[] if carried else blocks, facts=facts, **rest, **owner)
+        rec = cls(blocks=[] if carried else blocks, facts=facts, **rest, **owner,
+                  ttft_ms=int(ttft) if ttft is not None else None)
         if carried and not (rec.failed or rec.shed is not None):  # (the edge adds one only to these: the same rule)
             raise RecordError("a carrier block is only the one block of a failure or shed record, carrying its tags alone")
         if rec.engine_verdict is not None:

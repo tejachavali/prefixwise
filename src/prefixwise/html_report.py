@@ -52,10 +52,12 @@ def _script_json(data) -> str:
 def report_data(led, since: float | None, prices, limit: int = 20, until: float | None = None) -> dict:
     """What `prefixwise report --json` prints, for the same ledger, window, prices and --limit."""
     from .findings import findings
+    from .metrics import ttft_by_cache
 
     return {"findings": findings(led, since=since, until=until, prices=prices),
             "summary": led.summary(since=since, until=until),
-            "by": "cause", "rows": led.rollup("cause", since=since, until=until)[:limit]}
+            "by": "cause", "rows": led.rollup("cause", since=since, until=until)[:limit],
+            "ttft": ttft_by_cache(led, since, until)}
 
 
 def _sessions(led, since: float | None, limit: int = TOP_SESSIONS,
@@ -89,7 +91,7 @@ def _bound(s: dict) -> tuple[dict, bool]:
     return bound, bool(bound.get("tokens") and bound["tokens"] >= (s.get("avoidable_tokens") or 0))
 
 
-def _summary(f: dict) -> str:
+def _summary(f: dict, ttft: dict | None = None) -> str:
     from .findings import _priced_note, avoidable_priced, from_to, share_pct
 
     s = f["summary"]
@@ -112,6 +114,14 @@ def _summary(f: dict) -> str:
         tiles += [_tile("Cost", _usd(s.get("cost_usd")), priced),
                   _tile("Avoidable cost", ("at most " if whole else "") + _usd(s.get("avoidable_cost_usd")),
                         _priced_note(*(avoidable_priced(f) or (None, None))).strip())]
+    if ttft:  # streamed answers' time to first token, hits beside misses (metrics.ttft_by_cache)
+        side = "hit" if "hit" in ttft else "miss"
+        other = "miss" if side == "hit" else None
+        tiles.append(_tile("Time to first token",
+                           f"{_int(round(ttft[side]['ms']))} ms",
+                           ("median, most of the prompt from the cache" if side == "hit" else
+                            "median, most of the prompt not from the cache")
+                           + (f"; {_int(round(ttft[other]['ms']))} ms when not" if other in ttft else "")))
     return '<section><div class="tiles">' + "".join(tiles) + "</div></section>"
 
 
@@ -390,7 +400,7 @@ def render(led, *, since: float | None = None, since_label: str | None = None, p
         if not before:
             from .next_step import rerun_steps
             body.append(_first(f["first"], rerun_steps(f["first"], command, since, until)))
-        body += [_summary(f), _bill(f), _causes(f), _session_section(_sessions(led, since, until=until))]
+        body += [_summary(f, data.get("ttft")), _bill(f), _causes(f), _session_section(_sessions(led, since, until=until))]
         body.append("<section><details><summary>The same report as text (<code>prefixwise report</code>)</summary>"
                     f"<pre>{_e(render_text(f))}</pre></details></section>")
     body.append("</main>")

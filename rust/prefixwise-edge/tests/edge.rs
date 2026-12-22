@@ -335,6 +335,46 @@ fn a_shed_turn_takes_openhands_root_conversation_as_its_session_and_task() {
 }
 
 #[test]
+fn a_streamed_turns_time_to_first_byte_travels_on_a_judged_turn_only() {
+    let ttft_of = |rec: &prefixwise_edge::TurnRecord| -> Vec<String> {
+        let wire: Value = serde_json::from_str(&rec.to_wire_string()).unwrap();
+        assert!(wire.get("ttft_ms").is_none()); // never a field: an older collector refuses those
+        wire["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|b| b["volatile"].as_array().unwrap().iter())
+            .filter_map(|v| {
+                v.as_str()
+                    .filter(|v| v.starts_with("ttft:"))
+                    .map(String::from)
+            })
+            .collect()
+    };
+    let mut t = turn(1);
+    t.first_byte_ms = Some(412.9);
+    // Not a stream: an answer sent whole has no first bytes of its own.
+    assert_eq!(fixed().build(&t).ttft_ms, None);
+    t.body = prefixwise_edge::json::from_slice(
+        &serde_json::to_vec(
+            &serde_json::json!({"model": "claude-haiku-5-5", "stream": true,
+            "messages": [{"role": "user", "content": "hi"}]}),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .into();
+    let rec = fixed().build(&t);
+    assert_eq!(rec.ttft_ms, Some(412)); // whole milliseconds, cut
+    assert_eq!(ttft_of(&rec), ["ttft:412"]);
+    assert!(ttft_of(&fixed().shed(&t, 0.5)).is_empty()); // a shed turn has no verdict to set it beside
+    for bad in [f64::NAN, -1.0, f64::INFINITY] {
+        t.first_byte_ms = Some(bad);
+        assert_eq!(fixed().build(&t).ttft_ms, None);
+    }
+}
+
+#[test]
 fn a_requests_tag_travels_on_a_judged_turn_and_on_a_shed_one() {
     for (tag, kept) in [("prompt-v2", true), ("two words", false)] {
         let mut t = turn(1);

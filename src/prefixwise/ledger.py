@@ -34,7 +34,7 @@ import weakref
 from collections import deque
 from dataclasses import astuple, dataclass, fields
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 # Seconds the ledger's writer thread waits for another row before it ends (the next row starts it
 # again); the most rows one commit takes; and the most rows queued: past it, `record` commits the
 # queue itself (a disk that stalls slows the caller down, as before the writer, rather than fill memory).
@@ -181,6 +181,10 @@ class LedgerEntry:
     # rollout, from the X-Prefixwise-Tag header: a plain label, stored as given (records.owner_label). None when
     # the request had none, and on older rows.
     tag: str | None = None
+    # Schema 18: a streamed answer's milliseconds from the request's send to the first bytes of its answer
+    # (records.TurnRecord.ttft_ms), so what a cache hit is worth in time shows beside latency_ms, which runs to the
+    # last byte. None for an answer sent whole, where the edge did not see its first bytes, and on older rows.
+    ttft_ms: int | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -355,7 +359,8 @@ _MIGRATIONS = {"task_id": "TEXT", "request_id": "TEXT", "completion_tokens": "IN
                "waited_on": "TEXT",  # schema 14
                "team": "TEXT", "org": "TEXT", "project": "TEXT", "edge": "TEXT",  # schema 15
                "cache_write_12h_tokens": "INTEGER",  # schema 16
-               "tag": "TEXT"}  # schema 17
+               "tag": "TEXT",  # schema 17
+               "ttft_ms": "INTEGER"}  # schema 18
 
 _COLUMNS = [f.name for f in fields(LedgerEntry)]
 

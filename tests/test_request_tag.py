@@ -165,7 +165,7 @@ def test_the_api_groups_and_filters_by_tag(tmp_path):
 
 
 def test_a_schema_16_ledger_gains_the_column_without_rewriting_its_rows(tmp_path):
-    assert SCHEMA_VERSION == 17
+    assert SCHEMA_VERSION == 18
     path = tmp_path / "v16.db"
     conn = sqlite3.connect(path)
     conn.execute("""CREATE TABLE entries (id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -173,7 +173,7 @@ def test_a_schema_16_ledger_gains_the_column_without_rewriting_its_rows(tmp_path
         prompt_tokens INTEGER, cached_tokens INTEGER, avoidable_tokens INTEGER,
         avoidable_cost REAL, task_success INTEGER, native_reason TEXT, classifier_version TEXT)""")
     for col, typ in _MIGRATIONS.items():
-        if col != "tag":  # schema 16's columns
+        if col not in ("tag", "ttft_ms"):  # schema 16's columns
             conn.execute(f"ALTER TABLE entries ADD COLUMN {col} {typ}")
     conn.execute("INSERT INTO entries (session_id, cause, prompt_tokens, schema_version, recorded_at) "
                  "VALUES ('old', 'none', 10, 16, 1)")
