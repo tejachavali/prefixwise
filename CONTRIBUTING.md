@@ -37,6 +37,18 @@ In the pull request, write `Closes #<issue>` and paste the test output. Leave "A
 - **Experiments are evidence, not targets.** Never change code to make an E1 or E4 run pass. A failed run is a finding: record it under `experiments/<name>/runs/` and fix the cause. "Adjusted until green" proves nothing.
 - **Read [`docs/WORKLOG.md`](docs/WORKLOG.md)** for what is in flight and why, and add an entry when you start something. Run records under `experiments/*/runs/` and the CHANGELOG record outcomes.
 
+## Weekly review
+
+1. Review [new issues](https://github.com/tejachavali/prefixwise/issues?q=is%3Aissue+is%3Aopen+label%3Aneeds-triage).
+   Every new issue gets `needs-triage`. Keep or correct the template's `bug` or `enhancement` label,
+   or use `question`. Ask for a redacted reproduction when needed. Remove `needs-triage` once
+   someone has answered or picked a next step. Link fixes with `Closes #123`.
+2. Each Monday at 09:17 UTC, download `weekly-changelog` from **Actions → Weekly changelog**.
+   You can also run it manually or run `python tools/weekly.py` with full history and tags.
+   Compare the curated upgrade notes with the changes since the last full version tag. Fold missing
+   user-facing changes into `CHANGELOG.md`, leaving the review list out. Skip quiet weeks.
+3. Follow Releasing below after CI passes. Link the release on the issues it resolves.
+
 ## Releasing
 
 One-time, on pypi.org: **Your projects → Publishing → Add a pending publisher**, with:

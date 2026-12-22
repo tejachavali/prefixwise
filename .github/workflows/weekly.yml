@@ -1,0 +1,22 @@
+name: Weekly changelog
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python tools/weekly.py > weekly.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weekly-changelog
+          path: weekly.md
