@@ -15,7 +15,7 @@ inputs:
     description: >-
       "never" (the default): the check comments and annotates, and never fails the job, not even when the command
       fails. Or the comma-separated causes that fail it, for example
-      tool_reserialize,volatile_system,breakpoint_misplaced,tool_result_mutation; a failed command then fails it too.
+      tool_reserialize,volatile_system,breakpoint_misplaced,tool_result_mutation; a failed command then fails it too. Empty is the check's own default, those four.
     required: false
     default: "never"
   before:
@@ -76,8 +76,6 @@ runs:
         BASELINE: ${{ inputs.baseline }}
         ALLOW_EMPTY: ${{ inputs.allow-empty }}
         COMMAND: ${{ inputs.command }}
-        BEFORE: ${{ inputs.before }}
-        COMMENT_TOKEN: ${{ github.token }}  # not handed to the command, which runs the pull request's code
       run: |
         set +e
         args=()
@@ -89,10 +87,9 @@ runs:
         dir=$(mktemp -d "$RUNNER_TEMP/prefixwise-check.XXXXXX")  # its own: an earlier run's report may be `before`
         report="$dir/prefixwise-check.json"
         text="$dir/prefixwise-check.txt"
-        env -u COMMENT_TOKEN prefixwise check "${args[@]}" --json-file "$report" -- bash -c "$COMMAND" | tee "$text"
+        prefixwise check "${args[@]}" --json-file "$report" -- bash -c "$COMMAND" | tee "$text"
         code=${PIPESTATUS[0]}
         python "$GITHUB_ACTION_PATH/tools/action_annotate.py" "$report" || true
-        python "$GITHUB_ACTION_PATH/tools/action_comment.py" "$report" ${BEFORE:+"$BEFORE"} || true
         echo "report=$report" >> "$GITHUB_OUTPUT"
         {
           echo "## prefixwise check"
@@ -103,3 +100,12 @@ runs:
         } >> "$GITHUB_STEP_SUMMARY"
         [ "$FAIL_ON" = "never" ] && exit 0
         exit $code
+    - name: Pull request comment
+      if: ${{ !cancelled() && steps.check.outputs.report }}
+      shell: bash
+      env:
+        REPORT: ${{ steps.check.outputs.report }}
+        BEFORE: ${{ inputs.before }}
+        COMMENT_TOKEN: ${{ github.token }}  # in this step only: the one above runs the pull request's code
+      run: |
+        python "$GITHUB_ACTION_PATH/tools/action_comment.py" "$REPORT" ${BEFORE:+"$BEFORE"} || true

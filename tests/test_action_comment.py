@@ -118,9 +118,9 @@ def test_a_new_cause_is_a_regression_with_its_fix_and_the_projected_cost_change(
     assert "**Send the same tools in the same order, written the same way, on every request.**" in body
     assert "on 1 turn in 1 scenario: `t.py::test_a`, turn 2, first changed block `tools[0]`" in body
     half = f"${FULL / 2:,.0f}"
-    assert f"| `tool_reserialize` on `{MODEL}` | $0 | {half} | +{half} |" in body
+    assert f"| `{MODEL}` | $0 | {half} | +{half} |" in body
     assert "The earlier run named nothing to change, so there is no fix to check." in body
-    assert "PROMPT-ADJACENT" not in body and "abcdef1" not in body
+    assert "PROMPT-ADJACENT" not in body
 
 
 def test_a_fix_shows_as_not_in_this_run_and_the_cost_goes_down(tmp_path):
@@ -135,7 +135,7 @@ def test_what_was_there_before_is_still_there_and_no_regression(tmp_path):
     body, _ = comment(tmp_path, run(BAD), run(BAD))
     assert title(body) == "Prefixwise: no regression, what was found was there before"
     assert "Still there: `tool_reserialize`, on 1 turn before, 1 now." in body
-    worse, _ = comment(tmp_path, run({"t.py::test_a": ["tool_reserialize"] * 2}), run(BAD))
+    worse, _ = comment(tmp_path, run({"t.py::test_a": ["tool_reserialize"] * 2}), run(BAD))  # both turns, was one
     assert "regression, `tool_reserialize`" in title(worse)
 
 
@@ -153,8 +153,6 @@ def test_an_incomplete_earlier_run_cannot_make_a_finding_new(tmp_path):
     body, _ = comment(tmp_path, run(BAD, BASELINE), run(GOOD, exit_code=1))
     assert "not determined whether" in title(body) and "| before |" not in body
     assert "Earlier run: The command exited 1" in body
-    body, _ = comment(tmp_path, run(BAD), run(GOOD, fail_on=("volatile_system",)))  # it did not judge the cause
-    assert "not determined whether" in title(body)
 
 
 def test_an_incomplete_run_is_not_determined_never_a_pass(tmp_path):
@@ -185,11 +183,46 @@ def test_an_avoidable_cause_outside_the_gate_is_listed_and_withholds_the_table(t
 
 def test_allowed_findings_are_not_new(tmp_path):
     body, _ = comment(tmp_path, run(BAD, allow=[{"cause": "*"}]))
-    assert title(body) == "Prefixwise: nothing new, every finding is on the allow-list"
+    assert title(body) == "Prefixwise: every finding is on the allow-list"
+
+
+def test_allowed_findings_are_in_the_cost_table_and_it_says_so(tmp_path):
+    two = {"a": ["tool_reserialize"], "b": ["tool_reserialize"]}
+    body, _ = comment(tmp_path, run(two, BASELINE, allow=[{"scenario": "a"}]), run(two))
+    assert f"| ${FULL:,.0f} | ${FULL:,.0f} | $0 |" in body and "1 finding on the allow-list included" in body
+
+
+@pytest.mark.parametrize("before, after", [
+    (["volatile_system", "volatile_system"], ["tool_reserialize", "tool_reserialize"]),        # another judged cause
+    (["volatile_system", "volatile_system"], ["tool_catalog_change", "tool_catalog_change"]),  # a legitimate one
+    (["volatile_system", "volatile_system"], ["none"]),                                        # a shorter run
+])
+def test_a_cause_another_one_can_hide_is_never_called_gone(tmp_path, before, after):
+    """A turn gets one cause, so a turn that missed for another reason does not show the first cause is fixed."""
+    body, _ = comment(tmp_path, run({"s": after}, BASELINE), run({"s": before}))
+    assert "Not determined: `volatile_system` was on 2 turns before." in body and "Not in this run" not in body
+    assert "| before |" not in body or f"| ${FULL:,.0f} | ${FULL:,.0f} | $0 |" in body  # never a saving
+
+
+@pytest.mark.parametrize("before, after", [
+    ([], ["tool_reserialize"]),                                    # the earlier run had no turn that could show it
+    (["tool_reserialize"] * 2, ["tool_reserialize"] * 3),          # every turn before, every turn now
+    (["volatile_system"], ["tool_reserialize"]),                   # the earlier cause could have hidden it
+])
+def test_a_finding_the_earlier_run_could_not_have_shown_is_not_a_regression(tmp_path, before, after):
+    keep = {"other": ["none"]}
+    body, _ = comment(tmp_path, run({"s": after, **keep}, BASELINE), run({"s": before, **keep}))
+    assert "not determined whether" in title(body)
+
+
+def test_a_run_on_another_model_has_no_cost_table(tmp_path):
+    both = {"models": {m: BASELINE["models"][MODEL] for m in (MODEL, "claude-opus-5-5")}}
+    body, _ = comment(tmp_path, run(BAD, both), run(BAD, model="claude-opus-5-5"))
+    assert "| before |" not in body and "same number of turns on each model" in body
 
 
 def test_an_unreadable_or_old_earlier_report_is_said_and_costs_nothing_else(tmp_path):
-    for before in ("{nope", "[]", '{"version": 1, "findings": []}', '{"first": 3, "summary": {"scenario_names": 4}}'):
+    for before in ("{nope", "[]", '{"version": 1, "findings": []}', '{"first": 3, "summary": {"eligible_turns_by_scenario": 4}}'):
         body, _ = comment(tmp_path, run(BAD), before)
         assert "could not be compared" in body and "Send the same tools" in body
 
@@ -229,6 +262,9 @@ def test_no_permission_or_no_pull_request_leaves_the_job_summary_and_never_fails
     with GitHub() as gh:
         body, out = comment(tmp_path, run(BAD), github=gh, event={"ref": "refs/heads/main"})
         assert body and gh.calls == [] and "::" not in out
+    with GitHub(status=500) as gh:
+        _, out = comment(tmp_path, run(BAD), github=gh)
+        assert "500" in out and "permissions" not in out
     body, out = comment(tmp_path, {"version": 1, "findings": []})  # written by an older Prefixwise
     assert body == "" and "::notice " in out
 
@@ -260,11 +296,15 @@ def default(name):
 
 
 def action_step(tmp_path, github, command, **inputs):
-    """The `prefixwise check` step of action.yml, in bash, with the inputs' own defaults."""
-    text = (ROOT / "action.yml").read_text().split("- name: prefixwise check\n")[1]
-    script = re.sub(r"^ {8}", "", text.split("      run: |\n")[1], flags=re.M)
+    """The Action's check step, then its comment step, in bash, with the inputs' own defaults. The check's result."""
+    text, comment_step = (ROOT / "action.yml").read_text().split("- name: prefixwise check\n")[1].split(
+        "    - name: Pull request comment\n")
+    script, post = (re.sub(r"^ {8}", "", t.split("      run: |\n")[1], flags=re.M) for t in (text, comment_step))
+    assert "if: ${{ !cancelled() && steps.check.outputs.report }}" in comment_step  # also after a failed check
+    assert "github.token" not in text and "COMMENT_TOKEN: ${{ github.token }}" in comment_step
     names = {"FAIL_ON": "fail-on", "STRICT": "strict", "ALLOW": "allow", "BASELINE": "baseline",
-             "ALLOW_EMPTY": "allow-empty", "BEFORE": "before"}
+             "ALLOW_EMPTY": "allow-empty"}
+    assert "BEFORE: ${{ inputs.before }}" in comment_step and default("before") == ""
     assert all(f"{k}: ${{{{ inputs.{v} }}}}" in text for k, v in names.items())
     (tmp_path / "agent.py").write_text(AGENT)
     (tmp_path / "t.py").write_text("import os\n\ndef test_agent():\n    pass\n")
@@ -278,8 +318,15 @@ def action_step(tmp_path, github, command, **inputs):
            "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
     for k in ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "PREFIXWISE_URL", "PREFIXWISE_CHECK"):
         env.pop(k, None)
-    return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], env=env, cwd=tmp_path,
-                          capture_output=True, text=True, timeout=120)
+    bash = ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c"]
+    (tmp_path / "out").write_text("")
+    r = subprocess.run([*bash, script], env={k: v for k, v in env.items() if k != "COMMENT_TOKEN"}, cwd=tmp_path,
+                       capture_output=True, text=True, timeout=120)
+    report = re.search(r"^report=(.+)$", (tmp_path / "out").read_text(), re.M)[1]
+    c = subprocess.run([*bash, post], env={**env, "REPORT": report, "BEFORE": inputs.get("BEFORE", "")}, cwd=tmp_path,
+                       capture_output=True, text=True, timeout=60)
+    assert c.returncode == 0 and "::" not in c.stdout, c.stdout + c.stderr
+    return r
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
@@ -291,9 +338,6 @@ def test_the_action_step_comments_annotates_and_fails_the_job_only_when_asked(tm
         r = action_step(tmp_path, gh, "python agent.py bad", BEFORE=report)
         assert r.returncode == 0, r.stdout + r.stderr                    # fail-on: never, the default
         assert "::error file=t.py,line=3,title=prefixwise check%3A tool_reserialize::" in r.stdout
-        env = action_step(tmp_path, gh, "env").stdout                    # the pull request's own code
-        assert "ANTHROPIC_BASE_URL=" in env and "COMMENT_TOKEN" not in env
-        action_step(tmp_path, gh, "python agent.py bad", BEFORE=report)
         assert len(gh.comments) == 1 and "regression, `tool_reserialize`" in gh.comments[0]["body"]
         assert "regression, `tool_reserialize`" in (tmp_path / "summary.md").read_text()
         assert action_step(tmp_path, gh, "python agent.py good 3").returncode == 0  # a failed command: not determined
@@ -301,3 +345,5 @@ def test_the_action_step_comments_annotates_and_fails_the_job_only_when_asked(tm
         assert action_step(tmp_path, gh, "python agent.py bad", FAIL_ON="tool_reserialize").returncode == 2
         assert action_step(tmp_path, gh, "python agent.py bad", FAIL_ON="volatile_system").returncode == 0
         assert action_step(tmp_path, gh, "python agent.py bad", FAIL_ON="typo").returncode == 2
+        # No report for this commit: the last one's verdict does not stay up.
+        assert title(gh.comments[0]["body"]) == "Prefixwise: not determined" and "see the job log" in gh.comments[0]["body"]

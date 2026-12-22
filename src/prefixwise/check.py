@@ -121,9 +121,10 @@ class Report:
     reached: int = 0             # rows of this run, failed requests included
     listed: int = 0              # GETs for the provider (GET /v1/models) that reached the mock: no model call
     allow_empty: bool = False    # --allow-empty: a run that judged no request passes
-    scenario_names: list = field(default_factory=list)
+    eligible_by_scenario: dict = field(default_factory=dict)  # {scenario: {cause: its eligible turns}}, all scenarios
     not_judged: int = 0          # rows with no verdict: a failed request, or one that could not be read
     unknown: int = 0             # rows whose cause was not determined
+    too_short: int = 0           # below_min_prefix on the mock: its 2,000 tokens, not the prompt's size, decided it
     not_gated: dict = field(default_factory=dict)  # avoidable causes outside fail_on: {cause: turns}
     monthly_miss_usd: dict | None = None  # project(): {model: USD a month if every eligible turn missed, or None}
 
@@ -148,8 +149,8 @@ class Report:
                             "eligible_turns_by_model": self.eligible_by_model, "findings": len(self.findings),
                             "allowed": sum(f.allowed for f in self.findings), "agent_exit": self.agent_exit,
                             "mock": self.mock, "nothing_checked": self.nothing_checked,
-                            "scenario_names": self.scenario_names, "not_judged": self.not_judged,
-                            "unknown": self.unknown, "avoidable_not_gated": self.not_gated},
+                            "eligible_turns_by_scenario": self.eligible_by_scenario,
+                            "avoidable_not_gated": self.not_gated},
                 "first": first_change(self), "monthly_miss_usd": self.monthly_miss_usd,
                 "findings": [{**asdict(f), **_fix(f)} for f in self.findings], "warnings": list(self.warnings),
                 "projections": [asdict(p) for p in self.projections]}
@@ -217,16 +218,19 @@ def judge(rows: list[dict], fail_on: tuple, allow: list[dict] | None = None, moc
     for r in rows:
         scenario = str(r.get("session_id") or "default")
         turns[scenario] = turns.get(scenario, 0) + 1
+        causes = rep.eligible_by_scenario.setdefault(scenario, {})
         if (r.get("status") or 200) >= 400 or r.get("cause") is None:
             rep.not_judged += 1
             continue  # no verdict: a failed request
         rep.requests += 1
         rep.unknown += r["cause"] == "unknown"
+        rep.too_short += mock and r["cause"] == "below_min_prefix"
         model = str(r.get("model") or "unknown")
         lane = (scenario, model)
         if lane in seen and r["cause"] not in _NOT_ELIGIBLE:
             rep.eligible += 1
             rep.eligible_by_model[model] = rep.eligible_by_model.get(model, 0) + 1
+            causes[r["cause"]] = causes.get(r["cause"], 0) + 1
         seen.add(lane)
         if r["cause"] == "volatile_system":
             rep.volatile_scenarios.add(scenario)
@@ -246,7 +250,7 @@ def judge(rows: list[dict], fail_on: tuple, allow: list[dict] | None = None, moc
             f"{unread} request{'' if unread == 1 else 's'} could not be read by Prefixwise and "
             f"{'was' if unread == 1 else 'were'} not judged (recorded as not_recorded): this gate says nothing "
             "about them. Please report the request shape.")
-    rep.scenarios, rep.scenario_names = len(turns), sorted(turns)
+    rep.scenarios = len(turns)
     if not rep.requests:
         if rep.reached:
             what = (f"{rep.reached} request{'' if rep.reached == 1 else 's'} reached Prefixwise and none got a "
@@ -352,17 +356,19 @@ def project(rep: Report, baseline: dict | None, prices=None) -> None:
             mean = float(base.get("mean_reusable_tokens") or 0)
             p.tokens_per_month = share * p.eligible_turns_per_month * mean
             if (monthly := rep.monthly_miss_usd[model]) is None:
-                p.note = f"no price for {model}: tokens only"
+                p.note = (f"no price for {model}: tokens only" if p.eligible_turns_per_month and mean else
+                          f"the baseline has no eligible turns on {model}: tokens only")
             else:
                 p.usd_per_month = share * monthly
         rep.projections.append(p)
 
 
 def _monthly_miss(model: str, base: dict, prices) -> float | None:
-    """What a month of the baseline's eligible turns on a model would cost above a hit if every one missed."""
-    mean = float(base.get("mean_reusable_tokens") or 0)
-    rate = prices.miss_rate(model, base.get("provider"), int(mean)) if prices is not None else None
-    return None if rate is None else float(base.get("eligible_turns_per_month") or 0) * mean * rate
+    """What a month of the baseline's eligible turns on a model would cost above a hit if every one missed.
+    None without a price, or without such turns: a baseline that saw none says nothing of what they cost."""
+    tokens = float(base.get("eligible_turns_per_month") or 0) * float(base.get("mean_reusable_tokens") or 0)
+    rate = prices.miss_rate(model, base.get("provider"), int(base["mean_reusable_tokens"])) if prices is not None and tokens else None
+    return None if rate is None else tokens * rate
 
 
 # -- what to change first ----------------------------------------------------------------
@@ -379,15 +385,19 @@ def gaps(rep: Report) -> list[str]:
                    f"{'was' if n == 1 else 'were'} not judged.")
     if n := rep.unknown:
         out.append(f"The cause was not determined for {n} request{'' if n == 1 else 's'}.")
+    if n := rep.too_short:
+        out.append(f"{n} request{'' if n == 1 else 's'} could not be tested: the mock reports 2,000 prompt tokens "
+                   "whatever was sent, and the model caches only longer prompts.")
     if not rep.eligible:
         out.append("Every conversation had one turn, so none had anything to reuse yet.")
     return out
 
 
 def first_change(rep: Report) -> dict:
-    """next_step.first_change for a check: the one finding to fix first, with the same statuses. Ranked by the
-    projected dollars when every cause has them, else by turns: the mock's own token counts are placeholders
-    (2,000 a request), so nothing here is priced from them. Allowed findings are left out."""
+    """next_step.first_change for a check: the one finding to fix first. Its statuses are next_step's (never
+    `test`); its fields count turns and projected dollars, not next_step's requests and tokens: the mock's token
+    counts are placeholders (2,000 a request), so nothing is ranked or priced from them. Ranked by the dollars when
+    every cause has them, else by turns. Allowed findings are left out."""
     from .findings import CAUSE_PLAIN
     from .next_step import CHANGE, FIX_PLAIN, NONE_NEEDED, NOT_DETERMINED, evidence_line
 
@@ -401,16 +411,15 @@ def first_change(rep: Report) -> dict:
     for cause in causes:
         parts = [p.usd_per_month for p in rep.projections if p.cause == cause]
         usd[cause] = sum(parts) if parts and None not in parts else None
-    by = "cost" if None not in usd.values() else "turns"
-    cause = max(causes, key=lambda c: (usd[c] if by == "cost" else 0, len(causes[c])))
+    priced = None not in usd.values()
+    cause = max(causes, key=lambda c: (usd[c] if priced else 0, len(causes[c])))
     fs, advice = causes[cause], FIX_ADVICE.get(cause, {})
     f = fs[0]
-    first = {"status": CHANGE, "gaps": missing, "ranked_by": by, "others": len(causes) - 1, "cause": cause,
+    first = {"status": CHANGE, "gaps": missing, "others": len(causes) - 1, "cause": cause,
              "what": CAUSE_PLAIN.get(cause, cause), "turns": len(fs), "scenarios": len({x.scenario for x in fs}),
              "usd_per_month": usd[cause], "fix": FIX_PLAIN.get(cause) or advice.get("fix"),
              "proxy_fix": advice.get("toggle"), "fix_status": _fix(f)["fix_status"],
-             "example": {"scenario": f.scenario, "turn": f.turn, "first_changed": None if f.divergence_role is None
-                         else _block(f).removeprefix("first changed block: ")}}
+             "example": {"scenario": f.scenario, "turn": f.turn, "first_changed": _changed(f)}}
     return {**first, "evidence": evidence_line(first)}
 
 
@@ -477,11 +486,15 @@ def _fix(f: Finding) -> dict:
     return {"fix": advice.get("fix"), "fix_status": FIX_STATUS.get(advice.get("toggle") or "", {}).get("status")}
 
 
-def _block(f: Finding) -> str:
+def _changed(f: Finding) -> str | None:
     if f.divergence_role is None:
-        return "no block differed (markers or parameters)"
-    idx = "" if f.divergence_index is None else f"[{f.divergence_index}]"
-    return f"first changed block: {f.divergence_role}{idx}"
+        return None
+    return f.divergence_role + ("" if f.divergence_index is None else f"[{f.divergence_index}]")
+
+
+def _block(f: Finding) -> str:
+    changed = _changed(f)
+    return f"first changed block: {changed}" if changed else "no block differed (markers or parameters)"
 
 
 def render(rep: Report) -> str:

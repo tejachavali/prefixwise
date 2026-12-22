@@ -538,7 +538,8 @@ def test_json_names_one_thing_to_change_first_without_the_mocks_made_up_dollars(
     assert first["example"] == {"scenario": "shuffled", "turn": 2, "first_changed": "tools[0]"}
     assert "60 paired requests" in first["evidence"]
     assert first["usd_per_month"] is None and rep["monthly_miss_usd"] is None  # no baseline: no dollars
-    assert first["gaps"] == [] and rep["summary"]["scenario_names"] == ["good", "shuffled"]
+    assert first["gaps"] == []
+    assert rep["summary"]["eligible_turns_by_scenario"] == {"shuffled": {"tool_reserialize": 2}, "good": {"none": 2}}
 
 
 def test_a_run_that_cannot_vouch_for_itself_is_not_determined_with_its_reasons(tmp_path):
@@ -587,3 +588,15 @@ def test_the_first_change_is_ranked_by_projected_dollars_only_when_every_cause_h
     assert rep["monthly_miss_usd"]["claude-opus-5-5"] == pytest.approx(opus)
     rep = first({"claude-opus-5-5": models["claude-opus-5-5"]})  # sonnet has no dollars: most turns first
     assert rep["first"]["cause"] == "tool_reserialize" and rep["first"]["usd_per_month"] is None
+    # A baseline with no eligible turns on a model says nothing about its cost: no dollars, not $0.
+    rep = first({m: {**b, "eligible_turns_per_month": 0} for m, b in models.items()})
+    assert rep["first"]["usd_per_month"] is None and set(rep["monthly_miss_usd"].values()) == {None}
+
+
+def test_a_model_the_mocks_prompt_size_cannot_test_is_not_determined():
+    """The mock reports 2,000 prompt tokens whatever was sent, under the 4,096 Claude Haiku 4.5 caches from, so a
+    real change on it comes out as below_min_prefix."""
+    rows = [_row("s", "first_write", model="claude-haiku-4-5"), _row("s", "below_min_prefix", model="claude-haiku-4-5")]
+    first = check.judge(rows, check.DEFAULT_FAIL_ON).to_dict()["first"]
+    assert first["status"] == "not_determined" and "2,000 prompt tokens" in first["gaps"][0]
+    assert check.judge(rows, check.DEFAULT_FAIL_ON, mock=False).to_dict()["first"]["status"] == "none_needed"
