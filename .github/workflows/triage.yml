@@ -1,0 +1,20 @@
+name: Queue new issues
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add needs-triage alongside any template labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          gh label create needs-triage --color fbca04 --description "Awaiting maintainer review" --force
+          gh api "repos/$GH_REPO/issues/$ISSUE/labels" -f 'labels[]=needs-triage'

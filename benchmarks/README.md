@@ -17,6 +17,10 @@ python benchmarks/bench.py --only faults           # one part
 It writes `benchmarks/runs/<date>-<host>.md` (tables) and `.json` (every
 sample), and exits non-zero if any request errored or any fault case failed.
 CI runs the fault suite on every push.
+The pytest suite also runs `python benchmarks/bench.py --quick --only profile`. For 64 requests,
+`tests/test_benchmark.py` caps average JSON encodes at 55 and fingerprint passes at 2 per request.
+These counts measure repeated work independently of runner speed. For an intentional change,
+include both profiles and explain the new budget in the PR.
 
 | part | what it measures | pass means |
 |---|---|---|
