@@ -111,6 +111,20 @@ def test_prices_command(capsys):
     assert "2026-12-31, then 1.5 / 0.15 / 7.5" in flash
 
 
+def test_prices_command_shows_the_12_hour_write(capsys):
+    # #216: OpenAI's 12-hour cache write rate has its own column, beside the 1-hour one.
+    assert main(["prices"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    header = next(line for line in lines if line.startswith("model "))
+    cols = header.split()
+    assert "12h" in cols and cols.index("12h") == cols.index("1h") + 2  # "write 1h  write 12h"
+    rows = {line.split()[0]: line.split() for line in lines if line.startswith(("gpt-5.6-luna ", "claude-haiku-4-5 "))}
+    # model, provider, input, cache read, cache write, write 1h, write 12h, output, ...
+    assert rows["gpt-5.6-luna"][5:8] == ["-", f"{T.models['gpt-5.6-luna']['cache_write_12h']:g}", "1.2"]
+    assert rows["claude-haiku-4-5"][5:8] == ["2", "-", "5"]
+    assert any(line.startswith("write 12h:") for line in lines)
+
+
 def test_openai_prices_from_official_page():
     # Live gpt-5.6-luna usage (2026-11-06): 5881 input, 5854 cached, 24 written, 16 output.
     usage = {"input_tokens": 5881, "input_tokens_details": {"cache_write_tokens": 24, "cached_tokens": 5854},
