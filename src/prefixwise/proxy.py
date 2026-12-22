@@ -672,6 +672,18 @@ def _error(status: int, message: str, code: str | None = None) -> dict:
     return {"error": error}
 
 
+def stream_failure(acc: "StreamAccumulator") -> str | None:
+    """Why a stream that has ended is not a whole answer, or None when it is: the upstream's error event (its type),
+    `upstream_dropped` when it stopped before the model finished, `not_recorded` when an event was of a shape not
+    understood (relayed whole, but not classified). The one rule of every edge that reads a stream: the proxy, the vLLM
+    middleware (prefixwise.asgi) and prefixwise.wrap's stream tap (#184)."""
+    if acc.error:
+        return acc.error
+    if not acc.complete:
+        return "upstream_dropped"
+    return "not_recorded" if acc.unreadable else None
+
+
 class StreamAccumulator:
     """Reads an SSE stream line by line as it is relayed, and rebuilds the
     parts of a non-streaming payload the classifier needs: id, model, usage,
@@ -4060,13 +4072,10 @@ def make_handler(proxy: PrefixwiseProxy):
                         payload, failure = whole.payload, whole.error
                     if failure is None and not isinstance(payload, dict):
                         failure = "upstream_dropped"  # a JSON body that does not parse was cut short
-                elif failure is None and acc.error:
-                    failure = acc.error  # the upstream ended the answer with an error event
-                elif failure is None and not acc.complete:
-                    # The upstream closed before the model finished: the client has part of an answer.
-                    failure = "upstream_dropped"
-                elif failure is None and acc.unreadable:
-                    failure = "not_recorded"  # relayed whole, but an event was of a shape not understood
+                elif failure is None:
+                    # An error event, a stream that closed before the model finished (the client has part of an
+                    # answer), or an event of a shape not understood (relayed whole, not classified).
+                    failure = stream_failure(acc)
                 ctx["upstream_ms"] = (time.perf_counter() - sent) * 1000
                 # A cut-off stream has partial usage at best, and a guess is worse than
                 # none: it is recorded as a failure. A stream that completed is a

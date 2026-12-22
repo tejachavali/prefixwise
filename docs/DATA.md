@@ -13,7 +13,8 @@ Design note, 2026-11-07, with the schema kept current (16).
    biases every rate (survivorship). Failed requests get a row with their status and no
    verdict: an upstream error (`error` holds its type, or `http_<status>`), an unreachable or
    broken-off upstream (502), a stream cut off by the upstream before the model finished
-   (`upstream_dropped`) or ended by its error event (the event's type), a stream the client left
+   (`upstream_dropped`) or ended by its error event (the event's type), on every edge that reads the
+   stream (the proxy, the vLLM middleware and `prefixwise.wrap`; through `wrap` with status 502), a stream the client left
    (`client_disconnected`, status 499), and a request or response Prefixwise itself could not
    read or record (`not_recorded`: the client still got its answer). A response that arrived
    without usage is not a failure: it is a verdict row (`unknown`), streamed or not.
