@@ -46,7 +46,7 @@
 
 **Fixed:**
 
-- **Docs: what waste is** (#412). The README now defines it: a cache miss the request could have avoided (`legit = false`), whose avoidable tokens are the part of the previous turn's prompt that could have been read from the cache and was not. Legitimate and undecided misses count none.
+- **Docs: what waste is** (#412). The README and GLOSSARY.md now define it, and GLOSSARY.md avoidable tokens too: a cache miss the request could have avoided (`legit = false`), whose avoidable tokens are the part of the previous turn's prompt that could have been read from the cache and was not. Legitimate and undecided misses count none.
 
 - **`prefixwise check --bodies` no longer counts appended tokens as avoidable.** A waste verdict counted the whole uncached prompt; it now counts what the ledger counts (`ledger.avoidable_for_turn`): the previous turn's prompt in that session and model, capped at what that turn left in the cache where that is known (`ledger.held_for_turn`: on Anthropic, or where a write was reported), less what was read. A finding's `reusable_tokens` and its projection fall by what the turn appended (`examples/session.jsonl`, turn 3: 3,326, was 3,376). The mock run (`check -- <command>`) was already right.
 
