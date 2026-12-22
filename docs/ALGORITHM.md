@@ -243,7 +243,10 @@ model's own cache did so). A declined attempt that produced output is billed too
 own model's rates from its `message` entry; one that declined before any output is billed only in some
 refusal categories, which the usage does not carry, and is not priced. After sticky routing, a turn the
 same fallback model answers again is judged against its previous turn like any other; a turn the
-requested model answers again is compared with that model's own previous turn. The API does not keep a
+requested model answers again is compared with that model's own previous turn. When the response names
+no model, the turn stays in the requested model's lane: a miss is a `model_switch`, expected, and a hit
+stays `none`; neither is evidence of how long the requested model's cache lasts (whatever it read was the
+fallback model's cache), so the learned lifetime (2.5) learns nothing from it. The API does not keep a
 fallback model's turn in a thread, and neither does the edge.
 
 ### 1.2 Gemini (`generateContent`)
