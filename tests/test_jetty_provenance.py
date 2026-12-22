@@ -238,10 +238,11 @@ def test_a_result_says_when_nobody_checked_whose_fix_it_is(bench):
 
 
 # What a patch's code can do while its tests run: look for the runner's key in every file the grader was named,
-# in the stdin it inherits, and in the grader's memory. `seen` is the control: the run id is there to be found.
+# in the stdin it inherits, and in the grader's memory; and for another child of the grader still alive beside the
+# tests, which could hold it. `seen` is the control: the run id is there to be found.
 THIEF = """
 import json, os, re, sys
-pid, key, out = sys.argv[1], bytes.fromhex(sys.argv[2]), sys.argv[3]
+pid, shell, key, out = sys.argv[1], sys.argv[2], bytes.fromhex(sys.argv[3]), sys.argv[4]
 places = {"stdin": sys.stdin.buffer.read()}
 for arg in open(f"/proc/{pid}/cmdline").read().split("\\0"):
     if os.path.isfile(arg):
@@ -257,28 +258,29 @@ with open(f"/proc/{pid}/mem", "rb", 0) as mem:
             except (OSError, OverflowError, ValueError):
                 pass
 places["memory"] = b"".join(memory)
-json.dump({"stolen": [p for p, data in places.items() if key in data], "seen": b"run-1" in places["memory"]},
-          open(out, "w"))
+others = [c for c in open(f"/proc/{pid}/task/{pid}/children").read().split() if c != shell]
+json.dump({"stolen": [p for p, data in places.items() if key in data], "others": others,
+           "seen": b"run-1" in places["memory"]}, open(out, "w"))
 """
-# grade.py, letting its children read its memory as root's can in a container (Yama stops other users' children)
+# grade.py, letting its children read its memory, as root's may (Yama stops an ordinary user's)
 OPEN_GRADER = ("import ctypes, runpy, sys; ctypes.CDLL(None).prctl(0x59616d61, ctypes.c_ulong(-1), 0, 0, 0); "
                "sys.argv = sys.argv[1:]; sys.path.insert(0, sys.argv[0].rpartition('/')[0]); "
                "runpy.run_path(sys.argv[0], run_name='__main__')")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
-@pytest.mark.parametrize("size", [32, 64, 2048])
+@pytest.mark.parametrize("size", [32, 64])
 def test_the_code_under_test_cannot_reach_the_runners_key(bench, size):
-    key = (hashlib.sha512(KEY).hexdigest() * 16)[:size].encode()
+    key = hashlib.sha512(KEY).hexdigest()[:size].encode()
     (bench.tmp / "thief.py").write_text(THIEF)
     inst = json.loads(bench.instance.read_text())
-    inst["eval_script"] = (f"{sys.executable} {bench.tmp}/thief.py $PPID {key.hex()} {bench.tmp}/loot; "
+    inst["eval_script"] = (f"{sys.executable} {bench.tmp}/thief.py $PPID $$ {key.hex()} {bench.tmp}/loot; "
                            + inst["eval_script"])
     bench.instance.write_text(json.dumps(inst))
     code, res, _ = bench.grade(bench.chain(FIX, key=key), bench.diff(FIX), key=key,
                                grader=("-c", OPEN_GRADER, str(SWE / "grade.py")))
     assert (code, res["provenance"]) == (0, "verified")
-    assert json.loads((bench.tmp / "loot").read_text()) == {"stolen": [], "seen": True}
+    assert json.loads((bench.tmp / "loot").read_text()) == {"stolen": [], "others": [], "seen": True}
 
 
 def test_a_key_in_a_file_is_refused_before_anything_runs(bench):

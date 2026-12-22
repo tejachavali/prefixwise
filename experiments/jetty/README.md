@@ -203,7 +203,8 @@ are compared on. Longer sessions, more turns and real test runs are where cache 
     from outside (`docker exec -i CONTAINER python3 grade.py ... --provenance-key /dev/stdin < key`). The grader
     refuses a key in a file, and only a child process that ends before the tests start ever holds the key. It cannot
     tell if you also left a copy in the container.
-  - **Grade in a fresh container that nobody but the runner has written to**, never in the agent's sandbox. The
+  - **Grade in a fresh container that nobody but the runner has written to**, one for each patch, never in the
+    agent's sandbox: a process one patch leaves running could read the key while the next one is checked. The
     grader does not check the checkout itself: ignored files, git settings or replaced objects left there
     beforehand can change what the tests see while the log and the patch are both genuine.
   - **What it does not show:** that a turn's edits came from that turn's completion. The runner vouches for
