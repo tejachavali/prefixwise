@@ -25,8 +25,10 @@ FULL = 100_000 * 10_000 * PriceTable.load().miss_rate(MODEL, "anthropic", 10_000
 
 
 def run(scenarios, baseline=None, allow=None, exit_code=0, fail_on=check.DEFAULT_FAIL_ON, model=MODEL):
-    """A report from {scenario: [cause of each turn after the first]}, as the check writes it."""
-    rows = [{"session_id": s, "model": model, "provider": "anthropic", "cause": c, "status": 200 if c else 500,
+    """A report from {scenario: [cause of each turn after the first]}, as the check writes it. `model`: one, or
+    {scenario: model}."""
+    rows = [{"session_id": s, "model": model if isinstance(model, str) else model[s], "provider": "anthropic",
+             "cause": c, "status": 200 if c else 500,
              "avoidable_tokens": 0 if c in ("none", "first_write", "unknown", None) else 2000,
              "divergence_role": "tools", "divergence_index": 0, "evidence": "PROMPT-ADJACENT"}
             for s, causes in scenarios.items() for c in ("first_write", *causes)]
@@ -219,6 +221,17 @@ def test_a_run_on_another_model_has_no_cost_table(tmp_path):
     both = {"models": {m: BASELINE["models"][MODEL] for m in (MODEL, "claude-opus-5-5")}}
     body, _ = comment(tmp_path, run(BAD, both), run(BAD, model="claude-opus-5-5"))
     assert "| before |" not in body and "same number of turns on each model" in body
+
+
+def test_models_swapped_between_scenarios_of_equal_length_have_no_cost_table(tmp_path):
+    """Turns per scenario and turns per model are the same in both runs; which scenario ran on which model is not."""
+    opus = "claude-opus-5-5"
+    both = {"models": {m: BASELINE["models"][MODEL] for m in (MODEL, opus)}}
+    same = {"a": ["tool_reserialize"] * 2, "b": ["none"] * 2}
+    body, _ = comment(tmp_path, run(same, both, model={"a": opus, "b": MODEL}), run(same, model={"a": MODEL, "b": opus}))
+    assert "| before |" not in body and "same number of turns on each model in every scenario" in body
+    body, _ = comment(tmp_path, run(same, both, model={"a": opus, "b": MODEL}), run(same, model={"a": opus, "b": MODEL}))
+    assert "| before |" in body  # the same models in the same scenarios still compare
 
 
 def test_an_unreadable_or_old_earlier_report_is_said_and_costs_nothing_else(tmp_path):
