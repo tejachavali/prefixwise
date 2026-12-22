@@ -1,8 +1,8 @@
 name: prefixwise check
 description: >-
-  Fail the job when a code change breaks prompt-cache reuse: runs the agent's scenarios through a
-  local mock proxy and gates on tool_reserialize, volatile_system, breakpoint_misplaced and
-  tool_result_mutation (prefixwise check). Nothing leaves the runner.
+  Say on the pull request when a code change breaks prompt-cache reuse, and what to change first: runs the
+  agent's scenarios through a local mock proxy (prefixwise check) and keeps one comment up to date. Nothing is
+  uploaded to Prefixwise. The job fails only when fail-on asks for it.
 author: tejachavali
 branding:
   icon: shield
@@ -12,11 +12,18 @@ inputs:
     description: The command that runs the agent's scenarios (for example "pytest tests/agent_scenarios").
     required: true
   fail-on:
-    description: Comma-separated causes that fail the job. Default tool_reserialize,volatile_system,breakpoint_misplaced,tool_result_mutation.
+    description: >-
+      "never" (the default): the check comments and annotates, and never fails the job, not even when the command
+      fails. Or the comma-separated causes that fail it, for example
+      tool_reserialize,volatile_system,breakpoint_misplaced,tool_result_mutation; a failed command then fails it too.
+    required: false
+    default: "never"
+  before:
+    description: Path to the JSON report of an earlier run (prefixwise check --json-file), such as the base branch's, to compare this one with.
     required: false
     default: ""
   strict:
-    description: Also fail on history_edit, system_edit and param_rendered.
+    description: Also judge history_edit, system_edit and param_rendered (and fail on them, unless fail-on is never).
     required: false
     default: "false"
   allow:
@@ -24,7 +31,7 @@ inputs:
     required: false
     default: ""
   allow-empty:
-    description: Pass a run in which no request got a verdict. By default such a run fails the job (exit 1), since the gate checked nothing. Needs Prefixwise 0.12.9 or later.
+    description: Pass a run in which no request got a verdict. By default such a run fails the job (exit 1) unless fail-on is never, since the gate checked nothing. Needs Prefixwise 0.12.9 or later.
     required: false
     default: "false"
   baseline:
@@ -69,19 +76,23 @@ runs:
         BASELINE: ${{ inputs.baseline }}
         ALLOW_EMPTY: ${{ inputs.allow-empty }}
         COMMAND: ${{ inputs.command }}
+        BEFORE: ${{ inputs.before }}
+        COMMENT_TOKEN: ${{ github.token }}  # not handed to the command, which runs the pull request's code
       run: |
         set +e
         args=()
-        [ -n "$FAIL_ON" ] && args+=(--fail-on "$FAIL_ON")
+        [ -n "$FAIL_ON" ] && [ "$FAIL_ON" != "never" ] && args+=(--fail-on "$FAIL_ON")
         [ "$STRICT" = "true" ] && args+=(--strict)
         [ -n "$ALLOW" ] && args+=(--allow "$ALLOW")
         [ -n "$BASELINE" ] && args+=(--baseline "$BASELINE")
         [ "$ALLOW_EMPTY" = "true" ] && args+=(--allow-empty)
-        report="$RUNNER_TEMP/prefixwise-check.json"
-        text="$RUNNER_TEMP/prefixwise-check.txt"
-        prefixwise check "${args[@]}" --json-file "$report" -- bash -c "$COMMAND" | tee "$text"
+        dir=$(mktemp -d "$RUNNER_TEMP/prefixwise-check.XXXXXX")  # its own: an earlier run's report may be `before`
+        report="$dir/prefixwise-check.json"
+        text="$dir/prefixwise-check.txt"
+        env -u COMMENT_TOKEN prefixwise check "${args[@]}" --json-file "$report" -- bash -c "$COMMAND" | tee "$text"
         code=${PIPESTATUS[0]}
         python "$GITHUB_ACTION_PATH/tools/action_annotate.py" "$report" || true
+        python "$GITHUB_ACTION_PATH/tools/action_comment.py" "$report" ${BEFORE:+"$BEFORE"} || true
         echo "report=$report" >> "$GITHUB_OUTPUT"
         {
           echo "## prefixwise check"
@@ -90,4 +101,5 @@ runs:
           cat "$text"
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
+        [ "$FAIL_ON" = "never" ] && exit 0
         exit $code

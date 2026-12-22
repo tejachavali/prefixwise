@@ -197,7 +197,31 @@ The costly regressions are code changes that pass every functional test: a tool 
     command: pytest tests/agent_scenarios
 ```
 
-The Action writes the check's output to the job summary and adds an annotation for each scenario and cause that failed: on the test function when the scenario is a pytest node id (so it shows in the pull request's Files tab), with the turns, the first changed block, the evidence and the fix. Allow-listed findings are notices and the check's warnings are warnings. Annotations never change the job's result; the check's exit code does.
+The Action writes the check's output to the job summary and adds an annotation for each scenario and cause that failed: on the test function when the scenario is a pytest node id (so it shows in the pull request's Files tab), with the turns, the first changed block, the evidence and the fix. Allow-listed findings are notices and the check's warnings are warnings. Annotations never change the job's result.
+
+On a pull request it also keeps one comment, updated in place on every push (the job needs `permissions: pull-requests: write`; a pull request from a fork never has it, so there the same text is only in the job summary). It gives the verdict, what to change first, the state of an earlier cause, and a list of what was not determined. An incomplete run (a failed command, a request that was not judged) is "not determined", never a pass.
+
+**The job does not fail by default** (`fail-on: never`), whatever is found and even when the command fails. To gate on it, name the causes: `fail-on: tool_reserialize,volatile_system,breakpoint_misplaced,tool_result_mutation`. The job then fails on those, on a failed command, and on a run that checked nothing, as `prefixwise check` does.
+
+To tell a regression from what was already there, run the same scenarios on the base branch first and pass that report as `before`:
+
+```yaml
+- uses: actions/checkout@v4
+  with: {fetch-depth: 0}
+- run: pip install prefixwise -r requirements.txt
+- name: The same scenarios on the base branch
+  run: |
+    git worktree add ../base "${{ github.event.pull_request.base.sha }}"
+    cd ../base && prefixwise check --json-file "$RUNNER_TEMP/before.json" -- pytest tests/agent_scenarios || true
+- uses: tejachavali/prefixwise@v0.19
+  with:
+    command: pytest tests/agent_scenarios
+    before: ${{ runner.temp }}/before.json
+```
+
+The base run must import the base branch's code: a package installed with `pip install -e .` from the pull request's checkout is the pull request's in both. A cause is called a regression only when it is on more turns of a scenario that both runs judged, so scenarios need the same names in both (pytest node ids do; a session id made up on each run does not).
+
+Dollars come only from a production baseline (`.prefixwise-baseline.json`, or `baseline:`). The mock reports 2,000 prompt tokens for every request, so no cost is ever taken from the run itself. The before-and-after cost table shows the judged causes' share of the turns at the baseline's monthly turns, prompt size and list prices, and appears only when both runs are complete, hold the same scenarios, judged the same causes, and every model in them is in the baseline and priced. Otherwise a cost is `-` and the reason is in the list.
 
 ### Running the proxy yourself
 

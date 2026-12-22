@@ -99,8 +99,19 @@ request got a verdict (unless `--allow-empty`).
     fail-on: tool_reserialize,volatile_system,breakpoint_misplaced
 ```
 
-It installs the pinned version, runs `prefixwise check`, writes the report to the job summary,
-and fails the job on exit 2. Nothing leaves the runner.
+It installs the pinned version, runs `prefixwise check`, writes the report to the job summary, annotates the
+failing tests and keeps one pull request comment.
+
+**The pull request comment (v1, 2026-12-22, `tools/action_comment.py`):**
+- One comment, found by its marker and by its author (`github-actions[bot]`), updated in place. No pull request, or no
+  permission: the job summary only. It never changes the job's result.
+- Verdict: a regression is a cause on more turns of a scenario that both runs judged. Anything less certain is "not
+  determined", with the reason listed; an incomplete run is never a pass.
+- Dollars only from the production baseline (the mock's token counts are placeholders). The cost table needs both runs
+  complete, the same scenarios and judged causes, and a price for every model. A partial figure is `-`.
+- `fail-on` defaults to `never`: the job fails only when causes are named.
+- Seams tested: `prefixwise check --json`, the script against a stand-in for GitHub's comments API, and the Action's
+  step run in bash.
 
 **Tests.** Scenario pairs that must fail (tools from a set, a date in the system prompt, a marker
 removed) and must pass (append-only turns, a legitimate tool added); the allow-list; exit codes;
