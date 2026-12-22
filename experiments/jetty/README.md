@@ -190,15 +190,18 @@ are compared on. Longer sessions, more turns and real test runs are where cache 
   one), the patch also carries those mode changes: noise, which the grading's reset and apply undo.
 - **Whose fix it is** (`swebench/provenance.py`, `grade.py --provenance`; not used by arms S and SO): passing
   tests say a patch is right, not that the model wrote it, and a label or hash handed in with the patch is the
-  submitter's word. A runner that sees each model turn keeps a log as the run goes (`Chain`): the run, each
+  submitter's word. The runner here is the program that calls the model turn by turn (not `run_benchmark.py`,
+  which starts whole runs and never sees a turn). It keeps a log as the run goes (`Chain`): the run, each
   turn's completion hash and edits, then the final patch's hash, each line an HMAC over itself and the line
   before it. The grader scores a patch only when that log is whole, was written with the runner's key for this
   run, task and base commit, ends in this patch, and its turns' edits, replayed on the base commit, give the
   tree the patch gives. Otherwise the result is `PROVENANCE_REJECTED` and the tests never run.
   - **Negative control, on every check:** the grader fabricates a log for the same run and patch, right in
     everything but the key, and must see it rejected; if it is accepted, grading stops with an error.
-  - **Keep the key from the agent and from whoever submits patches**, and grade in a checkout of the runner's
-    own: anyone who holds the key can write a valid log, so this does not work inside the agent's sandbox.
+  - **Keep the key from the agent and from whoever submits patches:** anyone who holds it can write a valid log.
+  - **Grade in a fresh container that nobody but the runner has written to**, never in the agent's sandbox. The
+    grader does not check the checkout itself: ignored files, git settings or replaced objects left there
+    beforehand can change what the tests see while the log and the patch are both genuine.
   - **What it does not show:** that a turn's edits came from that turn's completion. The runner vouches for
     that; the completion's hash lets someone who has the completion check it.
   - Tested on a small synthetic repository only (`tests/test_jetty_provenance.py`). Jetty gives us no

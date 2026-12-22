@@ -24,7 +24,7 @@ nothing but the standard library (swebench is MIT licensed; https://github.com/S
 - `get_resolution_status`: RESOLVED_FULL when every FAIL_TO_PASS and every PASS_TO_PASS test passes.
 
 With `--provenance`, a patch the runner's log does not account for (provenance.py) is PROVENANCE_REJECTED and
-its tests never run.
+its tests never run; without it, the result says `"provenance":"unchecked"`.
 
 The last two lines: `SWEBENCH_RESULT {json}`, then a one-line verdict. Exit 0 only when RESOLVED_FULL.
 """
@@ -122,7 +122,7 @@ def grade(inst: dict, log: str) -> dict:
     return res
 
 
-def apply_patch(inst: dict, patch: Path, testbed: str) -> str | None:
+def apply_patch(inst: dict, patch: bytes, testbed: str) -> str | None:
     """The repository at the base commit with the patch applied, as SWE-bench builds it; an error, or None."""
     base = inst.get("base_commit")
     if not re.fullmatch(r"[0-9a-f]{40}", base or ""):
@@ -130,12 +130,12 @@ def apply_patch(inst: dict, patch: Path, testbed: str) -> str | None:
     # safe.directory: the check may run as another user than the one who owns /testbed
     git = ["git", "-c", f"safe.directory={testbed}", "-C", testbed]
     steps = [git + ["reset", "--hard", base], git + ["clean", "-fd"]]
-    if patch.is_file() and patch.read_text(errors="replace").strip():
-        steps.append(git + ["apply", "-v", str(patch.resolve())])
+    if patch.strip():
+        steps.append(git + ["apply", "-v", "--whitespace=nowarn", "-"])
     for cmd in steps:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+        r = subprocess.run(cmd, input=patch, capture_output=True, timeout=120, check=False)
         if r.returncode != 0:
-            return f"{' '.join(cmd[5:7])} failed: {(r.stderr or r.stdout).strip()[-300:]}"
+            return f"{' '.join(cmd[5:7])} failed: {(r.stderr or r.stdout).decode(errors='replace').strip()[-300:]}"
     return None
 
 
@@ -166,6 +166,7 @@ def load_instance(arg: str) -> dict:
 
 
 def _bytes(path: str) -> bytes:
+    """What the file holds; nothing when there is no such file."""
     return Path(path).read_bytes() if Path(path).is_file() else b""
 
 
@@ -185,22 +186,24 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--provenance-key", help="with --provenance: the file with the runner's key")
     a = ap.parse_args(argv)
     proof = (a.provenance, a.run_id, a.provenance_key)
-    if any(proof) and not (all(proof) and a.run and a.patch):
+    if any(p is not None for p in proof) and not (all(proof) and a.run and a.patch):
         ap.error("--provenance, --run-id and --provenance-key go together, with --run and --patch")
     inst = load_instance(a.instance)
+    patch = _bytes(a.patch) if a.patch else b""  # read once: what is checked is what is graded
     if a.provenance:
         import provenance  # here: only these runs need the file beside this one
         rejected = provenance.check(
             _bytes(a.provenance).decode(errors="replace"), Path(a.provenance_key).read_bytes(),
             {"run_id": a.run_id, "instance_id": inst["instance_id"], "base_commit": inst["base_commit"]},
-            _bytes(a.patch), a.testbed)
+            patch, a.testbed)
         if rejected:
-            print("SWEBENCH_RESULT " + json.dumps({"instance_id": inst["instance_id"], "provenance": rejected,
-                                                   "status": "PROVENANCE_REJECTED"}, separators=(",", ":")))
+            print("SWEBENCH_RESULT " + json.dumps({"instance_id": inst["instance_id"], "provenance": "rejected",
+                                                   "reason": rejected, "status": "PROVENANCE_REJECTED"},
+                                                  separators=(",", ":")))
             print(f"PROVENANCE_REJECTED: {rejected}")
             return 1
     if a.run:
-        err = apply_patch(inst, Path(a.patch), a.testbed) if a.patch else None
+        err = apply_patch(inst, patch, a.testbed) if a.patch else None
         log = (APPLY_PATCH_FAIL + "\n" + err + "\n") if err else run_eval(inst["eval_script"], a.timeout)
         if a.log_out:
             Path(a.log_out).parent.mkdir(parents=True, exist_ok=True)
@@ -208,11 +211,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         log = Path(a.log).read_text(errors="replace")
     res = grade(inst, log)
-    if a.provenance:
-        res["provenance"] = "verified"
+    res["provenance"] = "verified" if a.provenance else "unchecked"
     f2p, p2p = res["FAIL_TO_PASS"], res["PASS_TO_PASS"]
     print("SWEBENCH_RESULT " + json.dumps(res, separators=(",", ":"), sort_keys=True))
-    no_patch = bool(a.patch) and not (Path(a.patch).is_file() and Path(a.patch).read_text(errors="replace").strip())
+    no_patch = bool(a.patch) and not patch.strip()
     why = (" (no model.patch: the base commit was graded)" if no_patch and res["log_ok"] else "" if res["log_ok"] else " (the patch did not apply: " + log.split("\n", 2)[1] + ")"
            if log.startswith(APPLY_PATCH_FAIL) else " (no test output: the eval script did not run to the end)")
     print(f"{res['status']}: FAIL_TO_PASS {f2p['passed']}/{f2p['total']}, PASS_TO_PASS {p2p['passed']}/{p2p['total']}"

@@ -1,6 +1,6 @@
 """experiments/jetty/swebench/provenance.py: a fix is scored only when the runner's own log accounts for it.
 
-Everything goes through `grade.py --provenance`, on a small repository with a bug: `double` is wrong
+Graded through `grade.py --provenance`, on a small repository with a bug: `double` is wrong
 (FAIL_TO_PASS) and `half` is right (PASS_TO_PASS). The chains are written the way a runner writes them.
 """
 
@@ -11,7 +11,7 @@ import sys
 
 import pytest
 from test_jetty_benchmark import _load
-from test_jetty_swebench import SWE, _git
+from test_jetty_swebench import SWE, _git, grade
 
 prov = _load("jetty_swebench_provenance", SWE / "provenance.py")
 KEY = b"the runner's key, 32 bytes or more"
@@ -98,6 +98,7 @@ def test_a_recorded_answer_with_a_fabricated_chain_is_rejected_and_never_run(ben
     that is right in every link and hash but was not written with the runner's key."""
     code, res, last = bench.grade(bench.chain(FIX, key=b"a key the submitter made up, long enough"), bench.diff(FIX))
     assert (code, res["status"]) == (1, "PROVENANCE_REJECTED")
+    assert res["provenance"] == "rejected"
     assert last == "PROVENANCE_REJECTED: line 1 was not written by the runner, or was changed since"
     assert not (bench.tmp / "tests-ran").exists()
 
@@ -136,23 +137,24 @@ def _edit(lines, n, **changes):
     (lambda c: ["{}"], "line 1 is not a record"),
     (lambda c: ["7"], "line 1 is not a record"),
     (lambda c: ["not json"], "line 1 is not a record"),
+    (lambda c: ["[" * 200_000], "line 1 is not a record"),
     (lambda c: [], "no log from the runner"),
 ])
 def test_a_changed_cut_or_reordered_log_is_rejected(bench, forge, why):
     chain = bench.chain(WRONG, FIX).splitlines()
     assert len(chain) == 4
     code, res, _ = bench.grade("\n".join(forge(chain)), bench.diff(FIX))
-    assert (code, res["status"], res["provenance"]) == (1, "PROVENANCE_REJECTED", why)
+    assert (code, res["status"], res["reason"]) == (1, "PROVENANCE_REJECTED", why)
 
 
 def test_a_real_log_does_not_vouch_for_another_patch_or_run(bench):
     fix, wrong = bench.diff(FIX), bench.chain(WRONG)
-    assert bench.grade(None, fix)[1]["provenance"] == "no log from the runner"
-    assert bench.grade(wrong, fix)[1]["provenance"] == "the patch is not the one the run ended with"
-    assert bench.grade(bench.chain(FIX), fix, run_id="run-2")[1]["provenance"] == "the log is of another run"
+    assert bench.grade(None, fix)[1]["reason"] == "no log from the runner"
+    assert bench.grade(wrong, fix)[1]["reason"] == "the patch is not the one the run ended with"
+    assert bench.grade(bench.chain(FIX), fix, run_id="run-2")[1]["reason"] == "the log is of another run"
     for other in ({"instance_id": "x__y-2"}, {"base_commit": "0" * 40}):
         chain = bench.chain(FIX, run={**bench.run, **other})
-        assert bench.grade(chain, fix)[1]["provenance"] == "the log is of another run"
+        assert bench.grade(chain, fix)[1]["reason"] == "the log is of another run"
 
 
 def test_a_change_no_turn_made_is_rejected(bench):
@@ -162,12 +164,12 @@ def test_a_change_no_turn_made_is_rejected(bench):
     chain.turn(b"I looked around.", b"")
     chain.seal(bench.diff(FIX))
     code, res, _ = bench.grade(out.getvalue(), bench.diff(FIX))
-    assert (code, res["provenance"]) == (1, "the recorded turns do not add up to the patch")
+    assert (code, res["reason"]) == (1, "the recorded turns do not add up to the patch")
     out = io.StringIO()
     chain = prov.Chain(out, KEY, bench.run)
     chain.turn(b"An edit to a file that is not like that.", bench.diff(FIX, before=WRONG))
     chain.seal(bench.diff(FIX))
-    assert "git apply failed" in bench.grade(out.getvalue(), bench.diff(FIX))[1]["provenance"]
+    assert "git apply failed" in bench.grade(out.getvalue(), bench.diff(FIX))[1]["reason"]
 
 
 def test_every_check_first_shows_that_a_fabricated_chain_is_rejected(bench, monkeypatch):
@@ -189,8 +191,40 @@ def test_a_key_short_enough_to_guess_is_refused(bench):
 
 
 @pytest.mark.parametrize("args", [["--provenance", "c"], ["--run-id", "r"], ["--provenance-key", "k"],
-                                  ["--provenance", "c", "--run-id", "r", "--provenance-key", "k"]])
+                                  ["--provenance", "c", "--run-id", "r", "--provenance-key", "k"],
+                                  # unset shell variables: asked for, so not silently skipped
+                                  ["--patch", "p", "--provenance", "", "--run-id", "", "--provenance-key", ""]])
 def test_half_a_provenance_check_is_an_error_not_a_grade(bench, args):
     r = subprocess.run([sys.executable, str(SWE / "grade.py"), "--instance", str(bench.instance), "--run", *args],
                        capture_output=True, text=True, timeout=60, check=False)
     assert r.returncode == 2 and "go together, with --run and --patch" in r.stderr
+
+
+def test_the_patch_that_was_checked_is_the_one_tested(bench, monkeypatch, capsys):
+    """The patch file is swapped for the known-good fix once the check has passed: no credit for it."""
+    monkeypatch.syspath_prepend(str(SWE))
+    import provenance
+    check, model_patch, fix = provenance.check, bench.tmp / "model.patch", bench.diff(FIX)
+    monkeypatch.setattr(provenance, "check", lambda *a: (check(*a), model_patch.write_bytes(fix))[0])
+    (bench.tmp / "chain.jsonl").write_text(bench.chain(WRONG))
+    model_patch.write_bytes(bench.diff(WRONG))
+    code = grade.main(["--instance", str(bench.instance), "--run", "--testbed", str(bench.repo),
+                       "--patch", str(model_patch), "--provenance", str(bench.tmp / "chain.jsonl"),
+                       "--run-id", "run-1", "--provenance-key", str(bench.tmp / "key")])
+    assert model_patch.read_bytes() == fix
+    assert code == 1 and "RESOLVED_NO: FAIL_TO_PASS 0/1" in capsys.readouterr().out
+
+
+def test_an_honest_fix_is_graded_whatever_git_thinks_of_its_whitespace(bench):
+    _git(bench.repo, "config", "apply.whitespace", "error")
+    spaced = FIX.replace("x * 2", "x * 2  ")
+    assert bench.grade(bench.chain(spaced), bench.diff(spaced))[1]["status"] == "RESOLVED_FULL"
+
+
+def test_a_result_says_when_nobody_checked_whose_fix_it_is(bench):
+    (bench.tmp / "model.patch").write_bytes(bench.diff(FIX))
+    r = subprocess.run([sys.executable, str(SWE / "grade.py"), "--instance", str(bench.instance), "--run",
+                        "--testbed", str(bench.repo), "--patch", str(bench.tmp / "model.patch")],
+                       capture_output=True, text=True, timeout=60, check=False)
+    res = json.loads(r.stdout.strip().splitlines()[-2].removeprefix("SWEBENCH_RESULT "))
+    assert (res["status"], res["provenance"]) == ("RESOLVED_FULL", "unchecked")

@@ -47,7 +47,8 @@ class Chain:
 
     def turn(self, completion: bytes, edits: bytes) -> None:
         """One model turn: the completion as it was received (only its hash is kept), and what the turn
-        changed in the repository, as a `git diff --binary` against the state before it (b"" for nothing)."""
+        changed in the repository, as a `git diff --binary` against the state before it (b"" for nothing),
+        with git's default a/ and b/ prefixes and no colour, whatever the runner's git config says."""
         self._append(kind="turn", completion_sha256=_sha256(completion), edits=base64.b64encode(edits).decode())
 
     def seal(self, patch: bytes) -> None:
@@ -66,7 +67,7 @@ def verify(text: str, key: bytes, run: dict, patch: bytes) -> list[bytes]:
         try:
             record = json.loads(line)
             mac = str(record.pop("mac"))
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             raise Rejected(f"line {n} is not a record") from None
         if not hmac.compare_digest(mac.encode(errors="replace"), _mac(key, record).encode()):
             raise Rejected(f"line {n} was not written by the runner, or was changed since")
@@ -93,6 +94,7 @@ def replay(edits: list[bytes], patch: bytes, base: str, testbed: str) -> None:
             env = {**os.environ, "GIT_INDEX_FILE": os.path.join(tmp, "index")}
 
             def git(*args: str, stdin: bytes = b"") -> bytes:
+                # safe.directory: as in grade.py, the checkout may be another user's
                 r = subprocess.run(["git", "-c", f"safe.directory={testbed}", "-C", testbed, *args], input=stdin,
                                    env=env, capture_output=True, timeout=120, check=False)
                 if r.returncode != 0:
@@ -103,7 +105,7 @@ def replay(edits: list[bytes], patch: bytes, base: str, testbed: str) -> None:
             git("read-tree", base)
             for diff in diffs:
                 if diff.strip():
-                    git("apply", "--cached", "-", stdin=diff)
+                    git("apply", "--cached", "--whitespace=nowarn", "-", stdin=diff)
             return git("write-tree")
 
     if tree(edits) != tree([patch]):
