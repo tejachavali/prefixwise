@@ -267,3 +267,24 @@ def test_replacing_a_one_shot_request_is_not_a_history_edit():
     # kept as evidence of how long the cache lasts.
     assert c.cause is MissCause.FIRST_WRITE and c.legit is None and not c.cold_unchanged
     assert "a new conversation in this session" in c.evidence
+
+
+def test_the_first_change_names_the_miss_and_a_later_one_is_not_recorded():
+    """#411: tools reordered and the time in the system prompt changed, nothing read. The first change in prefix order
+    (tools, on Anthropic) names the miss; the later one is not checked, so it is not in `secondary` either, which keeps
+    only a change that cost nothing and three notes (DESIGN.md, ALGORITHM.md). The verdict is that of the tools alone."""
+    tools = [{"name": "a", "input_schema": {"type": "object"}}, {"name": "b", "input_schema": {"type": "object"}}]
+    then, now = "Now 2026-11-07T09:00:00Z. Be careful.", "Now 2026-11-08T10:00:00Z. Be careful."
+
+    def second(system, t):
+        prev = snap(model="claude-sonnet-5-5", provider="anthropic", system=then, tools=tools,
+                    prompt_tokens=5000, cached_tokens=0, has_breakpoint=True)
+        curr = snap(model="claude-sonnet-5-5", provider="anthropic", system=system, tools=t,
+                    prompt_tokens=5100, cached_tokens=0, has_breakpoint=True)
+        c = classify(prev, curr)
+        return c.cause, c.legit, c.secondary, c.evidence
+
+    both = second(now, list(reversed(tools)))
+    assert both == second(then, list(reversed(tools)))  # the same as the tools alone
+    assert both[:3] == (MissCause.TOOL_RESERIALIZE, False, [])
+    assert second(now, tools)[:3] == (MissCause.VOLATILE_SYSTEM, False, [])  # the time alone is named when it is first
