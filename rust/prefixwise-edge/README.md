@@ -115,6 +115,7 @@ let response = reader.finish(status);               // or Response::new(status, 
 let turn = Turn::new(Provider::Anthropic, Api::Chat, sent_body, response, sent_at, unix_seconds(SystemTime::now()))
     .header("x-api-key", &provider_key)
     .header("x-prefixwise-session-id", &conversation);
+// turn.first_byte_ms = Some(ms);                   // a stream's time to its first bytes, if you measure it
 edge.record(turn);                                  // never blocks; false (and counted) when its queue is full
 ```
 
@@ -122,6 +123,9 @@ edge.record(turn);                                  // never blocks; false (and 
 copied, or a `Vec<u8>`), its own `serde_json::Value`, or this crate's `json::Value`. It is kept as given and read on
 the edge's thread, never on the request path. A `serde_json::Value` is read as `serde_json::to_vec` writes it, which
 is what `reqwest`'s `.json()` sends.
+
+For a streamed answer, set `turn.first_byte_ms` (milliseconds from the send to the answer's first bytes) and the
+row records its time to first token, to set cache hits beside misses (`EdgeLayer` measures it itself).
 
 **Hand in bytes.** The request body as the `Bytes` the gateway sends (`.body(sent.clone())`), and the answer as the
 `Bytes` it read (`resp.bytes().await?`, then `.clone()` before the gateway parses it): a `Bytes` clone is a reference

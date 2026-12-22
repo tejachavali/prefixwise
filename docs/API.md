@@ -38,7 +38,8 @@ Every metric (or `metrics=`) over the whole ledger or a window.
 
 ### `GET /api/v1/breakdown?by=cause`
 Metrics per group. `by`: cause, session, agent, model, provider, task, api, status, error,
-divergence, detail, waited_on, team, org, project, tag, edge, day, hour. A row with no team (org, project, tag, edge) is a
+divergence, detail, waited_on, team, org, project, tag, edge, cache (`hit` or `miss`: at least half the prompt read from the cache, or not), day, hour.
+`by=cache&metrics=ttft_ms_p50` sets a streamed answer's time to first token on hits beside misses. A row with no team (org, project, tag, edge) is a
 group of its own, keyed null. `order=-avoidable_tokens` sorts (a leading `-` is descending);
 `limit=` caps the rows.
 ```json

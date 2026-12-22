@@ -1034,7 +1034,7 @@ class Collector:
             status=rec.status, api=rec.api, stream=rec.stream,
             uncached_tokens=parts.uncached_input,
             cache_write_tokens=parts.writes, cache_write_12h_tokens=write_12h_reported(provider, usage),
-            latency_ms=rec.latency_ms, gap_seconds=gap_seconds,
+            latency_ms=rec.latency_ms, ttft_ms=rec.ttft_ms, gap_seconds=gap_seconds,
             evidence=result.evidence,
             secondary_causes=",".join(c.value for c in result.secondary) or None,
             divergence_role=div["role"] if div else None, divergence_index=div["index"] if div else None,

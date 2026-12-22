@@ -39,7 +39,7 @@ Design note, 2026-11-07, with the schema kept current (16).
    that judges it; the body the LiteLLM callback is about to classify; and a copy a gateway sent the copy intake
    (`POST /api/v1/copies` on `prefixwise collect`), from when it arrives until its response is judged.
 
-## Facts per request (schema 17; a field says the schema it came with when later than 3)
+## Facts per request (schema 18; a field says the schema it came with when later than 3)
 
 Already recorded: session, agent, task, provider, model, cause, legit, prompt/cached/
 completion tokens, avoidable tokens and cost, cost and price date, native reason, fixes
@@ -52,7 +52,8 @@ Added (observed today, previously dropped):
 | `status`, `error` | failed requests are rows too: error rates, unbiased denominators |
 | `api`, `stream` | chat / responses / messages / generate_content (Gemini); streamed or not |
 | `uncached_tokens`, `cache_write_tokens` | the token breakdown behind cost and hit rate |
-| `latency_ms`, `overhead_ms` | upstream time; Prefixwise's own processing time |
+| `latency_ms`, `overhead_ms` | upstream time (to the last byte); Prefixwise's own processing time |
+| `ttft_ms` (schema 18) | a streamed answer's time to its first bytes, in whole milliseconds from the request's send: they come once the prompt has been read, from the cache or not, so beside `cached_tokens` it shows what a cache hit is worth in time. Measured by `serve`, `run`, `wrap` (the SDK's first event), the vLLM middleware and the Rust edge's layer; from LiteLLM's `completion_start_time`; and from a gateway log's or a copy's `ttft_ms`, `time_to_first_token_ms` or `completion_start_time`. Empty for an answer sent whole (it arrives at once), on failed and shed rows, for Bedrock's streams through `wrap`, and on older rows |
 | `gap_seconds` | idle time: from the end of the turn this request was compared with to this request being sent. A stated TTL is compared with the entry's age instead (`cache_age_seconds`) |
 | `evidence`, `secondary_causes` | why the verdict was given, in Prefixwise's own words |
 | `divergence_role`, `divergence_index` | where the prompt first changed (system, tools, messages, ...) |
@@ -78,7 +79,7 @@ Added (observed today, previously dropped):
 ## Metrics (v1 catalog)
 
 Defined once in `prefixwise.metrics`, groupable by cause, detail, session, agent, model, provider,
-task, api, status, error, divergence, waited_on, team, org, project, tag, edge, day/hour:
+task, api, status, error, divergence, waited_on, team, org, project, tag, edge, cache (`hit` when at least half the prompt was read from the cache, else `miss`), day/hour:
 
 - requests, failed requests, error rate
 - prompt, cached, uncached, cache-write, completion tokens
@@ -89,7 +90,7 @@ task, api, status, error, divergence, waited_on, team, org, project, tag, edge, 
 - waste requests (verdict says the miss was avoidable)
 - tokens per successful task, cost per successful task (the report's "Tasks" lines add what the failed tasks
   took of it, what was avoidable on those tasks and the cause that wasted most; `tasks` in `report --json`)
-- latency p50/p95, Prefixwise overhead p50/p95 (requests with a verdict; exact, computed in
+- latency p50/p95, time to first token p50/p95 (streamed answers), Prefixwise overhead p50/p95 (requests with a verdict; exact, computed in
   SQLite, so a query never loads a whole column)
 - native agreement (where a provider gives its own reason)
 
@@ -151,7 +152,7 @@ CREATE TABLE prefixwise.entries (
     compaction_shrink_tokens Nullable(Int64), compaction_saving_cost Nullable(Float64),
     rebuild_basis Nullable(String), cache_markers_from Nullable(String), waited_on Nullable(String),
     team Nullable(String), org Nullable(String), project Nullable(String), edge Nullable(String),
-    cache_write_12h_tokens Nullable(Int64), tag Nullable(String),
+    cache_write_12h_tokens Nullable(Int64), tag Nullable(String), ttft_ms Nullable(Int64),
     schema_version Int64, recorded_at Float64
 ) ENGINE = MergeTree ORDER BY (model, recorded_at);
 ```
@@ -178,6 +179,7 @@ and NULL when it is off):
 | `edge` | 15 | every row recorded since the upgrade |
 | `cache_write_12h_tokens` | 16 | OpenAI rows whose usage splits its cache writes by retention (the Responses API) |
 | `tag` | 17 | rows whose request had an `X-Prefixwise-Tag` header (or a log entry or copy with a `tag` field) |
+| `ttft_ms` | 18 | streamed rows with a verdict whose first bytes the edge saw |
 
 So a table needs every column of the first version, and each later column before the first row with a value for
 it arrives. What happens to a row that names a column the table lacks depends on ClickHouse's
@@ -187,7 +189,7 @@ after you add it. Off, ClickHouse refuses the whole insert (error 117, "Unknown 
 JSONEachRow format"), which the sink treats as a permanent error: it drops the batch and counts it (`dropped`),
 every row in it, also those that had no such value. Those rows are still in the ledger (`prefixwise export`).
 
-To bring a table from any earlier version of the statement to schema 17:
+To bring a table from any earlier version of the statement to schema 18:
 
 ```sql
 ALTER TABLE prefixwise.entries
@@ -208,11 +210,11 @@ ALTER TABLE prefixwise.entries
     ADD COLUMN IF NOT EXISTS team Nullable(String), ADD COLUMN IF NOT EXISTS org Nullable(String),
     ADD COLUMN IF NOT EXISTS project Nullable(String), ADD COLUMN IF NOT EXISTS edge Nullable(String),
     ADD COLUMN IF NOT EXISTS cache_write_12h_tokens Nullable(Int64),
-    ADD COLUMN IF NOT EXISTS tag Nullable(String);
+    ADD COLUMN IF NOT EXISTS tag Nullable(String), ADD COLUMN IF NOT EXISTS ttft_ms Nullable(Int64);
 ```
 
 The JSONL sink writes every key on every line, null when empty, except `priced_model`, `divergence_offset`,
-`divergence_span`, `instructions_uncached_tokens`, `instructions_uncached_cost`, the rebuild columns of schema 13, `waited_on`, schema 15's `team`, `org`, `project` and `edge`, schema 16's `cache_write_12h_tokens`, and schema 17's `tag`, which are written only with a value. A sink of your own (a `LedgerSink` passed to `Ledger.add_sink`) still receives every field of the
+`divergence_span`, `instructions_uncached_tokens`, `instructions_uncached_cost`, the rebuild columns of schema 13, `waited_on`, schema 15's `team`, `org`, `project` and `edge`, schema 16's `cache_write_12h_tokens`, schema 17's `tag`, and schema 18's `ttft_ms`, which are written only with a value. A sink of your own (a `LedgerSink` passed to `Ledger.add_sink`) still receives every field of the
 entry, the later columns included as None when empty, so if it inserts into a table it must handle the newer
 columns itself: add them to the table, or leave them out of its rows while they are None.
 

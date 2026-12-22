@@ -14,6 +14,15 @@ const UNSPACED_TAG: &str = "unspaced:";
 const SEGMENTS_TAG: &str = "segments:";
 const HEAD_TAG: &str = "head:";
 const FIRST_AT_TAG: &str = "first_at:";
+/// A streamed answer's time to its first bytes (records.TTFT_TAG): on a judged turn's first block, never a carrier.
+const TTFT_TAG: &str = "ttft:";
+const TTFT_MAX_MS: u64 = 999_999_999;
+
+/// A time to first byte as a record carries it (records.ttft_ms_of): whole milliseconds, cut, at most
+/// 999,999,999; None when it is not a finite number of 0 or more.
+pub fn ttft_ms_of(ms: f64) -> Option<u64> {
+    (ms.is_finite() && ms >= 0.0).then(|| (ms as u64).min(TTFT_MAX_MS))
+}
 const INSTRUCTIONS_TAG: &str = "instructions:top-level";
 const WAITED_TAG: &str = "waited:";
 const WAIT_TOOL_TAG: &str = "wait-tool:";
@@ -94,6 +103,8 @@ pub struct TurnRecord {
     /// The response's id, as the provider wrote it (a string from every known provider).
     pub response_id: Option<Value>,
     pub native_reason: Option<String>,
+    /// A streamed answer's whole milliseconds to its first bytes ([`ttft_ms_of`]); sent on a judged turn only.
+    pub ttft_ms: Option<u64>,
     pub latency_ms: Option<f64>,
     pub overhead_ms: Option<f64>,
     pub done_at: f64,
@@ -316,6 +327,14 @@ impl TurnRecord {
                 if ok {
                     tags.push(format!("{name}:{v}"));
                 }
+            }
+        }
+        if let Some(ms) = self
+            .ttft_ms
+            .filter(|_| !self.failed() && self.shed.is_none())
+        {
+            if let Some(b) = blocks.first_mut() {
+                push(b, format!("{TTFT_TAG}{ms}"));
             }
         }
         if !tags.is_empty() && blocks.is_empty() && (self.failed() || self.shed.is_some()) {

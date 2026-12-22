@@ -123,6 +123,8 @@ pub(crate) struct Call {
     too_large: bool,
     done_at: f64,
     latency_ms: f64,
+    /// When the answer's first bytes passed (milliseconds after `started`).
+    first_byte_ms: Option<f64>,
 }
 
 impl Call {
@@ -186,6 +188,7 @@ impl Call {
         );
         turn.headers = self.headers;
         turn.latency_ms = Some(self.latency_ms);
+        turn.first_byte_ms = self.first_byte_ms.filter(|_| self.streamed);
         turn.request_id = Some(self.request_id);
         turn
     }
@@ -281,6 +284,7 @@ where
                     too_large: false,
                     done_at: 0.0,
                     latency_ms: 0.0,
+                    first_byte_ms: None,
                 }
             });
         let edge = self.edge.clone();
@@ -382,6 +386,9 @@ impl<B: Body<Data = Bytes>> Body for RecordingBody<B> {
         match &polled {
             Poll::Ready(Some(Ok(frame))) => {
                 if let (Some(call), Some(data)) = (this.call.as_mut(), frame.data_ref()) {
+                    if call.first_byte_ms.is_none() && !data.is_empty() {
+                        call.first_byte_ms = Some(call.started.elapsed().as_secs_f64() * 1000.0);
+                    }
                     if !call.too_large {
                         if call.kept + data.len() > this.edge.limits().max_body_bytes {
                             // (the answer passes through whole; the edge lets go of what it kept)

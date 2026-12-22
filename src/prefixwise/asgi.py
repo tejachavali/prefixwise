@@ -362,6 +362,8 @@ class _Relay:
             lines = data.split(b"\n")
             self.tail = lines.pop()  # incomplete, or b"" when the chunk ended on a newline
             out = bytearray()
+            if "ttft_ms" not in self.ctx and chunk.strip():  # the first bytes of the streamed answer
+                self.ctx["ttft_ms"] = (time.perf_counter() - self.sent_at) * 1000
             for line in lines:
                 full = line + b"\n"
                 keep = self.acc.feed(full)

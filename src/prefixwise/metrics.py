@@ -103,6 +103,11 @@ CATALOG: tuple[Metric, ...] = (
            percentile=("latency_ms", 0.95)),
     Metric("gap_seconds_p50", "s", "Median time since the conversation's previous response, to this request's "
            "send (how long the cache entry had to survive).", percentile=("gap_seconds", 0.50)),
+    Metric("ttft_ms_p50", "ms", "Median time to the first bytes of a streamed answer, of requests with a verdict "
+           "(by cache: when most of the prompt was read from the cache, and when it was not).",
+           percentile=("ttft_ms", 0.50)),
+    Metric("ttft_ms_p95", "ms", "95th percentile time to the first bytes of a streamed answer.",
+           percentile=("ttft_ms", 0.95)),
     Metric("overhead_ms_p50", "ms", "Median time Prefixwise itself added.", percentile=("overhead_ms", 0.50)),
     Metric("overhead_ms_p95", "ms", "95th percentile time Prefixwise itself added.",
            percentile=("overhead_ms", 0.95)),
@@ -125,6 +130,8 @@ DEFAULT = ("requests", "requests_failed", "prompt_tokens", "cached_tokens", "cac
 
 # Groupings. Time buckets use the row's recorded time (UTC); rows from before
 # 0.3.1 have none and fall in a null bucket.
+CACHE_HALF = ("CASE WHEN COALESCE(prompt_tokens, 0) <= 0 THEN NULL "
+              "WHEN 2 * COALESCE(cached_tokens, 0) >= prompt_tokens THEN 'hit' ELSE 'miss' END")
 DIMENSIONS = {
     "cause": "cause", "session": "session_id", "agent": "agent_id", "model": "model",
     "provider": "provider", "task": "task_id", "api": "api", "status": "COALESCE(status, 200)", "error": "error",
@@ -132,6 +139,8 @@ DIMENSIONS = {
     # who a request belongs to (GLOSSARY.md: Owner), its own tag (GLOSSARY.md: Tag), and the edge that
     # recorded it: null where nothing named one
     "team": "team", "org": "org", "project": "project", "tag": "tag", "edge": "edge",
+    # whether at least half the prompt was read from the cache ("hit") or not ("miss"); null with no prompt tokens
+    "cache": CACHE_HALF,
     "day": "strftime('%Y-%m-%d', recorded_at, 'unixepoch')",
     "hour": "strftime('%Y-%m-%dT%H:00Z', recorded_at, 'unixepoch')",
 }
@@ -269,3 +278,17 @@ def summary(ledger, **kw) -> dict:
     """Every metric in the catalog for the whole ledger (or a filter / time window)."""
     rows = query(ledger, [m.name for m in CATALOG], **kw)
     return rows[0] if rows else {m.name: None for m in CATALOG}
+
+
+def ttft_by_cache(led, since: float | None = None, until: float | None = None) -> dict:
+    """The median time to the first bytes of a streamed answer, when most of its prompt was read from the cache and
+    when it was not: {"hit": {"ms": median, "requests": n}, "miss": {...}}, a side with no such request left out;
+    {} when no row has one (answers sent whole, older rows)."""
+    medians = {r["cache"]: r["ttft_ms_p50"] for r in query(led, ["ttft_ms_p50"], by="cache", since=since, until=until)}
+    where, args = _where(None, since, until)
+    with led.reader() as conn:
+        counts = dict(conn.execute(
+            f"SELECT {CACHE_HALF}, COUNT(*) FROM entries{where}"
+            f"{' AND' if where else ' WHERE'} {OK} AND ttft_ms IS NOT NULL GROUP BY 1", args).fetchall())
+    return {k: {"ms": medians[k], "requests": counts[k]} for k in ("hit", "miss")
+            if medians.get(k) is not None and counts.get(k)}

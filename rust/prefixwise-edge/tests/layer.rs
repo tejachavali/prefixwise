@@ -297,6 +297,14 @@ async fn a_streamed_answer_streams_to_the_client_and_is_recorded_when_it_ends() 
     assert_eq!(records[0]["usage"]["output_tokens"], 12);
     assert_eq!(records[0]["usage"]["cache_read_input_tokens"], 2000);
     assert_eq!(records[0]["error"], Value::Null);
+    // The time to the answer's first bytes rides on the first block; the answer's end came later.
+    let volatile = records[0]["blocks"][0]["volatile"].as_array().unwrap();
+    let ttft: Vec<u64> = volatile
+        .iter()
+        .filter_map(|v| v.as_str()?.strip_prefix("ttft:")?.parse().ok())
+        .collect();
+    assert_eq!(ttft.len(), 1);
+    assert!(ttft[0] as f64 <= records[0]["latency_ms"].as_f64().unwrap());
 }
 
 #[tokio::test]

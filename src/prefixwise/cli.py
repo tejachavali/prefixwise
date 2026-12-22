@@ -447,8 +447,10 @@ def cmd_report(args) -> int:
     args.by = args.by or "cause"
     summary = led.summary(since=since, until=until)
     rows = led.rollup(args.by, since=since, until=until)[: args.limit]
+    from .metrics import ttft_by_cache
+    ttft = ttft_by_cache(led, since, until)
     if args.json:
-        print(json.dumps({"findings": found, "summary": summary, "by": args.by, "rows": rows}, indent=2))
+        print(json.dumps({"findings": found, "summary": summary, "by": args.by, "rows": rows, "ttft": ttft}, indent=2))
         return 0
     window = " ".join(f"{k} {v}" for k, v in (("since", args.since), ("until", args.until)) if v)
     if window and not (found["summary"]["requests"] or found["summary"]["requests_failed"]):
@@ -479,6 +481,8 @@ def cmd_report(args) -> int:
     print(f"Completion tokens   {_fmt_int(summary['completion_tokens'])}")
     print(f"Avoidable tokens    {_fmt_int(summary['avoidable_tokens'])}"
           f"   ({_fmt_pct(summary['avoidable_share'])} of prompt tokens)")
+    if ttft:
+        print(f"Time to first token {_fmt_ttft(ttft)}")
     tpst = summary["tokens_per_successful_task"]
     print(f"Tasks               {t['successful']} succeeded / {t['resolved']} resolved")
     print(f"Tokens per successful task  {_fmt_int(tpst) if tpst is not None else '- (no task outcomes recorded)'}")
@@ -513,6 +517,19 @@ def cmd_report(args) -> int:
 # before the edge was recorded.
 _EMPTY_GROUP = {"team": "(no team)", "org": "(no org)", "project": "(no project)", "tag": "(no tag)",
                 "edge": "(no edge)"}
+
+
+def _fmt_ttft(ttft: dict) -> str:
+    """'median 410 ms when most of the prompt came from the cache (12 streams), 1,930 ms when not (3)'."""
+    parts = []
+    if "hit" in ttft:
+        parts.append(f"{_fmt_int(round(ttft['hit']['ms']))} ms when most of the prompt came from the cache "
+                     f"({ttft['hit']['requests']:,} stream{'' if ttft['hit']['requests'] == 1 else 's'})")
+    if "miss" in ttft:
+        parts.append(f"{_fmt_int(round(ttft['miss']['ms']))} ms when "
+                     f"{'it did not' if parts else 'most of the prompt did not come from the cache'} "
+                     f"({ttft['miss']['requests']:,} stream{'' if ttft['miss']['requests'] == 1 else 's'})")
+    return "median " + ", ".join(parts)
 
 
 def _report_html_names(now: float | None = None):
