@@ -60,7 +60,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import __version__
-from .proxy import CLASSIFIED_PATHS, MAX_BODY_BYTES, PrefixwiseProxy, StreamAccumulator, _reachable, route
+from .proxy import (CLASSIFIED_PATHS, MAX_BODY_BYTES, PrefixwiseProxy, StreamAccumulator, _reachable, route,
+                    stream_failure)
 
 _MISSING = object()
 WORKERS = int(os.environ.get("PREFIXWISE_ASGI_WORKERS", "32"))  # threads for prepare / classify / write
@@ -426,6 +427,15 @@ class _Relay:
             return
         self.done = True
         self.ctx["upstream_ms"] = (time.perf_counter() - self.sent_at) * 1000
+        failure = stream_failure(self.acc)
+        if failure is not None:  # not a whole answer: a row without a verdict, as the proxy records it (#184)
+            if self.mw.proxy.engine_events is not None:
+                self.mw.proxy.engine_events.discard(self.ctx.get("engine_token"))
+            try:
+                await self.run(lambda: self.mw.proxy.record_failure(self.ctx, self.status, error=failure))
+            finally:
+                self.mw.proxy.end_recording(self.ctx, self.recording)
+            return
         if self.recording is None:
             self.recording = self.mw.proxy.begin_recording(self.ctx, self.acc.payload.get("id"))
         rec = self.recording
