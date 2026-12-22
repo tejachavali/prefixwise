@@ -4,7 +4,8 @@
     python3 grade.py --instance instances/X.json --run --patch /app/results/model.patch  # as the check runs it
     python3 grade.py --instance instances/X.json --log FILE                             # grade an existing log
     python3 grade.py --instance instances/X.json --run --patch model.patch \
-        --provenance chain.jsonl --run-id ID --provenance-key FILE   # only a patch the runner's log accounts for
+        --provenance chain.jsonl --run-id ID --provenance-key /dev/stdin   # only a patch the runner's log
+                                                                           # accounts for; the key is piped in
 
 `--run` runs the task's `eval_script` (SWE-bench's own, from swebench 4.1.0's harness: it resets the test
 files to the base commit, applies the hidden test patch, runs the tests) with bash, stdout and stderr
@@ -24,7 +25,9 @@ nothing but the standard library (swebench is MIT licensed; https://github.com/S
 - `get_resolution_status`: RESOLVED_FULL when every FAIL_TO_PASS and every PASS_TO_PASS test passes.
 
 With `--provenance`, a patch the runner's log does not account for (provenance.py) is PROVENANCE_REJECTED and
-its tests never run; without it, the result says `"provenance":"unchecked"`.
+its tests never run; without it, the result says `"provenance":"unchecked"`. The tests run the patch's code as
+the grader's own user (SWE-bench's scripts need root), so the runner's key must be out of its reach by then: it is
+taken from a pipe, never a file, and only a child process that ends before the tests start ever holds it.
 
 The last two lines: `SWEBENCH_RESULT {json}`, then a one-line verdict. Exit 0 only when RESOLVED_FULL.
 """
@@ -183,17 +186,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--provenance", help="with --patch: the runner's log of the run (provenance.py); a patch it "
                                          "does not account for is not graded")
     ap.add_argument("--run-id", help="with --provenance: the run this patch is scored for")
-    ap.add_argument("--provenance-key", help="with --provenance: the file with the runner's key")
+    ap.add_argument("--provenance-key", help="with --provenance: the pipe the runner's key comes through "
+                                             "(/dev/stdin, say); a file is refused, the tests could read it")
     a = ap.parse_args(argv)
     proof = (a.provenance, a.run_id, a.provenance_key)
     if any(p is not None for p in proof) and not (all(proof) and a.run and a.patch):
         ap.error("--provenance, --run-id and --provenance-key go together, with --run and --patch")
+    if a.provenance_key and not Path(a.provenance_key).is_fifo():
+        ap.error("--provenance-key must be a pipe: the code under test could read a file")
     inst = load_instance(a.instance)
     patch = _bytes(a.patch) if a.patch else b""  # read once: what is checked is what is graded
     if a.provenance:
         import provenance  # here: only these runs need the file beside this one
-        rejected = provenance.check(
-            _bytes(a.provenance).decode(errors="replace"), Path(a.provenance_key).read_bytes(),
+        rejected = provenance.check_apart(
+            _bytes(a.provenance).decode(errors="replace"), a.provenance_key,
             {"run_id": a.run_id, "instance_id": inst["instance_id"], "base_commit": inst["base_commit"]},
             patch, a.testbed)
         if rejected:

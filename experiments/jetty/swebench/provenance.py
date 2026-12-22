@@ -13,10 +13,12 @@ import hashlib
 import hmac
 import io
 import json
+import multiprocessing
 import os
 import secrets
 import subprocess
 import tempfile
+from concurrent.futures import ProcessPoolExecutor
 
 
 def _mac(key: bytes, record: dict) -> str:
@@ -135,3 +137,16 @@ def check(text: str, key: bytes, run: dict, patch: bytes, testbed: str) -> str |
     except Rejected as exc:
         return str(exc)
     return None
+
+
+def _check_piped(text: str, key_pipe: str, *args) -> str | None:
+    with open(key_pipe, "rb") as f:
+        return check(text, f.read(), *args)
+
+
+def check_apart(text: str, key_pipe: str, run: dict, patch: bytes, testbed: str) -> str | None:
+    """`check`, with the key read from a pipe by a child process that has ended when this returns. The caller goes on
+    to run the patch's code as its own user, root in a container, and that code can read the caller's memory,
+    where a key would stay even once freed."""
+    with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("fork")) as child:
+        return child.submit(_check_piped, text, key_pipe, run, patch, testbed).result()

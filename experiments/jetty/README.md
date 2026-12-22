@@ -199,6 +199,10 @@ are compared on. Longer sessions, more turns and real test runs are where cache 
   - **Negative control, on every check:** the grader fabricates a log for the same run and patch, right in
     everything but the key, and must see it rejected; if it is accepted, grading stops with an error.
   - **Keep the key from the agent and from whoever submits patches:** anyone who holds it can write a valid log.
+    The patch's own code runs in the grading container as root, so the key must never be stored there: pipe it in
+    from outside (`docker exec -i CONTAINER python3 grade.py ... --provenance-key /dev/stdin < key`). The grader
+    refuses a key in a file, and only a child process that ends before the tests start ever holds the key. It cannot
+    tell if you also left a copy in the container.
   - **Grade in a fresh container that nobody but the runner has written to**, never in the agent's sandbox. The
     grader does not check the checkout itself: ignored files, git settings or replaced objects left there
     beforehand can change what the tests see while the log and the patch are both genuine.

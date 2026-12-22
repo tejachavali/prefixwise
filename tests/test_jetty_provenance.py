@@ -4,8 +4,10 @@ Graded through `grade.py --provenance`, on a small repository with a bug: `doubl
 (FAIL_TO_PASS) and `half` is right (PASS_TO_PASS). The chains are written the way a runner writes them.
 """
 
+import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 
@@ -40,7 +42,6 @@ class Bench:
             "instance_id": "x__y-1", "repo": "pytest-dev/pytest", "base_commit": self.base,
             "FAIL_TO_PASS": ["t.py::double"], "PASS_TO_PASS": ["t.py::half"], "eval_script": script}))
         self.run = {"run_id": "run-1", "instance_id": "x__y-1", "base_commit": self.base}
-        (tmp_path / "key").write_bytes(KEY)
 
     def git(self, *args) -> bytes:
         return subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, check=True).stdout
@@ -66,17 +67,19 @@ class Bench:
         chain.seal(self.diff(before))
         return out.getvalue()
 
-    def grade(self, chain: str | None, patch: bytes, run_id: str = "run-1") -> tuple[int, dict, str]:
+    def grade(self, chain: str | None, patch: bytes, run_id: str = "run-1", key: bytes = KEY,
+              grader: tuple[str, ...] = (str(SWE / "grade.py"),)) -> tuple[int, dict, str]:
         (self.tmp / "tests-ran").unlink(missing_ok=True)
         (self.tmp / "model.patch").write_bytes(patch)
         (self.tmp / "chain.jsonl").unlink(missing_ok=True)
         if chain is not None:
             (self.tmp / "chain.jsonl").write_text(chain)
         r = subprocess.run(
-            [sys.executable, str(SWE / "grade.py"), "--instance", str(self.instance), "--run",
+            [sys.executable, *grader, "--instance", str(self.instance), "--run",
              "--testbed", str(self.repo), "--patch", str(self.tmp / "model.patch"),
              "--provenance", str(self.tmp / "chain.jsonl"), "--run-id", run_id,
-             "--provenance-key", str(self.tmp / "key")], capture_output=True, text=True, timeout=60, check=False)
+             "--provenance-key", "/dev/stdin"], input=key.decode(), capture_output=True, text=True, timeout=60,
+            check=False)
         lines = r.stdout.strip().splitlines()
         assert len(lines) >= 2, r.stdout + r.stderr
         return r.returncode, json.loads(lines[-2].removeprefix("SWEBENCH_RESULT ")), lines[-1]
@@ -208,9 +211,13 @@ def test_the_patch_that_was_checked_is_the_one_tested(bench, monkeypatch, capsys
     monkeypatch.setattr(provenance, "check", lambda *a: (check(*a), model_patch.write_bytes(fix))[0])
     (bench.tmp / "chain.jsonl").write_text(bench.chain(WRONG))
     model_patch.write_bytes(bench.diff(WRONG))
+    key, writer = os.pipe()
+    os.write(writer, KEY)
+    os.close(writer)
     code = grade.main(["--instance", str(bench.instance), "--run", "--testbed", str(bench.repo),
                        "--patch", str(model_patch), "--provenance", str(bench.tmp / "chain.jsonl"),
-                       "--run-id", "run-1", "--provenance-key", str(bench.tmp / "key")])
+                       "--run-id", "run-1", "--provenance-key", f"/dev/fd/{key}"])
+    os.close(key)
     assert model_patch.read_bytes() == fix
     assert code == 1 and "RESOLVED_NO: FAIL_TO_PASS 0/1" in capsys.readouterr().out
 
@@ -228,3 +235,61 @@ def test_a_result_says_when_nobody_checked_whose_fix_it_is(bench):
                        capture_output=True, text=True, timeout=60, check=False)
     res = json.loads(r.stdout.strip().splitlines()[-2].removeprefix("SWEBENCH_RESULT "))
     assert (res["status"], res["provenance"]) == ("RESOLVED_FULL", "unchecked")
+
+
+# What a patch's code can do while its tests run: look for the runner's key in every file the grader was named,
+# in the stdin it inherits, and in the grader's memory. `seen` is the control: the run id is there to be found.
+THIEF = """
+import json, os, re, sys
+pid, key, out = sys.argv[1], bytes.fromhex(sys.argv[2]), sys.argv[3]
+places = {"stdin": sys.stdin.buffer.read()}
+for arg in open(f"/proc/{pid}/cmdline").read().split("\\0"):
+    if os.path.isfile(arg):
+        places[arg] = open(arg, "rb").read()
+memory = []
+with open(f"/proc/{pid}/mem", "rb", 0) as mem:
+    for line in open(f"/proc/{pid}/maps"):
+        lo, hi, mode = re.match(r"(\\w+)-(\\w+) (\\S+)", line).groups()
+        if mode.startswith("rw"):
+            try:
+                mem.seek(int(lo, 16))
+                memory.append(mem.read(int(hi, 16) - int(lo, 16)))
+            except (OSError, OverflowError, ValueError):
+                pass
+places["memory"] = b"".join(memory)
+json.dump({"stolen": [p for p, data in places.items() if key in data], "seen": b"run-1" in places["memory"]},
+          open(out, "w"))
+"""
+# grade.py, letting its children read its memory as root's can in a container (Yama stops other users' children)
+OPEN_GRADER = ("import ctypes, runpy, sys; ctypes.CDLL(None).prctl(0x59616d61, ctypes.c_ulong(-1), 0, 0, 0); "
+               "sys.argv = sys.argv[1:]; sys.path.insert(0, sys.argv[0].rpartition('/')[0]); "
+               "runpy.run_path(sys.argv[0], run_name='__main__')")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
+@pytest.mark.parametrize("size", [32, 64, 2048])
+def test_the_code_under_test_cannot_reach_the_runners_key(bench, size):
+    key = (hashlib.sha512(KEY).hexdigest() * 16)[:size].encode()
+    (bench.tmp / "thief.py").write_text(THIEF)
+    inst = json.loads(bench.instance.read_text())
+    inst["eval_script"] = (f"{sys.executable} {bench.tmp}/thief.py $PPID {key.hex()} {bench.tmp}/loot; "
+                           + inst["eval_script"])
+    bench.instance.write_text(json.dumps(inst))
+    code, res, _ = bench.grade(bench.chain(FIX, key=key), bench.diff(FIX), key=key,
+                               grader=("-c", OPEN_GRADER, str(SWE / "grade.py")))
+    assert (code, res["provenance"]) == (0, "verified")
+    assert json.loads((bench.tmp / "loot").read_text()) == {"stolen": [], "seen": True}
+
+
+def test_a_key_in_a_file_is_refused_before_anything_runs(bench):
+    """The code under test could read the file, so the key is only taken from a pipe."""
+    (bench.tmp / "key").write_bytes(KEY)
+    (bench.tmp / "chain.jsonl").write_text(bench.chain(FIX))
+    (bench.tmp / "model.patch").write_bytes(bench.diff(FIX))
+    r = subprocess.run([sys.executable, str(SWE / "grade.py"), "--instance", str(bench.instance), "--run",
+                        "--testbed", str(bench.repo), "--patch", str(bench.tmp / "model.patch"),
+                        "--provenance", str(bench.tmp / "chain.jsonl"), "--run-id", "run-1",
+                        "--provenance-key", str(bench.tmp / "key")],
+                       capture_output=True, text=True, timeout=60, check=False)
+    assert r.returncode == 2 and "--provenance-key must be a pipe" in r.stderr
+    assert not (bench.tmp / "tests-ran").exists()
