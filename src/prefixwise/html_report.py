@@ -111,6 +111,63 @@ def _summary(f: dict) -> str:
     return '<section><div class="tiles">' + "".join(tiles) + "</div></section>"
 
 
+def _first(first: dict, steps: list, title: str = "What to change first") -> str:
+    """The one decision, before any number: the terminal's card (next_step.render_first) in the same words."""
+    from . import next_step as n
+
+    out = [f'<section class="first"><h2>{_e(title)}</h2>']
+    say = lambda text, cls="": out.append(f'<p{f" class={cls!r}" if cls else ""}>{_e(text)}</p>')  # noqa: E731
+    if first["status"] == n.CHANGE:
+        say(first["fix"] or "No fix is recorded for this cause: prefixwise report --detail shows the evidence.", "lead")
+        say(f"Why: {first['what']} ({n.size_line(first)}).")
+        if where := n.where_line(first):
+            say(f"Largest one: {where}.", "muted")
+        if proxy := n.proxy_line(first):
+            say(proxy)
+        say(f"Evidence for the fix: {n.evidence_line(first)}", "muted")
+        if first["others"]:
+            say(f"{first['others']} more avoidable cause{'' if first['others'] == 1 else 's'} below. Change one at a "
+                "time, so the rerun tells you which one helped.", "muted")
+        if first["gaps"]:
+            say("Also not determined: " + " ".join(first["gaps"]), "muted")
+    elif first["status"] == n.TEST:
+        say("Nothing was wasted. One thing is worth a test:")
+        say(first["fix"], "lead")
+        say(f"Why: {first['what']}.")
+    elif first["status"] == n.NONE_NEEDED:
+        say(n.NONE_NEEDED_TEXT, "lead")
+        say(n.SCOPE_TEXT, "muted")
+    else:
+        say("Not determined. No avoidable waste was found, and this report cannot rule it out:", "lead")
+        out.append("<ul>" + "".join(f"<li>{_e(g)}</li>" for g in first["gaps"]) + "</ul>")
+    if failed := n.failed_line(first):
+        say(failed, "muted")
+    if steps:
+        out.append("<h3>Compare after fix</h3><ol>" + "".join(
+            f"<li>{_e(text)}{f'<pre>{_e(command)}</pre>' if command else ''}</li>" for text, command in steps) + "</ol>")
+    out.append("</section>")
+    return "".join(out)
+
+
+def _compare(c: dict) -> str:
+    """A saved report beside this one, in the terminal's words (next_step.render_compare)."""
+    from . import next_step as n
+
+    a, b = c["before"], c["after"]
+    out = ['<section class="compare"><h2>Compare after fix</h2>'
+           f'<p class="muted">before: {_e(a["label"])} ({_e(n._when(a))})<br>after: {_e(b["label"])} ({_e(n._when(b))})</p>'
+           f'<p><b>Workload match: unknown.</b> {_e(c["workload_match"]["why"])} Read these as two reports side by '
+           'side.</p><div class="scroll"><table><thead><tr><th></th><th class="n">before</th><th class="n">after</th></tr>'
+           "</thead><tbody>"]
+    out += [f'<tr><td>{_e(k)}</td><td class="n">{_e(x)}</td><td class="n">{_e(y)}</td></tr>' for k, x, y in n.compare_rows(c)]
+    out.append("</tbody></table></div>")
+    out += [f"<p>{_e(line)}</p>" for line in n.result_lines(c)]
+    out += [f"<p>New in the second report: {_e(x['what'])} ({_e(n._req(x['requests']))}, "
+            f"{x['avoidable_tokens']:,.0f} avoidable tokens).</p>" for x in c["new_causes"]]
+    out.append("<h3>Before you rely on this</h3><ul>" + "".join(f"<li>{_e(x)}</li>" for x in c["notes"]) + "</ul></section>")
+    return "".join(out)
+
+
 def _bill(f: dict) -> str:
     b = f.get("bill") or {}
     total = b.get("total") or 0
@@ -282,6 +339,9 @@ code{font:0.88em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .bar{height:6px;background:var(--line);border-radius:3px;margin:6px 0}
 .bar span{display:block;height:100%;border-radius:3px;background:var(--accent)}.bar.waste span{background:var(--waste)}
 .fix{background:var(--card);border-radius:6px;padding:6px 10px}.detail{margin-left:12px;font-size:.9rem}
+.first{border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:8px;padding:4px 18px 10px;
+margin-top:20px}.first h2,.compare h2{margin-top:12px}.first p{margin:6px 0}.lead{font-size:1.1rem;font-weight:600}
+.first li{margin:6px 0}.first pre{margin:4px 0;white-space:pre-wrap}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.9rem}
 th,td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}tr.hit td{background:var(--hit)}
@@ -292,8 +352,9 @@ font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 
 
 def render(led, *, since: float | None = None, since_label: str | None = None, prices=None,
-           generated: float | None = None, limit: int = 20) -> str:
-    """The page, as text."""
+           generated: float | None = None, limit: int = 20, command: str = "prefixwise report", before=None) -> str:
+    """The page, as text. `command` is the report command for this ledger, for the rerun steps; `before`, a
+    (name, findings) pair from a saved report (next_step.load_report), adds the comparison."""
     from . import __version__
     from .findings import render as render_text
 
@@ -317,6 +378,11 @@ def render(led, *, since: float | None = None, since_label: str | None = None, p
                        "or <code>prefixwise serve</code>), or try <code>prefixwise demo</code>.")
                     + "</p></section>")
     else:
+        from .next_step import compare, rerun_steps
+        if before:
+            body += [_compare(compare(before[1], f, before[0], window)), _first(f["first"], [], "What to change next")]
+        else:
+            body.append(_first(f["first"], rerun_steps(f["first"], command, since_label)))
         body += [_summary(f), _bill(f), _causes(f), _session_section(_sessions(led, since))]
         body.append("<section><details><summary>The same report as text (<code>prefixwise report</code>)</summary>"
                     f"<pre>{_e(render_text(f))}</pre></details></section>")

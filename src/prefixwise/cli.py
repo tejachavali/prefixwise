@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -396,6 +397,21 @@ def cmd_report(args) -> int:
         table = PriceTable.load(getattr(args, "prices", None))
     except (OSError, ValueError) as exc:
         sys.exit(f"prefixwise: {exc}")
+    before = None
+    if getattr(args, "before", None):
+        clash = [flag for flag, on in (("--share", args.share), ("--by", args.by),
+                                       ("--session", getattr(args, "session", None)),
+                                       ("--compare", getattr(args, "compare", None)),
+                                       ("--detail", args.detail)) if on]
+        if clash:
+            print(f"prefixwise: --before cannot be combined with {', '.join(clash)}", file=sys.stderr)
+            return 2
+        from .next_step import ReportError, load_report
+        try:
+            before = load_report(args.before)
+        except ReportError as exc:
+            print(f"prefixwise: {exc}", file=sys.stderr)
+            return 2
     if getattr(args, "html", None) is not None:  # "" when --html is given without a file
         clash = [flag for flag, on in (("--json", args.json), ("--share", args.share), ("--by", args.by),
                                        ("--session", getattr(args, "session", None)),
@@ -404,7 +420,8 @@ def cmd_report(args) -> int:
         if clash:
             print(f"prefixwise: --html cannot be combined with {', '.join(clash)}", file=sys.stderr)
             return 2
-        return _report_html(led, args.html, since, args.since, table, args.limit)
+        return _report_html(led, args.html, since, args.since, table, args.limit, _report_command(args),
+                            (args.before, before) if before else None)
     if getattr(args, "session", None) and not getattr(args, "compare", None):
         return _report_session(led, args.session, args.json, since)
     if getattr(args, "compare", None):
@@ -415,6 +432,11 @@ def cmd_report(args) -> int:
             return 2
         return _report_compare(led, args.compare, args.json, since, args.since)
     found = findings(led, since=since, prices=table)
+    if before:
+        from .next_step import compare, render_compare
+        c = compare(before, found, args.before, _after_label(args))
+        print(json.dumps(c, indent=2) if args.json else render_compare(c))
+        return 0
     detail = args.detail or args.by is not None
     args.by = args.by or "cause"
     summary = led.summary(since=since)
@@ -432,6 +454,9 @@ def cmd_report(args) -> int:
     if args.share:
         print(render_share(found, args.since))
         return 0
+    if not detail and (found["summary"]["requests"] or found["summary"]["requests_failed"]):
+        from .next_step import render_first, rerun_steps
+        print(render_first(found["first"], rerun_steps(found["first"], _report_command(args), args.since)) + "\n")
     print(render(found))
     if not detail:
         print("\nDetails: prefixwise report --detail   Fixes: prefixwise fixes   Data: prefixwise export")
@@ -495,11 +520,26 @@ def _report_html_names(now: float | None = None):
         yield f"{stem}-{n}.html"
 
 
-def _report_html(led, out: str, since, since_label, table, limit: int = 20) -> int:
+def _report_command(args) -> str:
+    """The report command for the ledger and prices this one read, without its window."""
+    parts = ["prefixwise", "report"]
+    if args.ledger:
+        parts += ["--ledger", args.ledger]
+    if getattr(args, "prices", None):
+        parts += ["--prices", args.prices]
+    return shlex.join(parts)
+
+
+def _after_label(args) -> str:
+    return _ledger_path(args) + (f" since {args.since}" if args.since else "")
+
+
+def _report_html(led, out: str, since, since_label, table, limit: int = 20, command: str = "prefixwise report",
+                 before=None) -> int:
     """`report --html FILE`: the report as one HTML page (prefixwise.html_report)."""
     from .html_report import render
 
-    page = render(led, since=since, since_label=since_label, prices=table, limit=limit)
+    page = render(led, since=since, since_label=since_label, prices=table, limit=limit, command=command, before=before)
     if out == "-":
         sys.stdout.write(page)
         return 0
@@ -858,6 +898,12 @@ def cmd_run(args) -> int:
     else:
         if mock:
             print("(mock: synthetic responses and usage, so the numbers below are illustrative)", file=sys.stderr)
+        from .next_step import render_first, rerun_steps
+        report = shlex.join(["prefixwise", "report", "--ledger", ledger])
+        # Rounded down: the window of the saved report must hold this run's first request.
+        steps = rerun_steps(found["first"], report, f"{int(start * 1000) / 1000:.3f}",
+                            "Run the same command again, on the same ledger.")
+        print(render_first(found["first"], steps) + "\n", file=sys.stderr)
         print(render(found, command="run"), file=sys.stderr)
         print(f"All runs: prefixwise report --ledger {ledger}", file=sys.stderr)
     return code
@@ -1118,6 +1164,11 @@ def cmd_import(args) -> int:
     found = findings.findings(led, **window)
     # The headline first, in the short form made for pasting into a chat; the full report after it.
     print(findings.render_share(found, since_label=f"{name}, {span}"))
+    from .next_step import render_first, rerun_steps
+    steps = rerun_steps(found["first"], shlex.join(["prefixwise", "report", "--ledger", path]), str(window["since"]),
+                        "Run the same work again, the same way, and import its new log"
+                        + (" (--append adds it to this ledger)." if gateway else "."))
+    print("\n" + render_first(found["first"], steps))
     print("\nDetails:\n" + findings.render(found, command="serve", headline=False))
     rows = metrics.query(led, ["requests", "prompt_tokens", "cache_hit_rate", "cost_usd", "avoidable_tokens"],
                          by="agent", order="-prompt_tokens", **window)
@@ -1443,6 +1494,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--compare", nargs=2, metavar="TASK",
                    help="two tasks side by side, with the difference: the same work done two ways "
                         "(one long session against several short ones, say)")
+    p.add_argument("--before", metavar="FILE",
+                   help="compare after a fix: a report saved earlier with --json, beside this one. Says whether the "
+                        "cause to change first is in the new report; add --since so it holds only the rerun")
     p.add_argument("--share", action="store_true",
                    help="a short block to paste into a chat or a thread: counts, dollars, the top cause and its fix; no text")
     p.add_argument("--html", metavar="FILE", nargs="?", const="",

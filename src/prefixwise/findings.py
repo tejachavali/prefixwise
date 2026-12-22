@@ -449,6 +449,48 @@ def _priced_by(ledger, since: float | None, until: float | None) -> dict:
     return out
 
 
+def _window(since: float | None, until: float | None) -> tuple[list[str], list]:
+    clauses, args = [], []
+    for op, val in ((">=", since), ("<", until)):
+        if val is not None:
+            clauses.append(f"recorded_at {op} ?")
+            args.append(val)
+    return clauses, args
+
+
+def covers(ledger, since: float | None = None, until: float | None = None) -> dict:
+    """What these findings cover, so that two saved reports can be told apart: the window asked for, when the
+    first and last request in it were recorded (unix seconds), the models, and the dates of the price tables that
+    priced them. Not which work it was: nothing in a ledger says that."""
+    clauses, args = _window(since, until)
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    with ledger.reader() as conn:
+        first, last = conn.execute(f"SELECT MIN(recorded_at), MAX(recorded_at) FROM entries{where}", args).fetchone()
+        models, dates = ([v for (v,) in conn.execute(
+            f"SELECT DISTINCT {col} FROM entries{where}{' AND' if where else ' WHERE'} {col} IS NOT NULL "
+            f"AND {col} != '' ORDER BY {col}", args)] for col in ("model", "price_as_of"))
+        return {"since": since, "until": until, "first_request_at": first, "last_request_at": last,
+                "models": models, "prices_as_of": dates}
+
+
+def _avoidable_rows(ledger, since: float | None, until: float | None) -> dict:
+    """Per cause with avoidable tokens: how many requests have them, how many of those have their dollars, and
+    the request that wasted most (`example`: its id, its session, the block that changed first)."""
+    clauses, args = _window(since, until)
+    where = " AND ".join(["error IS NULL", "avoidable_tokens > 0", *clauses])
+    out: dict = {}
+    with ledger.reader() as conn:
+        for cause, n, priced in conn.execute(f"SELECT cause, COUNT(*), COUNT(avoidable_cost) FROM entries WHERE {where} "
+                                             "GROUP BY cause", args).fetchall():
+            request, session, role, index = conn.execute(
+                f"SELECT request_id, session_id, divergence_role, divergence_index FROM entries WHERE {where} "
+                "AND cause IS ? ORDER BY avoidable_tokens DESC, id LIMIT 1", [*args, cause]).fetchone()
+            changed = f"{role}[{index}]" if role and index is not None else role or None
+            out[cause] = {"requests_avoidable": n, "requests_avoidable_priced": priced,
+                          "example": {"request_id": request, "session_id": session, "first_changed": changed}}
+    return out
+
+
 def findings(ledger, since: float | None = None, until: float | None = None,
              prices: PriceTable | None = None) -> dict:
     """The facts a person needs, for the whole ledger or a time window."""
@@ -459,6 +501,7 @@ def findings(ledger, since: float | None = None, until: float | None = None,
                                       "missed_cost_usd", "requests_missed", "requests_missed_priced"],
                              by="cause", **window)
     waste, expected, unexplained = [], [], []
+    avoidable_rows = _avoidable_rows(ledger, since, until)
     for r in by_cause:
         cause = r["cause"]
         if cause is None or not r["requests"] or cause == "none":
@@ -476,6 +519,7 @@ def findings(ledger, since: float | None = None, until: float | None = None,
             item["fix"] = advice.get("fix")
             item["proxy_fix"] = advice.get("toggle")
             item["fix_status"] = FIX_STATUS.get(advice.get("toggle") or "", {}).get("status")
+            item.update(avoidable_rows.get(cause, {}))
             waste.append(item)
         else:
             expected.append(item)
@@ -543,7 +587,7 @@ def findings(ledger, since: float | None = None, until: float | None = None,
                                  "tasks_successful", "tokens_per_successful_task")}
     summary["cache_hit_rate_if_fixed"] = hit_rate_if_fixed(summary)
     summary["avoidable_upper_bound"] = avoidable_upper_bound(ledger, since, until)
-    return {"summary": summary,
+    found = {"summary": summary, "covers": covers(ledger, since, until),
             "waste": waste, "expected": expected, "unexplained": unexplained,
             "rejected_credentials": sum(x["requests_failed"] or 0 for x in statuses if x["status"] in (401, 403)),
             "failures": [{"error": e["error"], "requests": e["requests_failed"]}
@@ -566,6 +610,8 @@ def findings(ledger, since: float | None = None, until: float | None = None,
             "unexplained_share": unexplained_share(ledger, since, until),
             "observed_lifetimes": observed_lifetimes(ledger, since, until),
             "tasks": task_costs(ledger, since, until)}
+    from .next_step import first_change
+    return {"first": first_change(found), **found}
 
 
 def _recorded_after(ledger, model: str, day: str, since: float | None, until: float | None) -> bool:

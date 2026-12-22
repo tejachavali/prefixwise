@@ -85,6 +85,12 @@ whether the proxy can apply them and the evidence behind them.
 What `prefixwise report` says, as data: a summary, the avoidable-waste causes with a plain
 explanation and the fix for each, expected misses, and failures. `since`/`until` narrow it.
 
+`first` is the one decision the report leads with. Its `status` is `change` (the avoidable cause that cost most, its
+`fix`, and an `example` request), `test` (nothing wasted, one thing worth a test), `none_needed` (every request
+judged, nothing to change) or `not_determined` (`gaps` says what the report could not judge). `covers` says what the
+findings cover: the window, the times of the first and last request, the models, and the dates of the price tables.
+It does not say which work the requests were.
+
 ### `GET /api/v1/prices`
 The dated price table behind the dollar metrics, and the files it came from.
 
