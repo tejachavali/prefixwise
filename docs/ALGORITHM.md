@@ -477,7 +477,8 @@ and nothing is cached until the markers are there too.
 | Rule (in order) | Verdict |
 |---|---|
 | The cache served all of `R` | `none`, except on Anthropic when the cache served everything the previous turn held and a stable part of that turn, at least the minimum cacheable size, lay after its last breakpoint and was sent uncached again: `breakpoint_misplaced` |
-| A prompt-affecting parameter changed (thinking, tool choice, reasoning, output format, chat-template arguments, LoRA adapter, multimodal processing options, RAG documents) | `param_rendered` |
+| A prompt-affecting parameter changed (thinking, tool choice, reasoning, output format, chat-template arguments, LoRA adapter, multimodal processing options, RAG documents), the entry's age exceeds the cache TTL and nothing was read | `ttl_expired`: the entry was gone; the parameter cost nothing more and is kept as a secondary cause (as a changed block is, 2.2) |
+| Otherwise, a prompt-affecting parameter changed (thinking, tool choice, reasoning, output format, chat-template arguments, LoRA adapter, multimodal processing options, RAG documents) | `param_rendered` |
 | Below the provider's minimum cacheable length | `below_min_prefix` |
 | Anthropic with no `cache_control` anywhere, the entry's age past 1 hour (the longest a marker can ask for, whatever lifetime the edge recorded for the request: with no marker that is only the 5-minute default), and nothing read | `ttl_expired`: no marker would have kept it; `breakpoint_misplaced` is kept as a secondary cause |
 | A breakpoint after a volatile block (a fact the classifier has a rule for, but the proxy never sets today), the entry's age past the request's own TTL, and nothing read | `ttl_expired`, likewise |

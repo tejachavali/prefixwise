@@ -947,6 +947,15 @@ def classify(prev: RequestSnapshot | None, curr: RequestSnapshot,
         changed = sorted(set(prev.params) ^ set(curr.params) |
                          {k for k in prev.params.keys() & curr.params.keys() if prev.params[k] != curr.params[k]})
         same = "a new conversation on the same tools and system prompt" if new_conversation else "blocks equal"
+        age, ttl = _age(curr), curr.ttl_seconds
+        if (curr.usage_known and ttl is not None and age is not None and age > ttl
+                and curr.prompt_tokens > 0 and curr.cached_tokens == 0):
+            # The entry had expired before this request: nothing was reusable, whatever parameter
+            # changed (weighed as a changed block is above). The change stays a secondary cause.
+            return Classification(MissCause.TTL_EXPIRED, True,
+                                  f"{_since(curr)} exceeds the cache TTL {ttl:.0f}s and nothing was read; "
+                                  f"the change of prompt-affecting params {changed} after it cost nothing more",
+                                  secondary + [MissCause.PARAM_RENDERED], native_reason, score=False)
         return Classification(MissCause.PARAM_RENDERED, None,
                               f"{same}; prompt-affecting params changed: {changed}",
                               secondary, native_reason)
