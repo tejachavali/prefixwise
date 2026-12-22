@@ -292,7 +292,9 @@ first rule that fires wins; later ones are kept as secondary causes. In order:
    change cost nothing: `none`). The change is kept as a secondary cause either way. A change that
    broke reuse part-way is priced for the part it cost: the reusable prefix minus what was read,
    never the whole prompt.
-3. **Prompt unchanged:** `param_rendered` (a parameter that renders into the prompt changed),
+3. **Prompt unchanged:** `param_rendered` (a parameter that renders into the prompt changed;
+   `ttl_expired`, with the parameter kept as a secondary cause, when nothing was read and the
+   entry was older than the cache's TTL),
    `below_min_prefix`, `breakpoint_misplaced` (Anthropic with no breakpoint, one after
    volatile content, or one left early while the stable prompt grew past it: the cache serves
    all it holds and the stable tail is paid uncached every turn). With no breakpoint at all and
