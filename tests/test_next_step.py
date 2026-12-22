@@ -55,7 +55,7 @@ def test_the_costliest_cause_comes_first_with_its_request_and_fix(tmp_path):
     assert (first["status"], first["cause"], first["ranked_by"], first["others"]) == (CHANGE, "tool_reserialize", "cost", 1)
     assert first["example"] == {"request_id": "r-tool_reserialize-6.0", "session_id": "s", "first_changed": "tools[2]"}
     text = render_first(first, rerun_steps(first))
-    assert "same order" in text and "--fix canonical_tools" in text and "passed a replay" in text
+    assert "same order" in text and "--fix canonical_tools" in text and "46 to 45 of 60 on Qwen" in text
     assert "has not been measured on your work" in text
     assert "prefixwise check" in text
 
@@ -92,6 +92,69 @@ def test_a_server_without_cached_counts_is_not_healthy(tmp_path):
 def test_nothing_but_first_requests_shows_nothing(tmp_path):
     first = _found(tmp_path, [_row("first_write", at=1.0), _row("first_write", at=2.0, session_id="t")])["first"]
     assert first["status"] == NOT_DETERMINED and "first of its conversation" in first["gaps"][0]
+
+
+@pytest.mark.parametrize("cause", ["first_write", "model_switch", "evicted"])
+def test_a_missing_cached_count_withholds_no_change_needed_whatever_the_cause(tmp_path, cause):
+    from prefixwise.classifier import NO_CACHED_COUNT
+    f = _found(tmp_path, HEALTHY * 9 + [_row(cause, at=9.0, evidence=f"why; {NO_CACHED_COUNT}")])
+    assert f["cached_count_missing"] == 1 and f["first"]["status"] == NOT_DETERMINED
+    assert f["first"]["gaps"] == ["1 request came back without a cached-token count."]
+    c = compare(f, f)
+    assert c["before"]["cache_hit_rate"] is None
+
+
+def test_the_collector_marks_a_missing_count_on_a_first_write(tmp_path):
+    from prefixwise.classifier import NO_CACHED_COUNT
+    from prefixwise.collector import Collector
+    from prefixwise.pricing import PriceTable
+    from prefixwise.records import TurnRecord
+    for name, usage, marked in (("no", {"prompt_tokens": 3000, "completion_tokens": 1}, True),
+                                ("yes", {"prompt_tokens": 3000, "completion_tokens": 1,
+                                         "prompt_tokens_details": {"cached_tokens": 0}}, False)):
+        led = Ledger(str(tmp_path / f"{name}.db"))
+        _, entry = Collector(led, PriceTable.load()).ingest(TurnRecord(
+            provider="openai", api="chat", model="m", session_id="s", agent_id="a", request_id="r", usage=usage))
+        assert (NO_CACHED_COUNT in entry.evidence) is marked
+        f = findings(led)
+        assert [e["cause"] for e in f["expected"]] == ["first_write"]
+        assert (f["cached_count_missing"] == 1) is marked
+
+
+def test_more_cached_tokens_than_the_prompt_had_is_not_healthy(tmp_path):
+    f = _found(tmp_path, HEALTHY + [_row("none", at=9.0, cached=2001)])
+    assert f["impossible_counts"] == 1 and f["first"]["status"] == NOT_DETERMINED
+
+
+def test_first_requests_and_model_switches_alone_show_nothing(tmp_path):
+    first = _found(tmp_path, [_row("first_write", at=1.0), _row("model_switch", at=2.0, legit=True)])["first"]
+    assert first["status"] == NOT_DETERMINED and "on its model" in first["gaps"][0]
+
+
+def test_every_list_puts_the_same_cause_first(tmp_path):
+    from prefixwise.findings import render, render_share
+    led = _ledger(tmp_path / "l.db", HEALTHY + [_row("history_edit", 9000, 0.001, at=4.0, legit=False),
+                                                _row("tool_reserialize", 1000, 0.004, at=5.0, legit=False)])
+    f = findings(led)
+    assert f["first"]["cause"] == "tool_reserialize" and f["waste"][0]["cause"] == "history_edit"  # (JSON: by tokens)
+    tools = f["waste"][1]["what"]
+    assert f"1. {tools.capitalize()}" in render(f) and tools in render_share(f)
+    page = render_html(led)
+    assert page.index("<code>tool_reserialize</code>") < page.index("<code>history_edit</code>")
+    assert "Ranked by cost." in page
+
+
+def test_avoidable_dollars_on_some_of_the_requests_say_so(tmp_path):
+    from prefixwise.findings import render, render_share
+    led = _ledger(tmp_path / "l.db", HEALTHY + [_row("history_edit", 900, 0.001, at=4.0, legit=False),
+                                                _row("history_edit", 900, None, at=5.0, legit=False)])
+    f = findings(led)
+    assert f["summary"]["requests_priced"] == f["summary"]["requests"]  # each has a cost, one has no avoidable cost
+    said = "on the 1 of 2 priced"
+    assert said in render(f) and said in render_share(f) and render_html(led).count(said) >= 2
+    c = compare(f, f)
+    assert c["before"]["avoidable_cost_usd"] is None and c["before"]["cost_usd"] is not None
+    assert "avoidable cost is shown only" in " ".join(c["notes"])
 
 
 def test_an_empty_ledger_is_not_healthy(tmp_path):
@@ -168,8 +231,30 @@ def test_a_rerun_that_cannot_rule_the_cause_out_is_not_determined(tmp_path):
 
 
 def test_an_empty_rerun_is_not_a_fix(tmp_path):
-    c = compare(_found(tmp_path, BROKEN), findings(Ledger(str(tmp_path / "e.db"))))
-    assert c["first"]["result"] == NOT_DETERMINED
+    before, empty = _found(tmp_path, BROKEN), Ledger(str(tmp_path / "e.db"))
+    assert compare(before, findings(empty))["first"]["result"] == NOT_DETERMINED
+    page = render_html(empty, before=("before.json", before))
+    assert "Workload match: unknown." in page and "cannot rule it out" in page and "No requests yet" in page
+
+
+def test_a_test_is_checked_on_the_rerun_too(tmp_path):
+    start = _row("first_write", at=4.0, detail="volatile_prefix_at_start", legit=True)
+    before = _found(tmp_path, HEALTHY + [start])
+    assert before["first"]["status"] == TEST
+    same = compare(before, _found(tmp_path, _later(HEALTHY + [start]), "same.db"))["first"]
+    assert (same["kind"], same["result"], same["after"]) == (TEST, STILL_PRESENT, {"requests": 1})
+    gone = compare(before, _found(tmp_path, _later(HEALTHY), "gone.db"))
+    assert gone["first"]["result"] == NOT_PRESENT and "Not in the second report" in render_compare(gone)
+    blind = _found(tmp_path, _later(HEALTHY + [_row("unknown", at=9.0, evidence="no idea")]), "blind.db")
+    assert compare(before, blind)["first"]["result"] == NOT_DETERMINED
+
+
+def test_uncached_instructions_have_their_own_rows(tmp_path):
+    f = _found(tmp_path, HEALTHY + [_row("none", at=4.0, instructions_uncached_tokens=700,
+                                         instructions_uncached_cost=0.01)])
+    text = render_compare(compare(f, _found(tmp_path, _later(HEALTHY), "after.db")))
+    row = next(line for line in text.split("\n") if "uncached instructions, tokens" in line)
+    assert row.split()[-2:] == ["700", "0"]
 
 
 def test_a_new_cause_in_the_second_report_is_named(tmp_path):
@@ -207,6 +292,12 @@ def test_cost_per_successful_task_is_shown_when_outcomes_are(tmp_path):
     f = findings(led)
     text = render_compare(compare(f, f))
     assert "cost per successful task" in text and "1 of 1" in text and "outcomes are missing" not in text
+    # Part of the task is outside the window, and another has no outcome.
+    led.record(LedgerEntry(**{**BROKEN[0][0].__dict__, "task_id": "U", "request_id": "u"}), at=5.0)
+    c = compare(f, findings(led, since=2.5))
+    assert (c["after"]["tasks_cut"], c["after"]["tasks_unresolved"]) == (1, 1)
+    assert c["after"]["cost_per_successful_task_usd"] is None and c["before"]["cost_per_successful_task_usd"]
+    assert "outside its time window" in " ".join(c["notes"]) and "no outcome yet" in " ".join(c["notes"])
 
 
 # -- the saved file -----------------------------------------------------------------------
@@ -223,6 +314,17 @@ def test_cost_per_successful_task_is_shown_when_outcomes_are(tmp_path):
     lambda d: d["findings"].__setitem__("instructions_uncached", [{}]),
     lambda d: d["findings"].__setitem__("tasks", {"resolved": "1"}),
     lambda d: d["findings"].__setitem__("covers", {"models": "m"}),
+    lambda d: d["findings"]["summary"].__setitem__("cached_tokens", 10 ** 9),
+    lambda d: d["findings"]["summary"].__setitem__("cache_hit_rate", 7.0),
+    lambda d: d["findings"]["summary"].__setitem__("cache_hit_rate", 0.01),
+    lambda d: d["findings"]["summary"].__setitem__("requests_priced", 99),
+    lambda d: d["findings"]["summary"].__setitem__("cost_usd", 10 ** 400),
+    lambda d: d["findings"]["summary"].__setitem__("avoidable_cost_usd", -1),
+    lambda d: d["findings"]["waste"][0].__setitem__("requests", 99),
+    lambda d: d["findings"]["waste"][0].__setitem__("requests_avoidable_priced", 99),
+    lambda d: d["findings"].__setitem__("impossible_counts", "1"),
+    lambda d: d["findings"].__setitem__("tasks", {"resolved": 1, "successful": 2, "unresolved": 0, "tasks_cut": 0}),
+    lambda d: d["findings"]["covers"].__setitem__("first_request_at", 9e9),
 ])
 def test_a_malformed_report_is_refused(tmp_path, change):
     data = {"findings": _found(tmp_path, BROKEN)}
@@ -230,6 +332,17 @@ def test_a_malformed_report_is_refused(tmp_path, change):
     path = tmp_path / "before.json"
     path.write_text(json.dumps(data))
     with pytest.raises(ReportError):
+        load_report(str(path))
+
+
+@pytest.mark.parametrize("change", [lambda f: f["expected"][0].__setitem__("details", 5),
+                                    lambda f: f.__setitem__("ttl", [{"pays": True}])])
+def test_a_part_only_a_comparison_reads_is_refused_when_malformed(tmp_path, change):
+    f = _found(tmp_path, HEALTHY)
+    change(f)
+    path = tmp_path / "before.json"
+    path.write_text(json.dumps({"findings": f}))
+    with pytest.raises(ReportError, match="malformed"):
         load_report(str(path))
 
 
@@ -249,6 +362,30 @@ def test_the_command_from_the_first_report_to_the_check(tmp_path, capsys):
     main(["report", "--ledger", path, "--since", "100", "--before", str(before), "--json"])
     c = json.loads(capsys.readouterr().out)
     assert c["first"]["result"] == NOT_PRESENT and c["next"]["status"] == NONE_NEEDED
+
+
+def test_the_saved_report_covers_what_was_on_screen(tmp_path, capsys):
+    """The printed command names the window in unix seconds, both ends, and gives back the same findings."""
+    path = str(tmp_path / "l.db")
+    _ledger(path, BROKEN + _later(BROKEN))
+    assert main(["report", "--ledger", path, "--since", "2", "--until", "50"]) == 0
+    out = capsys.readouterr().out
+    assert f"--ledger {path} --since 2.0 --until 50.0 --json > before.json" in out
+    assert main(["report", "--ledger", path, "--since", "2.0", "--until", "50.0", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["findings"]["summary"]["requests"] == data["summary"]["requests"] == 3
+    assert main(["report", "--ledger", path, "--since", "24h"]) == 0
+    assert "No requests since 24h" in capsys.readouterr().out
+    assert main(["report", "--ledger", path, "--until", "0.5"]) == 0
+    assert "No requests until 0.5" in capsys.readouterr().out
+    assert main(["report", "--ledger", path, "--session", "s", "--until", "50"]) == 2
+    page = render_html(Ledger(path), since=2.0, until=50.0, since_label="2", until_label="50")
+    assert "since 2 until 50, generated" in page and "--since 2.0 --until 50.0 --json" in page
+
+
+def test_the_noted_time_is_after_every_old_request():
+    steps = rerun_steps({"status": CHANGE, "cause": "history_edit"})
+    assert steps[1][1] == "sleep 1; START=$(date +%s)"  # date rounds down: without the wait the same second is kept
 
 
 def test_refusals(tmp_path, capsys):

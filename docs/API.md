@@ -89,7 +89,10 @@ explanation and the fix for each, expected misses, and failures. `since`/`until`
 `fix`, and an `example` request), `test` (nothing wasted, one thing worth a test), `none_needed` (every request
 judged, nothing to change) or `not_determined` (`gaps` says what the report could not judge). `covers` says what the
 findings cover: the window, the times of the first and last request, the models, and the dates of the price tables.
-It does not say which work the requests were.
+It does not say which work the requests were. `cached_count_missing` counts the answered requests whose usage had no
+cached-token count, whatever their cause (on rows recorded before this was kept, only those with no other cause), and
+`impossible_counts` those with more cached tokens than prompt tokens. Either one rules out `none_needed`. `waste` is
+ordered by tokens; `first.ranked_by` says whether the decision was made by `cost` or by `tokens`.
 
 ### `GET /api/v1/prices`
 The dated price table behind the dollar metrics, and the files it came from.

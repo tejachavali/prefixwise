@@ -49,20 +49,23 @@ def _script_json(data) -> str:
     return text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
 
 
-def report_data(led, since: float | None, prices, limit: int = 20) -> dict:
+def report_data(led, since: float | None, prices, limit: int = 20, until: float | None = None) -> dict:
     """What `prefixwise report --json` prints, for the same ledger, window, prices and --limit."""
     from .findings import findings
 
-    return {"findings": findings(led, since=since, prices=prices), "summary": led.summary(since=since),
-            "by": "cause", "rows": led.rollup("cause", since=since)[:limit]}
+    return {"findings": findings(led, since=since, until=until, prices=prices),
+            "summary": led.summary(since=since, until=until),
+            "by": "cause", "rows": led.rollup("cause", since=since, until=until)[:limit]}
 
 
-def _sessions(led, since: float | None, limit: int = TOP_SESSIONS) -> list[tuple[dict, list[dict]]]:
+def _sessions(led, since: float | None, limit: int = TOP_SESSIONS,
+              until: float | None = None) -> list[tuple[dict, list[dict]]]:
     """The costliest sessions (avoidable dollars, then avoidable tokens, then cost), each with its turns."""
-    rows = [r for r in led.rollup("session_id", since=since) if r.get("session_id") is not None]
+    rows = [r for r in led.rollup("session_id", since=since, until=until) if r.get("session_id") is not None]
     rows.sort(key=lambda r: (r.get("avoidable_cost") or 0, r.get("avoidable_tokens") or 0, r.get("cost") or 0,
                              r.get("requests") or 0), reverse=True)
-    return [(r, led.turns(r["session_id"], since=since)) for r in rows[:limit]]
+    return [(r, [t for t in led.turns(r["session_id"], since=since)
+                 if until is None or (t["recorded_at"] is not None and t["recorded_at"] < until)]) for r in rows[:limit]]
 
 
 def _n(count, word: str) -> str:
@@ -87,7 +90,7 @@ def _bound(s: dict) -> tuple[dict, bool]:
 
 
 def _summary(f: dict) -> str:
-    from .findings import from_to, share_pct
+    from .findings import _priced_note, avoidable_priced, from_to, share_pct
 
     s = f["summary"]
     bound, whole = _bound(s)
@@ -107,7 +110,8 @@ def _summary(f: dict) -> str:
         priced = "" if s["requests_priced"] == s.get("requests") else \
             f"{_int(s['requests_priced'])} of {_int(s.get('requests'))} requests priced"
         tiles += [_tile("Cost", _usd(s.get("cost_usd")), priced),
-                  _tile("Avoidable cost", ("at most " if whole else "") + _usd(s.get("avoidable_cost_usd")))]
+                  _tile("Avoidable cost", ("at most " if whole else "") + _usd(s.get("avoidable_cost_usd")),
+                        _priced_note(*(avoidable_priced(f) or (None, None))).strip())]
     return '<section><div class="tiles">' + "".join(tiles) + "</div></section>"
 
 
@@ -213,10 +217,10 @@ def _waits(f: dict) -> str:
 
 
 def _causes(f: dict, command: str = "serve") -> str:
-    from .findings import DETAIL_FIX, expected_details
+    from .findings import DETAIL_FIX, _priced_note, expected_details, ranked
     from .fixes import FIX_WHERE
 
-    waste, expected = f.get("waste") or [], f.get("expected") or []
+    waste, expected = ranked(f), f.get("expected") or []
     s = f["summary"]
     if not waste and not expected:
         return f"<section><h2>Why the cache missed</h2><p>{_e(_no_waste(f))}</p></section>" if s.get("requests") else ""
@@ -224,7 +228,7 @@ def _causes(f: dict, command: str = "serve") -> str:
     out = ['<section><h2>Why the cache missed</h2>']
     if waste:
         out.append('<p class="muted">Avoidable: a change on the client\'s side broke the cached prefix. '
-                   "Ranked by the tokens it cost.</p>")
+                   f"Ranked by {'cost' if f['first'].get('ranked_by') == 'cost' else 'the tokens it cost'}.</p>")
         bound, whole = _bound(s)
         if bound.get("requests"):
             part = "All" if whole else f"{_int(bound.get('tokens'))} tokens"
@@ -236,7 +240,8 @@ def _causes(f: dict, command: str = "serve") -> str:
             out.append('<div class="cause">'
                        f'<div class="row"><code>{_e(c["cause"])}</code><span>{_n(c.get("requests"), "request")}, '
                        f'<b>{_int(c.get("avoidable_tokens"))}</b> avoidable tokens, '
-                       f'<b>{_usd(c.get("avoidable_cost_usd"))}</b></span></div>'
+                       f'<b>{_usd(c.get("avoidable_cost_usd"))}</b>'
+                       f'{_priced_note(c.get("requests_avoidable_priced"), c.get("requests_avoidable"))}</span></div>'
                        + _bar((c.get("avoidable_tokens") or 0) / top, "waste")
                        + f'<p>{_e(c.get("what"))}.</p>'
                        + (f'<p class="fix"><b>Fix</b>: {_e(c.get("fix"))}</p>' if c.get("fix") else "")
@@ -352,16 +357,17 @@ font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 
 
 def render(led, *, since: float | None = None, since_label: str | None = None, prices=None,
-           generated: float | None = None, limit: int = 20, command: str = "prefixwise report", before=None) -> str:
+           generated: float | None = None, limit: int = 20, until: float | None = None, until_label: str | None = None,
+           command: str = "prefixwise report", before=None) -> str:
     """The page, as text. `command` is the report command for this ledger, for the rerun steps; `before`, a
     (name, findings) pair from a saved report (next_step.load_report), adds the comparison."""
     from . import __version__
     from .findings import render as render_text
 
-    data = report_data(led, since, prices, limit)
+    data = report_data(led, since, prices, limit, until)
     f = data["findings"]
     s = f["summary"]
-    window = f"since {since_label}" if since_label else "the whole ledger"
+    window = " ".join(f"{k} {v}" for k, v in (("since", since_label), ("until", until_label)) if v) or "the whole ledger"
     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(generated if generated is not None else time.time()))
     head = (f"<title>Prefixwise report</title><style>{_CSS}</style>"
             # The numbers, as `report --json` prints them. Every <, > and & is a JSON escape, so no value from
@@ -370,20 +376,21 @@ def render(led, *, since: float | None = None, since_label: str | None = None, p
             '<script type="application/json" id="prefixwise-report">' + _script_json(data) + "</script>")
     body = [f'<main><h1>Prefixwise report</h1><p class="muted">{_e(window)}, generated {_e(when)} by '
             f"Prefixwise {_e(__version__)}. Hashes, counts and verdicts only: no prompt text.</p>"]
+    if before:
+        from .next_step import compare
+        body += [_compare(compare(before[1], f, before[0], window)), _first(f["first"], [], "What to change next")]
     if not (s.get("requests") or s.get("requests_failed")):
         body.append("<section><h2>No requests yet</h2><p>"
-                    + ("Nothing was recorded in this window. Widen or drop <code>--since</code>."
+                    + ("Nothing was recorded in this window. Widen or drop <code>--since</code> and <code>--until</code>."
                        if since is not None else
                        "Run an agent through Prefixwise first (<code>prefixwise run -- &lt;your agent&gt;</code>, "
                        "or <code>prefixwise serve</code>), or try <code>prefixwise demo</code>.")
                     + "</p></section>")
     else:
-        from .next_step import compare, rerun_steps
-        if before:
-            body += [_compare(compare(before[1], f, before[0], window)), _first(f["first"], [], "What to change next")]
-        else:
-            body.append(_first(f["first"], rerun_steps(f["first"], command, since_label)))
-        body += [_summary(f), _bill(f), _causes(f), _session_section(_sessions(led, since))]
+        if not before:
+            from .next_step import rerun_steps
+            body.append(_first(f["first"], rerun_steps(f["first"], command, since, until)))
+        body += [_summary(f), _bill(f), _causes(f), _session_section(_sessions(led, since, until=until))]
         body.append("<section><details><summary>The same report as text (<code>prefixwise report</code>)</summary>"
                     f"<pre>{_e(render_text(f))}</pre></details></section>")
     body.append("</main>")

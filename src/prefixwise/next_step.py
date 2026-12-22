@@ -15,13 +15,13 @@ answer. Hashes, counts, ids and Prefixwise's own words only, never prompt text.
 from __future__ import annotations
 
 import json
-import math
 import time
 
 from .fixes import FINDING_ADVICE, FIX_STATUS
 
 CHANGE, TEST, NONE_NEEDED, NOT_DETERMINED = "change", "test", "none_needed", "not_determined"
 MATCH_UNKNOWN = "unknown"
+OVERHANG = "rebuild_overhang"  # what a test tracks when it is not a cause (_seen)
 STILL_PRESENT, NOT_PRESENT = "still_present", "not_present"
 
 # The fix in one plain sentence. The report's list of causes gives the full advice (fixes.FIX_ADVICE).
@@ -48,11 +48,12 @@ class ReportError(ValueError):
 
 
 def _count(v) -> bool:
-    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 2 ** 63
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10 ** 15
 
 
 def _number(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """A plain number of a size a report can hold (an integer of 500 digits is not one)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and -1e15 < v < 1e15
 
 
 def _req(n: int) -> str:
@@ -75,8 +76,10 @@ def gaps(f: dict) -> list[str]:
     requests = s.get("requests") or 0
     if not requests:
         return ["No request in this report got a verdict."]
-    if n := f.get("cache_not_reported"):
+    if n := max(f.get("cached_count_missing") or 0, f.get("cache_not_reported") or 0):
         out.append(f"{_req(n)} came back without a cached-token count.")
+    if n := f.get("impossible_counts"):
+        out.append(f"{_req(n)} reported more cached tokens than the prompt had.")
     if n := f.get("no_usage_requests"):
         out.append(f"{_req(n)} came back without usage.")
     if n := f.get("shed_under_load"):
@@ -88,9 +91,10 @@ def gaps(f: dict) -> list[str]:
         out.append(f"The cause was not determined for {_req(unknown)}.")
     if not f["waste"] and s.get("avoidable_tokens"):
         out.append("The totals count avoidable tokens and no cause is listed for them.")
-    first = sum(e.get("requests") or 0 for e in f["expected"] if e.get("cause") == "first_write")
+    # (check._NOT_ELIGIBLE: neither has an earlier turn on its model)
+    first = sum(e.get("requests") or 0 for e in f["expected"] if e.get("cause") in ("first_write", "model_switch"))
     if first >= requests:
-        out.append("Every request was the first of its conversation, so none had anything to reuse yet.")
+        out.append("Every request was the first of its conversation on its model, so none had anything to reuse yet.")
     return out
 
 
@@ -127,33 +131,46 @@ def _largest(f: dict) -> dict | None:
     return {"ranked_by": by, "others": len(changes) - 1, **max(changes, key=key)}
 
 
+def _seen(f: dict, tracks: list) -> int:
+    """How many requests show what a test is about: [cause, detail or None], or the overhang."""
+    cause, detail = tracks
+    if cause == OVERHANG:
+        return sum(1 for c in f.get("history_edits") or [] if c.get("overhang_tokens") and c.get("fix"))
+    rows = [r for r in f["waste"] + f["expected"] if r["cause"] == cause]
+    if detail is None:
+        return sum(r["requests"] for r in rows)
+    return sum(d["requests"] for r in rows for d in r.get("details") or [] if d["detail"] == detail)
+
+
 def _tests(f: dict) -> dict | None:
-    """Nothing was wasted, but one thing is worth a test: the first of these that applies."""
+    """Nothing was wasted, but one thing is worth a test: the first of these that applies. `tracks` is what a
+    rerun is checked for."""
     from .findings import DETAIL_FIX, _expiry_note
 
     for t in f.get("ttl") or []:
         if t.get("pays"):
-            return {"cause": "ttl_expired",
+            return {"cause": "ttl_expired", "tracks": ["ttl_expired", None],
                     "what": f"{_req(t['misses'])} on {t['model']} missed because the 5-minute cache had expired",
                     "fix": f"Test the 1-hour cache (cache_control ttl \"1h\"). It would save at most "
                            f"{_usd(t['saved_at_most_usd'])} and add {_usd(t['extra_write_cost_usd'])} in cache writes."}
     for e in f["expected"]:
         for d in e.get("details") or []:
             if isinstance(d, dict) and d.get("detail") in DETAIL_FIX:
-                return {"cause": e["cause"], "what": f"{_req(d['requests'])}: {d['what']}",
-                        "fix": DETAIL_FIX[d["detail"]]}
+                return {"cause": e["cause"], "tracks": [e["cause"], d["detail"]],
+                        "what": f"{_req(d['requests'])}: {d['what']}", "fix": DETAIL_FIX[d["detail"]]}
     over = [c for c in f.get("history_edits") or [] if c.get("overhang_tokens") and c.get("fix")]
     if over:
-        return {"cause": over[0]["cause"], "what": f"compacting the conversation rewrote unchanged tokens before the "
-                                                   f"change on {_req(len(over))}",
+        return {"cause": over[0]["cause"], "tracks": [OVERHANG, None],
+                "what": f"compacting the conversation rewrote unchanged tokens before the change on {_req(len(over))}",
                 "fix": FINDING_ADVICE["rebuild_overhang"]["fix"]}
     if _expiry_note(f, f["summary"]):
-        return {"cause": "ttl_expired", "what": "the cache expired between turns often enough to be a tenth of the bill "
-                                                "or more",
+        return {"cause": "ttl_expired", "tracks": ["ttl_expired", None],
+                "what": "the cache expired between turns often enough to be a tenth of the bill or more",
                 "fix": "See what the conversations were waiting on (below) and shorten that wait, or keep the cache longer."}
     for e in f["expected"]:
         if e["cause"] in _OUTSIDE and (e.get("requests") or 0) >= _OUTSIDE_SHARE * f["summary"]["requests"]:
-            return {"cause": e["cause"], "what": f"{_req(e['requests'])}: {e['what']}", "fix": _OUTSIDE[e["cause"]]}
+            return {"cause": e["cause"], "tracks": [e["cause"], None], "what": f"{_req(e['requests'])}: {e['what']}",
+                    "fix": _OUTSIDE[e["cause"]]}
     return None
 
 
@@ -178,16 +195,19 @@ def first_change(f: dict) -> dict:
     return {**out, "status": NONE_NEEDED}
 
 
-def rerun_steps(first: dict, report: str = "prefixwise report", since: str | None = None,
+def rerun_steps(first: dict, report: str = "prefixwise report", since: float | None = None, until: float | None = None,
                 rerun: str = "Run the same work again, the same way.") -> list[tuple[str, str | None]]:
     """How to check the change on a rerun: (what to do, the command or None). `report` is the command that
-    reads this ledger; `since`, the window of the report being saved."""
+    reads this ledger; `since` and `until`, the window of the report being saved, in unix seconds: a duration
+    (24h) would name another window by the time the command is run."""
     if first["status"] not in (CHANGE, TEST):
         return []
     from .check import DEFAULT_FAIL_ON
 
-    steps = [("Save this report.", f"{report}{f' --since {since}' if since else ''} --json > before.json"),
-             ("Make the change, then note the time.", "START=$(date +%s)"),
+    window = "".join(f" --{k} {v!r}" for k, v in (("since", since), ("until", until)) if v is not None)
+    steps = [("Save this report.", f"{report}{window} --json > before.json"),
+             # date gives whole seconds, rounded down: a second's wait puts it after every request made so far.
+             ("Make the change, then note the time.", "sleep 1; START=$(date +%s)"),
              (rerun, None),
              ("Compare. --since keeps the old misses out of the new report.",
               f'{report} --since "$START" --before before.json')]
@@ -201,8 +221,7 @@ def evidence_line(first: dict) -> str | None:
     if first["status"] != CHANGE:
         return None
     if first.get("fix_status") == "proven" and first.get("proxy_fix") in FIX_STATUS:
-        return ("this fix passed a replay against live models, with task success flat. It has not been measured on "
-                "your work: the rerun does that.")
+        return f"{FIX_STATUS[first['proxy_fix']]['plain']} It has not been measured on your work: the rerun does that."
     return "advice that follows from the cause, not a measured result. The rerun shows whether it helps."
 
 
@@ -299,6 +318,10 @@ def load_report(path: str) -> dict:
     f = data.get("findings") if isinstance(data, dict) else None
     if problem := _problem(f):
         raise ReportError(f"{path} is not a report this version can compare: {problem}. {make}")
+    try:  # the parts only a comparison reads (details, ttl, history edits): one dry run finds any of the wrong shape
+        render_compare(compare(f, f))
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
+        raise ReportError(f"{path} is not a report this version can compare: part of it is malformed. {make}") from None
     return f
 
 
@@ -312,12 +335,25 @@ def _problem(f) -> str | None:
         # An empty ledger sums to null.
         if not (_count(s.get(k)) or (s.get(k) is None and k in s and not s.get("requests"))):
             return f"{k} is missing or malformed"
+    requests = s["requests"] or 0
+    if (s["cached_tokens"] or 0) > (s["prompt_tokens"] or 0):
+        return "it has more cached tokens than prompt tokens"
+    if (s["avoidable_tokens"] or 0) > (s["prompt_tokens"] or 0):
+        return "it has more avoidable tokens than prompt tokens"
+    if (s["requests_priced"] or 0) > requests:
+        return "it has more priced requests than requests"
     for k in _COVERAGE_COUNTS:
         if not _count(f.get(k)):
             return f"{k} is missing or malformed"
-    for k in ("cost_usd", "avoidable_cost_usd", "cache_hit_rate"):
-        if s.get(k) is not None and not _number(s[k]):
+    for k in ("cached_count_missing", "impossible_counts"):  # (not in a report from before they were counted)
+        if k in f and not _count(f[k]):
             return f"{k} is malformed"
+    for k in ("cost_usd", "avoidable_cost_usd", "cache_hit_rate"):
+        if s.get(k) is not None and not (_number(s[k]) and s[k] >= 0):
+            return f"{k} is malformed"
+    if s.get("cache_hit_rate") is not None and not (
+            s["prompt_tokens"] and abs(s["cache_hit_rate"] - (s["cached_tokens"] or 0) / s["prompt_tokens"]) < 1e-6):
+        return "cache_hit_rate does not match its token counts"
     for k in ("waste", "expected", "unexplained"):
         rows = f.get(k)
         if not isinstance(rows, list) or not all(
@@ -326,13 +362,20 @@ def _problem(f) -> str | None:
             return f"{k} is missing or malformed"
         if any(r.get("avoidable_cost_usd") is not None and not _number(r["avoidable_cost_usd"]) for r in rows):
             return f"{k} is malformed"
+        if sum(r["requests"] for r in rows) > requests:
+            return f"{k} counts more requests than there were"
+        for r in rows:
+            n, priced = r.get("requests_avoidable"), r.get("requests_avoidable_priced")
+            if (n, priced) != (None, None) and not (_count(n) and _count(priced) and priced <= n <= r["requests"]):
+                return f"{k} is malformed"
     found = f.get("instructions_uncached", [])
     if not isinstance(found, list) or not all(
             isinstance(r, dict) and _count(r.get("requests")) and _count(r.get("tokens"))
             and (r.get("cost_usd") is None or _number(r["cost_usd"])) for r in found):
         return "instructions_uncached is malformed"
     t = f.get("tasks")
-    if t is not None and not (isinstance(t, dict) and all(_count(t.get(k)) for k in ("resolved", "successful"))
+    if t is not None and not (isinstance(t, dict) and all(_count(t.get(k)) for k in (
+            "resolved", "successful", "unresolved", "tasks_cut")) and t["successful"] <= t["resolved"]
                               and (t.get("cost_per_successful_usd") is None or _number(t["cost_per_successful_usd"]))):
         return "tasks is malformed"
     c = f.get("covers")
@@ -341,24 +384,39 @@ def _problem(f) -> str | None:
                               and all(isinstance(c.get(k), list) and all(isinstance(x, str) for x in c[k])
                                       for k in ("models", "prices_as_of"))):
         return "covers is malformed"
+    if c and None not in (c.get("first_request_at"), c.get("last_request_at")) and \
+            c["first_request_at"] > c["last_request_at"]:
+        return "its last request is before its first"
     return None
 
 
 def _side(f: dict, label: str) -> dict:
+    from .findings import avoidable_priced
+
     s, t, c = f["summary"], f.get("tasks") or {}, f.get("covers") or {}
     priced = s["requests"] and s["requests_priced"] == s["requests"]
+    # A request can be priced and its avoidable part not (a price file with no cache-read rate).
+    part = avoidable_priced(f)
+    beside = f.get("instructions_uncached") or []
+    beside_priced = all(i.get("cost_usd") is not None and i.get("priced") == i["requests"] for i in beside)
     return {"label": label, "first_request_at": c.get("first_request_at"), "last_request_at": c.get("last_request_at"),
             "models": c.get("models"),
             "requests": s["requests"] or 0, "requests_failed": s["requests_failed"] or 0,
             "prompt_tokens": s["prompt_tokens"] or 0,
             # Where some answers carried no count, the share is not known, not lower.
-            "cache_hit_rate": s.get("cache_hit_rate") if not f["cache_not_reported"] else None,
+            "cache_hit_rate": s.get("cache_hit_rate") if not (
+                f["cache_not_reported"] or f.get("cached_count_missing") or f.get("impossible_counts")) else None,
             "avoidable_tokens": s["avoidable_tokens"] or 0,
             # A total over the priced requests alone would read as a cheaper run.
-            "avoidable_cost_usd": s.get("avoidable_cost_usd") if priced else None,
+            "avoidable_cost_usd": s.get("avoidable_cost_usd") if priced and part and part[0] == part[1] else None,
+            # Beside the causes and in none of their totals (findings.instructions_uncached).
+            "instructions_uncached_tokens": sum(i["tokens"] for i in beside),
+            "instructions_uncached_cost_usd": sum(i["cost_usd"] for i in beside) if beside_priced else None,
             "cost_usd": s.get("cost_usd") if priced else None,
             "tasks_resolved": t.get("resolved") or 0, "tasks_successful": t.get("successful") or 0,
-            "cost_per_successful_task_usd": t.get("cost_per_successful_usd")}
+            "tasks_unresolved": t.get("unresolved") or 0, "tasks_cut": t.get("tasks_cut") or 0,
+            # A task that began before the window cost more than is counted here.
+            "cost_per_successful_task_usd": t.get("cost_per_successful_usd") if not t.get("tasks_cut") else None}
 
 
 def _notes(before: dict, after: dict, a: dict, b: dict) -> list[str]:
@@ -376,16 +434,25 @@ def _notes(before: dict, after: dict, a: dict, b: dict) -> list[str]:
         out.append("The second report is older than the first.")
     elif b0 <= a1:
         out.append("The reports overlap in time. If they come from one ledger, the second still holds old misses: "
-                   "limit it to the rerun with --since.")
+                   "limit it to the rerun, with a --since later than the last request of the first.")
     if a["models"] and b["models"] and set(a["models"]) != set(b["models"]):
         out.append(f"The models differ: {', '.join(a['models'])} before, {', '.join(b['models'])} after.")
     if ca.get("prices_as_of") and cb.get("prices_as_of") and ca["prices_as_of"] != cb["prices_as_of"]:
         out.append("The two were priced from price tables of different dates, so a cost can differ for that alone.")
     if a["cost_usd"] is None or b["cost_usd"] is None:
         out.append("A cost is shown only when every request in the report is priced.")
+    elif a["avoidable_cost_usd"] is None or b["avoidable_cost_usd"] is None:
+        out.append("An avoidable cost is shown only when the report says every avoidable request has one.")
     if not (a["tasks_resolved"] and b["tasks_resolved"]):
         out.append("Task outcomes are missing. A cheaper run that fails is no saving: record them with "
                    "prefixwise task ID --success (or --failure).")
+    for name, x in (("first", a), ("second", b)):
+        if n := x["tasks_cut"]:
+            out.append(f"The {name} report leaves out part of {n:,} task{'' if n == 1 else 's'}, whose other requests are "
+                       "outside its time window, so its cost per successful task is not shown.")
+        if n := x["tasks_unresolved"]:
+            out.append(f"The {name} report has {n:,} task{'' if n == 1 else 's'} with no outcome yet, in none of its "
+                       "task figures.")
     out.append("Neither report records deadlines, so cost per correct task done on time is not shown.")
     return out
 
@@ -394,13 +461,19 @@ def compare(before: dict, after: dict, before_label: str = "before", after_label
     """Two reports' findings side by side. `first.result` says whether the cause to change first in `before` is in
     `after`: `still_present`, `not_present`, or `not_determined` when `after` cannot rule it out."""
     a, b = _side(before, before_label), _side(after, after_label)
-    was, now = _largest(before), first_change(after)
+    was, now = first_change(before), first_change(after)
     left = {c["cause"]: c for c in _changes(after)}
     target = None
-    if was:
+    if was["status"] == TEST:
+        n = _seen(after, was["tracks"])
+        result = STILL_PRESENT if n else NOT_DETERMINED if now["gaps"] else NOT_PRESENT
+        target = {"kind": TEST, "cause": was["cause"], "what": was["what"], "fix": was["fix"], "result": result,
+                  "before": {"requests": _seen(before, was["tracks"])},
+                  "after": {"requests": n} if result != NOT_DETERMINED else None}
+    elif was["status"] == CHANGE:
         found = left.get(was["cause"])
         result = STILL_PRESENT if found else NOT_DETERMINED if now["gaps"] else NOT_PRESENT
-        target = {"cause": was["cause"], "what": was["what"], "fix": was["fix"], "result": result,
+        target = {"kind": CHANGE, "cause": was["cause"], "what": was["what"], "fix": was["fix"], "result": result,
                   "before": {k: was[k] for k in ("requests", "avoidable_tokens", "avoidable_cost_usd")},
                   "after": ({k: found[k] for k in ("requests", "avoidable_tokens", "avoidable_cost_usd")} if found else
                             {"requests": 0, "avoidable_tokens": 0, "avoidable_cost_usd": 0.0})
@@ -435,8 +508,13 @@ def compare_rows(c: dict) -> list[tuple[str, str, str]]:
             ("prompt tokens", *(f"{x['prompt_tokens']:,}" for x in (a, b))),
             ("read from cache", *(pct(x["cache_hit_rate"]) for x in (a, b))),
             ("avoidable tokens", *(f"{x['avoidable_tokens']:,}" for x in (a, b))),
-            ("avoidable cost (estimate)", *(_usd(x["avoidable_cost_usd"]) for x in (a, b))),
-            ("cost (estimate)", *(_usd(x["cost_usd"]) for x in (a, b)))]
+            ("avoidable cost (estimate)", *(_usd(x["avoidable_cost_usd"]) for x in (a, b)))]
+    if a["instructions_uncached_tokens"] or b["instructions_uncached_tokens"]:
+        rows += [("also avoidable: uncached instructions, tokens (estimate)",
+                  *(f"{x['instructions_uncached_tokens']:,}" for x in (a, b))),
+                 ("also avoidable: uncached instructions, cost (estimate)",
+                  *(_usd(x["instructions_uncached_cost_usd"]) for x in (a, b)))]
+    rows.append(("cost (estimate)", *(_usd(x["cost_usd"]) for x in (a, b))))
     if a["requests_failed"] or b["requests_failed"]:
         rows.append(("failed requests", *(f"{x['requests_failed']:,}" for x in (a, b))))
     if a["tasks_resolved"] or b["tasks_resolved"]:
@@ -450,8 +528,9 @@ def result_lines(c: dict) -> list[str]:
     """What the second report says about the cause the first one named."""
     t = c["first"]
     if t is None:
-        return ["The first report named no avoidable cause, so there is no fix to check."]
-    size = lambda x: f"{_req(x['requests'])}, {x['avoidable_tokens']:,.0f} avoidable tokens"  # noqa: E731
+        return ["The first report named nothing to change, so there is no fix to check."]
+    size = lambda x: _req(x["requests"]) + (f", {x['avoidable_tokens']:,.0f} avoidable tokens"  # noqa: E731
+                                            if t["kind"] == CHANGE else "")
     if t["result"] == STILL_PRESENT:
         return [f"Still there: {t['what']}.", f"Before: {size(t['before'])}. After: {size(t['after'])}."]
     if t["result"] == NOT_DETERMINED:

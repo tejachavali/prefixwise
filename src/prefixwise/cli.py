@@ -389,8 +389,12 @@ def cmd_report(args) -> int:
     led = _open_existing_ledger(args)
     try:
         since = api._time(args.since, "--since")
+        until = api._time(getattr(args, "until", None), "--until")
     except api.ApiError as exc:
         print(f"prefixwise: {exc}", file=sys.stderr)
+        return 2
+    if until is not None and (getattr(args, "session", None) or getattr(args, "compare", None)):
+        print("prefixwise: --until cannot be combined with --session or --compare", file=sys.stderr)
         return 2
     from .pricing import PriceTable
     try:
@@ -421,7 +425,7 @@ def cmd_report(args) -> int:
             print(f"prefixwise: --html cannot be combined with {', '.join(clash)}", file=sys.stderr)
             return 2
         return _report_html(led, args.html, since, args.since, table, args.limit, _report_command(args),
-                            (args.before, before) if before else None)
+                            (args.before, before) if before else None, until, args.until)
     if getattr(args, "session", None) and not getattr(args, "compare", None):
         return _report_session(led, args.session, args.json, since)
     if getattr(args, "compare", None):
@@ -431,7 +435,7 @@ def cmd_report(args) -> int:
             print(f"prefixwise: --compare cannot be combined with {', '.join(clash)}", file=sys.stderr)
             return 2
         return _report_compare(led, args.compare, args.json, since, args.since)
-    found = findings(led, since=since, prices=table)
+    found = findings(led, since=since, until=until, prices=table)
     if before:
         from .next_step import compare, render_compare
         c = compare(before, found, args.before, _after_label(args))
@@ -439,28 +443,30 @@ def cmd_report(args) -> int:
         return 0
     detail = args.detail or args.by is not None
     args.by = args.by or "cause"
-    summary = led.summary(since=since)
-    rows = led.rollup(args.by, since=since)[: args.limit]
+    summary = led.summary(since=since, until=until)
+    rows = led.rollup(args.by, since=since, until=until)[: args.limit]
     if args.json:
         print(json.dumps({"findings": found, "summary": summary, "by": args.by, "rows": rows}, indent=2))
         return 0
-    if since is not None and not (found["summary"]["requests"] or found["summary"]["requests_failed"]):
+    window = " ".join(f"{k} {v}" for k, v in (("since", args.since), ("until", args.until)) if v)
+    if window and not (found["summary"]["requests"] or found["summary"]["requests_failed"]):
         everything = findings(led, prices=table)["summary"]
         older = (everything["requests"] or 0) + (everything["requests_failed"] or 0)  # both None on an empty ledger
         if older:  # the filter emptied it: "nothing recorded yet" would be wrong
-            print(f"No requests since {args.since}. The ledger holds {older:,} older "
-                  f"request{'' if older == 1 else 's'}: widen or drop --since to see them.")
+            print(f"No requests {window}. The ledger holds {older:,} {'other' if args.until else 'older'} "
+                  f"request{'' if older == 1 else 's'}: widen or drop {'the window' if args.until else '--since'} "
+                  "to see them.")
             return 0
     if args.share:
-        print(render_share(found, args.since))
+        print(render_share(found, f"{args.since or 'the start'} until {args.until}" if args.until else args.since))
         return 0
     if not detail and (found["summary"]["requests"] or found["summary"]["requests_failed"]):
         from .next_step import render_first, rerun_steps
-        print(render_first(found["first"], rerun_steps(found["first"], _report_command(args), args.since)) + "\n")
+        print(render_first(found["first"], rerun_steps(found["first"], _report_command(args), since, until)) + "\n")
     print(render(found))
     if not detail:
         print("\nDetails: prefixwise report --detail   Fixes: prefixwise fixes   Data: prefixwise export")
-        if _task_count(led, since) >= 2:
+        if _task_count(led, since, until) >= 2:
             print("Per task: prefixwise report --by task_id   Two tasks side by side: prefixwise report --compare TASK TASK")
         return 0
     print()
@@ -531,15 +537,17 @@ def _report_command(args) -> str:
 
 
 def _after_label(args) -> str:
-    return _ledger_path(args) + (f" since {args.since}" if args.since else "")
+    return (_ledger_path(args) + (f" since {args.since}" if args.since else "")
+            + (f" until {args.until}" if args.until else ""))
 
 
 def _report_html(led, out: str, since, since_label, table, limit: int = 20, command: str = "prefixwise report",
-                 before=None) -> int:
+                 before=None, until=None, until_label=None) -> int:
     """`report --html FILE`: the report as one HTML page (prefixwise.html_report)."""
     from .html_report import render
 
-    page = render(led, since=since, since_label=since_label, prices=table, limit=limit, command=command, before=before)
+    page = render(led, since=since, since_label=since_label, prices=table, limit=limit, until=until,
+                  until_label=until_label, command=command, before=before)
     if out == "-":
         sys.stdout.write(page)
         return 0
@@ -560,15 +568,16 @@ def _report_html(led, out: str, since, since_label, table, limit: int = 20, comm
     except OSError as exc:  # a missing folder, no permission: a sentence, not a traceback
         print(f"prefixwise: cannot write {out}: {exc.strerror or exc}", file=sys.stderr)
         return 1
-    requests = led.summary(since=since)["requests"] or 0
+    requests = led.summary(since=since, until=until)["requests"] or 0
     print(f"Wrote {out} ({requests:,} request{'' if requests == 1 else 's'}). Open it in a browser; it holds no "
           "prompt text and fetches nothing.")
     return 0
 
 
-def _task_count(led, since) -> int:
+def _task_count(led, since, until=None) -> int:
     from . import metrics
-    return sum(1 for r in metrics.query(led, ["requests"], by="task", since=since) if r["task"] and r["requests"])
+    return sum(1 for r in metrics.query(led, ["requests"], by="task", since=since, until=until)
+               if r["task"] and r["requests"])
 
 
 _COMPARED = ["requests", "prompt_tokens", "cached_tokens", "completion_tokens", "avoidable_tokens",
@@ -882,7 +891,8 @@ def cmd_run(args) -> int:
     else:
         server.shutdown()
     server.server_close()
-    found = findings(proxy.ledger, since=start, prices=proxy.prices)
+    end = time.time()  # the saved report of the rerun steps has this run's window, not a later run's requests
+    found = findings(proxy.ledger, since=start, until=end, prices=proxy.prices)
     print("\n-- prefixwise: this run --", file=sys.stderr)
     if not (found["summary"]["requests"] or found["summary"]["requests_failed"]):
         if child is None:
@@ -900,8 +910,7 @@ def cmd_run(args) -> int:
             print("(mock: synthetic responses and usage, so the numbers below are illustrative)", file=sys.stderr)
         from .next_step import render_first, rerun_steps
         report = shlex.join(["prefixwise", "report", "--ledger", ledger])
-        # Rounded down: the window of the saved report must hold this run's first request.
-        steps = rerun_steps(found["first"], report, f"{int(start * 1000) / 1000:.3f}",
+        steps = rerun_steps(found["first"], report, start, end,
                             "Run the same command again, on the same ledger.")
         print(render_first(found["first"], steps) + "\n", file=sys.stderr)
         print(render(found, command="run"), file=sys.stderr)
@@ -1165,7 +1174,8 @@ def cmd_import(args) -> int:
     # The headline first, in the short form made for pasting into a chat; the full report after it.
     print(findings.render_share(found, since_label=f"{name}, {span}"))
     from .next_step import render_first, rerun_steps
-    steps = rerun_steps(found["first"], shlex.join(["prefixwise", "report", "--ledger", path]), str(window["since"]),
+    steps = rerun_steps(found["first"], shlex.join(["prefixwise", "report", "--ledger", path]),
+                        window["since"], window["until"],
                         "Run the same work again, the same way, and import its new log"
                         + (" (--append adds it to this ledger)." if gateway else "."))
     print("\n" + render_first(found["first"], steps))
@@ -1486,6 +1496,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="the report as JSON on stdout")
     ledger_opt(p)
     p.add_argument("--since", metavar="WHEN", help="only requests since then: unix seconds or 24h, 7d, ...")
+    p.add_argument("--until", metavar="WHEN", help="only requests before then: unix seconds or 24h, 7d, ...")
     p.add_argument("--detail", action="store_true", help="also print totals and the per-group table")
     p.add_argument("--session", metavar="ID",
                    help="one session turn by turn: hit rate per turn, the cause, and the block where the prompt "
