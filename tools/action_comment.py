@@ -77,8 +77,8 @@ def compare(before: dict, after: dict) -> dict:
     why = [f"Earlier run: {g}" for g in before["first"]["gaps"]]
     if apart := len(was.keys() ^ now.keys()):
         why.append(f"{_n(apart, 'scenario')} {'is' if apart == 1 else 'are'} in only one of the two runs.")
-    elif b["eligible_turns_by_scenario_model"] != a["eligible_turns_by_scenario_model"]:
-        why.append("The two runs did not have the same number of turns on each model in every scenario.")
+    elif b["judged_turns_by_scenario"] != a["judged_turns_by_scenario"]:  # in order: AABB and BBAA have the same counts
+        why.append("The two runs did not have the same turns on the same models in the same order in every scenario.")
     else:
         rest = [{s: {c: n for c, n in x.items() if c != "none" and c not in after["fail_on"]} for s, x in run.items()}
                 for run in (was, now)]

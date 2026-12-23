@@ -122,7 +122,7 @@ class Report:
     listed: int = 0              # GETs for the provider (GET /v1/models) that reached the mock: no model call
     allow_empty: bool = False    # --allow-empty: a run that judged no request passes
     eligible_by_scenario: dict = field(default_factory=dict)  # {scenario: {cause: its eligible turns}}, all scenarios
-    eligible_by_scenario_model: dict = field(default_factory=dict)  # {scenario: {model: its eligible turns}}
+    judged_turns_by_scenario: dict = field(default_factory=dict)  # {scenario: [[model, eligible] of each judged turn, in order]}
     not_judged: int = 0          # rows with no verdict: a failed request, or one that could not be read
     unknown: int = 0             # rows whose cause was not determined
     too_short: int = 0           # below_min_prefix on the mock: its 2,000 tokens, not the prompt's size, decided it
@@ -151,7 +151,7 @@ class Report:
                             "allowed": sum(f.allowed for f in self.findings), "agent_exit": self.agent_exit,
                             "mock": self.mock, "nothing_checked": self.nothing_checked,
                             "eligible_turns_by_scenario": self.eligible_by_scenario,
-                            "eligible_turns_by_scenario_model": self.eligible_by_scenario_model,
+                            "judged_turns_by_scenario": self.judged_turns_by_scenario,
                             "avoidable_not_gated": self.not_gated},
                 "first": first_change(self), "monthly_miss_usd": self.monthly_miss_usd,
                 "findings": [{**asdict(f), **_fix(f)} for f in self.findings], "warnings": list(self.warnings),
@@ -221,7 +221,7 @@ def judge(rows: list[dict], fail_on: tuple, allow: list[dict] | None = None, moc
         scenario = str(r.get("session_id") or "default")
         turns[scenario] = turns.get(scenario, 0) + 1
         causes = rep.eligible_by_scenario.setdefault(scenario, {})
-        models = rep.eligible_by_scenario_model.setdefault(scenario, {})
+        models = rep.judged_turns_by_scenario.setdefault(scenario, [])
         if (r.get("status") or 200) >= 400 or r.get("cause") is None:
             rep.not_judged += 1
             continue  # no verdict: a failed request
@@ -230,11 +230,12 @@ def judge(rows: list[dict], fail_on: tuple, allow: list[dict] | None = None, moc
         rep.too_short += mock and r["cause"] == "below_min_prefix"
         model = str(r.get("model") or "unknown")
         lane = (scenario, model)
-        if lane in seen and r["cause"] not in _NOT_ELIGIBLE:
+        eligible = lane in seen and r["cause"] not in _NOT_ELIGIBLE
+        models.append([model, eligible])
+        if eligible:
             rep.eligible += 1
             rep.eligible_by_model[model] = rep.eligible_by_model.get(model, 0) + 1
             causes[r["cause"]] = causes.get(r["cause"], 0) + 1
-            models[model] = models.get(model, 0) + 1
         seen.add(lane)
         if r["cause"] == "volatile_system":
             rep.volatile_scenarios.add(scenario)

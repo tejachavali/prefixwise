@@ -225,7 +225,7 @@ There is one comment per pull request, so run the Action in one job: in a matrix
 
 The mock reports 2,000 prompt tokens for every request. Claude models that cache only from 4,096 tokens (Haiku 4.5, Opus 4.5 and 4.6) therefore cannot be tested by the check: the comment says so and is "not determined".
 
-Dollars come only from a production baseline (`.prefixwise-baseline.json`, or `baseline:`). No cost is ever taken from the run itself, whose token counts are the mock's. The before-and-after cost table shows, per model, the share of turns with a finding at the baseline's monthly turns, prompt size and list prices. It appears only when both runs are complete, hold the same scenarios with the same number of turns on each model, and every model in them is in the baseline and priced. Otherwise a cost is `-` and the reason is in the list.
+Dollars come only from a production baseline (`.prefixwise-baseline.json`, or `baseline:`). No cost is ever taken from the run itself, whose token counts are the mock's. The before-and-after cost table shows, per model, the share of turns with a finding at the baseline's monthly turns, prompt size and list prices. It appears only when both runs are complete, hold the same scenarios with the same turns on the same models in the same order, and every model in them is in the baseline and priced. Otherwise a cost is `-` and the reason is in the list.
 
 ### Running the proxy yourself
 
