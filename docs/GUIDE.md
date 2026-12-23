@@ -201,7 +201,7 @@ The Action writes the check's output to the job summary and adds an annotation f
 
 On a pull request it also keeps one comment, updated in place on every push (the job needs `permissions: pull-requests: write`; a pull request from a fork never has it, so there the same text is only in the job summary). It gives the verdict, what to change first, the state of an earlier cause, and a list of what was not determined. An incomplete run (a failed command, a request that was not judged) is "not determined", never a pass.
 
-**The job fails by default** as `prefixwise check` does: on `tool_reserialize`, `volatile_system`, `breakpoint_misplaced` and `tool_result_mutation`, on a failed command, and on a run that checked nothing. `fail-on` names other causes. `fail-on: never` makes the Action comment and annotate only: the job then passes whatever is found, even when the command fails (a failed install still fails it).
+**The job fails by default** as `prefixwise check` does: on `tool_reserialize`, `volatile_system`, `breakpoint_misplaced` and `tool_result_mutation`, on a failed command (on any line of `command`, or before a pipe), and on a run that checked nothing. `fail-on` names other causes. `fail-on: never` makes the Action comment and annotate only: the job then passes whatever is found, even when the command fails (a failed install still fails it).
 
 To tell a regression from what was already there, run the same scenarios on the base branch first and pass that report as `before`:
 
@@ -219,7 +219,7 @@ To tell a regression from what was already there, run the same scenarios on the 
     before: ${{ runner.temp }}/before.json
 ```
 
-The base run must import the base branch's code: a package installed with `pip install -e .` from the pull request's checkout is the pull request's in both. A turn gets one cause, so one cause can hide another. A cause is therefore called a regression only when it is on more turns of a scenario than that scenario's own growth explains, and called gone only when nothing else can be hiding it; anything else is "not determined". Scenarios need the same names in both runs (pytest node ids do; a session id made up on each run does not).
+The base run must import the base branch's code: a package installed with `pip install -e .` from the pull request's checkout is the pull request's in both. A turn gets one cause, so one cause can hide another. A cause is therefore called a regression only when both runs are complete, the mock refused as many requests in each, and it is on more turns of a scenario than that scenario's own growth explains, and called gone only when nothing else can be hiding it; anything else is "not determined". Scenarios need the same names in both runs (pytest node ids do; a session id made up on each run does not).
 
 There is one comment per pull request, so run the Action in one job: in a matrix, or in two jobs, the last to finish overwrites the others. Two pushes close together can each make a comment; `concurrency: {group: "prefixwise-${{ github.ref }}", cancel-in-progress: true}` on the workflow prevents that.
 

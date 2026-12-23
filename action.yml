@@ -10,7 +10,7 @@ branding:
   color: purple
 inputs:
   command:
-    description: The command that runs the agent's scenarios (for example "pytest tests/agent_scenarios").
+    description: The command that runs the agent's scenarios (for example "pytest tests/agent_scenarios"). Bash runs it with -e and pipefail, so a failure on any line or before a pipe counts.
     required: true
   fail-on:
     description: >-
@@ -89,7 +89,7 @@ runs:
         dir=$(mktemp -d "$RUNNER_TEMP/prefixwise-check.XXXXXX")  # its own: an earlier run's report may be `before`
         report="$dir/prefixwise-check.json"
         text="$dir/prefixwise-check.txt"
-        prefixwise check "${args[@]}" --json-file "$report" -- bash -c "$COMMAND" | tee "$text"
+        prefixwise check "${args[@]}" --json-file "$report" -- bash -eo pipefail -c "$COMMAND" | tee "$text"
         code=${PIPESTATUS[0]}
         python "$GITHUB_ACTION_PATH/tools/action_annotate.py" "$report" || true
         echo "report=$report" >> "$GITHUB_OUTPUT"

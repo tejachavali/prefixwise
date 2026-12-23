@@ -152,7 +152,8 @@ class Report:
                             "mock": self.mock, "nothing_checked": self.nothing_checked,
                             "eligible_turns_by_scenario": self.eligible_by_scenario,
                             "judged_turns_by_scenario": self.judged_turns_by_scenario,
-                            "avoidable_not_gated": self.not_gated},
+                            "avoidable_not_gated": self.not_gated,
+                            "refused": self.reached - self.requests - self.not_judged},  # by the mock: they left no row
                 "first": first_change(self), "monthly_miss_usd": self.monthly_miss_usd,
                 "findings": [{**asdict(f), **_fix(f)} for f in self.findings], "warnings": list(self.warnings),
                 "projections": [asdict(p) for p in self.projections]}

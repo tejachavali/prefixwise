@@ -105,14 +105,16 @@ failing tests and keeps one pull request comment.
 **The pull request comment (v1, 2026-12-22, `tools/action_comment.py`):**
 - One comment, found by its marker and by its author (`github-actions[bot]`), updated in place. No pull request, or no
   permission: the job summary only. It never changes the job's result.
-- Verdict: a regression is a cause on more turns of a scenario than its own growth explains. A turn has one cause, so a
+- Verdict: a regression is a cause on more turns of a scenario than its own growth explains, when both
+  runs are complete and the mock refused as many requests in each. A turn has one cause, so a
   cause that another could be hiding is neither new nor gone. Anything less certain is "not determined", with the
   reason listed; an incomplete run is never a pass.
 - Dollars only from the production baseline (the mock's token counts are placeholders). The cost table needs both runs
   complete, the same scenarios with the same turns on the same models in the same order, and a price for every model.
   A partial figure is `-`.
 - The comment is its own step, so the step that runs the pull request's code does not hold the token.
-- The job's result is `prefixwise check`'s exit code by default. `fail-on: never`, set by hand, makes it always pass.
+- The job's result is `prefixwise check`'s exit code by default. `fail-on: never`, set by hand, makes the check pass
+  whatever it finds.
 - Seams tested: `prefixwise check --json`, the script against a stand-in for GitHub's comments API, and the Action's
   step run in bash.
 

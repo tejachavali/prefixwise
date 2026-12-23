@@ -24,9 +24,10 @@ BASELINE = {"models": {MODEL: {"provider": "anthropic", "turns_per_month": 100_0
 FULL = 100_000 * 10_000 * PriceTable.load().miss_rate(MODEL, "anthropic", 10_000)
 
 
-def run(scenarios, baseline=None, allow=None, exit_code=0, fail_on=check.DEFAULT_FAIL_ON, model=MODEL):
+def run(scenarios, baseline=None, allow=None, exit_code=0, fail_on=check.DEFAULT_FAIL_ON, model=MODEL,
+        refused=0):
     """A report from {scenario: [cause of each turn after the first]}, as the check writes it. `model`: one, or
-    {scenario: model, or the model of each turn}."""
+    {scenario: model, or the model of each turn}. `refused`: requests to a path the mock does not serve."""
     def on(s, i):
         m = model if isinstance(model, str) else model[s]
         return m if isinstance(m, str) else m[i]
@@ -35,7 +36,7 @@ def run(scenarios, baseline=None, allow=None, exit_code=0, fail_on=check.DEFAULT
              "avoidable_tokens": 0 if c in ("none", "first_write", "unknown", None) else 2000,
              "divergence_role": "tools", "divergence_index": 0, "evidence": "PROMPT-ADJACENT"}
             for s, causes in scenarios.items() for i, c in enumerate(("first_write", *causes))]
-    rep = check.judge(rows, fail_on, allow)
+    rep = check.judge(rows, fail_on, allow, reached=len(rows) + refused)
     rep.agent_exit = exit_code
     check.project(rep, baseline, PriceTable.load())
     return rep.to_dict()
@@ -169,6 +170,18 @@ def test_an_incomplete_rerun_is_never_called_a_regression(tmp_path):
         assert title(body) == "Prefixwise: avoidable cost found, not determined whether this change added it"
         assert "regression" not in body and why in body and "| before |" not in body
         assert "Send the same tools in the same order" in body  # what it did find is still named
+
+
+def test_a_run_the_mock_refused_more_requests_of_cannot_show_a_regression(tmp_path):
+    """A refused request may have ended a scenario early, in either run. The same number in both (an agent that counts
+    tokens or asks for embeddings, which the mock does not serve) says nothing changed."""
+    for before, after in ((0, 1), (1, 0)):
+        body, _ = comment(tmp_path, run(BAD, BASELINE, refused=after), run(GOOD, refused=before))
+        assert title(body) == "Prefixwise: avoidable cost found, not determined whether this change added it"
+        assert f"Requests the mock refused: {before} in the earlier run, {after} in this one." in body
+        assert "| before |" not in body
+    body, _ = comment(tmp_path, run(BAD, BASELINE, refused=2), run(GOOD, refused=2))
+    assert "regression, `tool_reserialize`" in title(body) and "| before |" in body
 
 
 def test_an_incomplete_run_is_not_determined_never_a_pass(tmp_path):
@@ -386,6 +399,8 @@ def test_the_action_fails_the_job_by_default_and_only_never_turns_that_off(tmp_p
         assert r.returncode == 0, r.stdout + r.stderr
         for command, code in (("python agent.py bad", 2),     # a finding
                               ("python agent.py good 3", 1),  # a failed command
+                              ("python agent.py good 3 | cat", 1),       # ... before a pipe
+                              ("python agent.py good 3\ntrue", 1),       # ... on a line that is not the last
                               ("true", 1)):                   # nothing was checked
             assert action_step(tmp_path, gh, command).returncode == code, command
             assert action_step(tmp_path, gh, command, FAIL_ON="never").returncode == 0, command

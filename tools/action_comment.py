@@ -67,7 +67,8 @@ def compare(before: dict, after: dict) -> dict:
     was, now = b["eligible_turns_by_scenario"], a["eligible_turns_by_scenario"]  # {scenario: {cause: turns}}
     size = lambda causes: sum(causes.values())  # noqa: E731
     worse, unsure = set(), False
-    complete = not (before["first"]["gaps"] or after["first"]["gaps"])  # an incomplete run is no evidence of a regression
+    refused = b["refused"] != a["refused"]  # one run may have stopped early; the same number in both says nothing changed
+    complete = not (before["first"]["gaps"] or after["first"]["gaps"] or refused)
     for (scenario, cause), n in Counter((f["scenario"], f["cause"]) for f in after["findings"] if not f["allowed"]).items():
         x, y = was.get(scenario), now[scenario]
         more = n - (x or {}).get(cause, 0)
@@ -77,6 +78,8 @@ def compare(before: dict, after: dict) -> dict:
             unsure = True
 
     why = [f"Earlier run: {g}" for g in before["first"]["gaps"]]
+    if refused:
+        why.append(f"Requests the mock refused: {b['refused']} in the earlier run, {a['refused']} in this one.")
     if apart := len(was.keys() ^ now.keys()):
         why.append(f"{_n(apart, 'scenario')} {'is' if apart == 1 else 'are'} in only one of the two runs.")
     elif b["judged_turns_by_scenario"] != a["judged_turns_by_scenario"]:  # in order: AABB and BBAA have the same counts
@@ -94,7 +97,7 @@ def compare(before: dict, after: dict) -> dict:
     else:
         cause = first["cause"]
         old, new = (sum(x.get(cause, 0) for x in run.values()) for run in (was, now))
-        gone = not after["first"]["gaps"] and all(
+        gone = not (after["first"]["gaps"] or refused) and all(
             s in now and size(now[s]) >= size(x) and not _hides(cause, now[s], x) for s, x in was.items() if x.get(cause))
         if new:
             state = f"Still there: {_code(cause)}, on {_n(old, 'turn')} before, {new:,} now."
