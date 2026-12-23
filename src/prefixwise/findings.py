@@ -449,6 +449,83 @@ def _priced_by(ledger, since: float | None, until: float | None) -> dict:
     return out
 
 
+def _window(since: float | None, until: float | None) -> tuple[list[str], list]:
+    clauses, args = [], []
+    for op, val in ((">=", since), ("<", until)):
+        if val is not None:
+            clauses.append(f"recorded_at {op} ?")
+            args.append(val)
+    return clauses, args
+
+
+def covers(ledger, since: float | None = None, until: float | None = None) -> dict:
+    """What these findings cover, so that two saved reports can be told apart: the window asked for, when the
+    first and last request in it were recorded (unix seconds), the models, and the dates of the price tables that
+    priced them. Not which work it was: nothing in a ledger says that."""
+    clauses, args = _window(since, until)
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    with ledger.reader() as conn:
+        first, last = conn.execute(f"SELECT MIN(recorded_at), MAX(recorded_at) FROM entries{where}", args).fetchone()
+        models, dates = ([v for (v,) in conn.execute(
+            f"SELECT DISTINCT {col} FROM entries{where}{' AND' if where else ' WHERE'} {col} IS NOT NULL "
+            f"AND {col} != '' ORDER BY {col}", args)] for col in ("model", "price_as_of"))
+        return {"since": since, "until": until, "first_request_at": first, "last_request_at": last,
+                "models": models, "prices_as_of": dates}
+
+
+def _avoidable_rows(ledger, since: float | None, until: float | None) -> dict:
+    """Per cause with avoidable tokens: how many requests have them, how many of those have their dollars, and
+    the request that wasted most (`example`: its id, its session, the block that changed first)."""
+    clauses, args = _window(since, until)
+    where = " AND ".join(["error IS NULL", "avoidable_tokens > 0", *clauses])
+    out: dict = {}
+    with ledger.reader() as conn:
+        for cause, n, priced in conn.execute(f"SELECT cause, COUNT(*), COUNT(avoidable_cost) FROM entries WHERE {where} "
+                                             "GROUP BY cause", args).fetchall():
+            request, session, role, index = conn.execute(
+                f"SELECT request_id, session_id, divergence_role, divergence_index FROM entries WHERE {where} "
+                "AND cause IS ? ORDER BY avoidable_tokens DESC, id LIMIT 1", [*args, cause]).fetchone()
+            changed = f"{role}[{index}]" if role and index is not None else role or None
+            out[cause] = {"requests_avoidable": n, "requests_avoidable_priced": priced,
+                          "example": {"request_id": request, "session_id": session, "first_changed": changed}}
+    return out
+
+
+def _bad_counts(ledger, since: float | None, until: float | None) -> dict:
+    """Answered requests whose cached-token count cannot be relied on: missing from the usage, whatever the cause,
+    or larger than the prompt itself."""
+    from .classifier import CACHE_NOT_REPORTED, NO_CACHED_COUNT
+    clauses, args = _window(since, until)
+    where = " AND ".join(["error IS NULL", *clauses])
+    with ledger.reader() as conn:
+        missing, impossible = conn.execute(
+            "SELECT COUNT(CASE WHEN instr(COALESCE(evidence, ''), ?) OR instr(COALESCE(evidence, ''), ?) THEN 1 END), "
+            f"COUNT(CASE WHEN cached_tokens > prompt_tokens THEN 1 END) FROM entries WHERE {where}",
+            [CACHE_NOT_REPORTED, NO_CACHED_COUNT, *args]).fetchone()
+    return {"cached_count_missing": missing, "impossible_counts": impossible}
+
+
+def ranked(f: dict) -> list[dict]:
+    """The avoidable causes in the order the report gives them: by dollars when every avoidable request is priced,
+    else by tokens, as `first` was chosen (next_step.first_change)."""
+    by_cost = (f.get("first") or {}).get("ranked_by") == "cost"
+    return sorted(f["waste"], key=lambda w: (-(w["avoidable_cost_usd"] or 0) if by_cost else 0, -w["avoidable_tokens"]))
+
+
+def avoidable_priced(f: dict) -> tuple[int, int] | None:
+    """(avoidable requests with their dollars, avoidable requests), or None when these findings do not say (an
+    older report). The avoidable dollars are the whole figure only when the two are equal."""
+    rows = f["waste"]
+    if any(w.get("requests_avoidable") is None or w.get("requests_avoidable_priced") is None for w in rows):
+        return None
+    return sum(w["requests_avoidable_priced"] for w in rows), sum(w["requests_avoidable"] for w in rows)
+
+
+def _priced_note(priced: int | None, n: int | None) -> str:
+    """" on the 1 priced" beside dollars that cover only some of the avoidable requests."""
+    return "" if priced is None or n is None or priced == n else f" on the {priced:,} of {n:,} priced"
+
+
 def findings(ledger, since: float | None = None, until: float | None = None,
              prices: PriceTable | None = None) -> dict:
     """The facts a person needs, for the whole ledger or a time window."""
@@ -459,6 +536,7 @@ def findings(ledger, since: float | None = None, until: float | None = None,
                                       "missed_cost_usd", "requests_missed", "requests_missed_priced"],
                              by="cause", **window)
     waste, expected, unexplained = [], [], []
+    avoidable_rows = _avoidable_rows(ledger, since, until)
     for r in by_cause:
         cause = r["cause"]
         if cause is None or not r["requests"] or cause == "none":
@@ -476,6 +554,7 @@ def findings(ledger, since: float | None = None, until: float | None = None,
             item["fix"] = advice.get("fix")
             item["proxy_fix"] = advice.get("toggle")
             item["fix_status"] = FIX_STATUS.get(advice.get("toggle") or "", {}).get("status")
+            item.update(avoidable_rows.get(cause, {}))
             waste.append(item)
         else:
             expected.append(item)
@@ -543,7 +622,7 @@ def findings(ledger, since: float | None = None, until: float | None = None,
                                  "tasks_successful", "tokens_per_successful_task")}
     summary["cache_hit_rate_if_fixed"] = hit_rate_if_fixed(summary)
     summary["avoidable_upper_bound"] = avoidable_upper_bound(ledger, since, until)
-    return {"summary": summary,
+    found = {"summary": summary, "covers": covers(ledger, since, until),
             "waste": waste, "expected": expected, "unexplained": unexplained,
             "rejected_credentials": sum(x["requests_failed"] or 0 for x in statuses if x["status"] in (401, 403)),
             "failures": [{"error": e["error"], "requests": e["requests_failed"]}
@@ -562,10 +641,13 @@ def findings(ledger, since: float | None = None, until: float | None = None,
             "no_usage_requests": no_usage, "priced_at_an_earlier_rate": sorted(earlier_rate),
             "bill": bill(ledger, **window),
             "cache_not_reported": not_reported,
+            **_bad_counts(ledger, since, until),
             "shed_under_load": shed,  # rows an edge did not fingerprint under load: not judged (collector.ingest_shed)
             "unexplained_share": unexplained_share(ledger, since, until),
             "observed_lifetimes": observed_lifetimes(ledger, since, until),
             "tasks": task_costs(ledger, since, until)}
+    from .next_step import first_change
+    return {"first": first_change(found), **found}
 
 
 def _recorded_after(ledger, model: str, day: str, since: float | None, until: float | None) -> bool:
@@ -939,7 +1021,9 @@ f"{n:,} request{'' if n == 1 else 's'} on {m} (recorded before the table of {sin
         if f["waste"]:
             waste_usd = ""
             if s["requests_priced"]:
-                waste_usd = f" ({_usd(s['avoidable_cost_usd'])}{', priced requests only' if partial else ''})"
+                known = avoidable_priced(f)
+                short = partial or (known is not None and known[0] != known[1])
+                waste_usd = f" ({_usd(s['avoidable_cost_usd'])}{', priced requests only' if short else ''})"
             bound = s.get("avoidable_upper_bound") or {}
             whole = bound.get("tokens") and bound["tokens"] >= (s["avoidable_tokens"] or 0)
             lines.append(f"Avoidable: {'at most ' if whole else ''}{_n(s['avoidable_tokens'])} tokens{waste_usd}, "
@@ -949,8 +1033,10 @@ f"{n:,} request{'' if n == 1 else 's'} on {m} (recorded before the table of {sin
                 lines.append(f"  ({part} of this, on providers that report no cache writes, is an upper bound: it "
                              "assumes the provider would have kept the whole previous prompt, and one that keeps less "
                              "would have resent part of it anyway.)")
-            for i, w in enumerate(f["waste"], 1):
-                cost = f", {_usd(w['avoidable_cost_usd'])}" if w["avoidable_cost_usd"] is not None else ""
+            for i, w in enumerate(ranked(f), 1):
+                cost = (f", {_usd(w['avoidable_cost_usd'])}"
+                        + _priced_note(w.get("requests_avoidable_priced"), w.get("requests_avoidable"))
+                        if w["avoidable_cost_usd"] is not None else "")
                 lines.append(f"  {i}. {w['what'].capitalize()} ({_req(w['requests'])}, "
                              f"{_n(w['avoidable_tokens'])} tokens{cost}).")
                 for d in w.get("details") or []:
@@ -1169,8 +1255,9 @@ def render_share(f: dict, since_label: str | None = None) -> str:
     if notes:
         lines.append("pricing: " + "; ".join(notes))
     if f["waste"]:
-        w = f["waste"][0]
-        cost = f" ({_usd(s['avoidable_cost_usd'])})" if s["requests_priced"] else ""
+        w = ranked(f)[0]
+        cost = f" ({_usd(s['avoidable_cost_usd'])}{_priced_note(*(avoidable_priced(f) or (None, None)))})" \
+            if s["requests_priced"] else ""
         bound = s.get("avoidable_upper_bound") or {}  # (an upper bound in part, or whole: ceiling_line)
         at_most = "at most " if bound.get("tokens") and bound["tokens"] >= (s["avoidable_tokens"] or 0) else ""
         upto = "up to " if bound.get("requests") else ""

@@ -281,7 +281,7 @@ def test_since_on_an_empty_ledger_and_on_one_with_only_failures(tmp_path):
 
 
 def test_a_filter_that_empties_the_report_says_so(ledger):
-    assert cli("report", "--ledger", ledger).stdout.startswith("1 request")
+    assert "\n1 request, " in cli("report", "--ledger", ledger).stdout
     out = cli("report", "--ledger", ledger, "--since", "0s")
     assert out.returncode == 0
     assert "No requests since 0s" in out.stdout and "1 older request:" in out.stdout
