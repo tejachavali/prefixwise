@@ -540,7 +540,8 @@ def test_json_names_one_thing_to_change_first_without_the_mocks_made_up_dollars(
     assert first["usd_per_month"] is None and rep["monthly_miss_usd"] is None  # no baseline: no dollars
     assert first["gaps"] == []
     assert rep["summary"]["eligible_turns_by_scenario"] == {"shuffled": {"tool_reserialize": 2}, "good": {"none": 2}}
-    assert rep["summary"]["eligible_turns_by_scenario_model"] == {s: {"claude-sonnet-5-5": 2} for s in ("shuffled", "good")}
+    assert rep["summary"]["judged_turns_by_scenario"] == {
+        s: [["claude-sonnet-5-5", eligible] for eligible in (False, True, True)] for s in ("shuffled", "good")}
 
 
 def test_a_run_that_cannot_vouch_for_itself_is_not_determined_with_its_reasons(tmp_path):
