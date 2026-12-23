@@ -396,6 +396,8 @@ def cmd_report(args) -> int:
     if until is not None and (getattr(args, "session", None) or getattr(args, "compare", None)):
         print("prefixwise: --until cannot be combined with --session or --compare", file=sys.stderr)
         return 2
+    if since is not None and until is None:
+        until = time.time()  # the printed save command has this end too, or later requests would join the baseline
     from .pricing import PriceTable
     try:
         table = PriceTable.load(getattr(args, "prices", None))

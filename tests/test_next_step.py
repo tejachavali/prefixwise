@@ -3,6 +3,10 @@ rerun that never claims more than two reports can show."""
 
 import copy
 import json
+import re
+import shlex
+import time
+from html import unescape
 
 import pytest
 
@@ -381,6 +385,20 @@ def test_the_saved_report_covers_what_was_on_screen(tmp_path, capsys):
     assert main(["report", "--ledger", path, "--session", "s", "--until", "50"]) == 2
     page = render_html(Ledger(path), since=2.0, until=50.0, since_label="2", until_label="50")
     assert "since 2 until 50, generated" in page and "--since 2.0 --until 50.0 --json" in page
+
+
+@pytest.mark.parametrize("html", [False, True])
+def test_a_report_since_24h_saves_no_later_request(tmp_path, capsys, html):
+    """--since alone is open at the end: the printed command closes it, or the rerun's requests join the baseline."""
+    path, now = str(tmp_path / "l.db"), time.time()
+    _ledger(path, _later(BROKEN, now - 60))
+    assert main(["report", "--ledger", path, "--since", "24h", *(["--html", "-"] if html else [])]) == 0
+    out = unescape(capsys.readouterr().out)
+    command = re.search(r"prefixwise (report .*--json) > before\.json", out)[1]
+    _ledger(path, [(LedgerEntry(**{**e.__dict__, "request_id": f"new-{at}"}), at)
+                   for e, at in _later(BROKEN, time.time() + 60)])
+    assert main(shlex.split(command)) == 0
+    assert json.loads(capsys.readouterr().out)["findings"]["summary"]["requests"] == len(BROKEN)
 
 
 def test_the_noted_time_is_after_every_old_request():
