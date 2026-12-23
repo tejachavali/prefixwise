@@ -160,6 +160,17 @@ def test_an_incomplete_earlier_run_cannot_make_a_finding_new(tmp_path):
     assert "Earlier run: The command exited 1" in body
 
 
+def test_an_incomplete_rerun_is_never_called_a_regression(tmp_path):
+    """Each run is incomplete in its own way, and each shows a cause that the complete earlier run did not have."""
+    for causes, exit_code, why in ((["tool_reserialize", "none"], 1, "The command exited 1"),
+                                   (["tool_reserialize", None], 0, "1 request failed or could not be read"),
+                                   (["tool_reserialize", "unknown"], 0, "The cause was not determined for 1 request")):
+        body, _ = comment(tmp_path, run({"t.py::test_a": causes}, BASELINE, exit_code=exit_code), run(GOOD))
+        assert title(body) == "Prefixwise: avoidable cost found, not determined whether this change added it"
+        assert "regression" not in body and why in body and "| before |" not in body
+        assert "Send the same tools in the same order" in body  # what it did find is still named
+
+
 def test_an_incomplete_run_is_not_determined_never_a_pass(tmp_path):
     for after in (run(GOOD, exit_code=1), run({"t.py::test_a": ["none", "unknown"]}), run({"t.py::test_a": ["none", None]}),
                   run({}), run(BAD, exit_code=1)):
@@ -369,17 +380,29 @@ def action_step(tmp_path, github, command, **inputs):
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
-def test_the_action_step_comments_annotates_and_fails_the_job_only_when_asked(tmp_path):
+def test_the_action_fails_the_job_by_default_and_only_never_turns_that_off(tmp_path):
+    with GitHub() as gh:
+        r = action_step(tmp_path, gh, "python agent.py good")
+        assert r.returncode == 0, r.stdout + r.stderr
+        for command, code in (("python agent.py bad", 2),     # a finding
+                              ("python agent.py good 3", 1),  # a failed command
+                              ("true", 1)):                   # nothing was checked
+            assert action_step(tmp_path, gh, command).returncode == code, command
+            assert action_step(tmp_path, gh, command, FAIL_ON="never").returncode == 0, command
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+def test_the_action_step_comments_and_annotates_whether_or_not_the_job_fails(tmp_path):
     with GitHub() as gh:
         r = action_step(tmp_path, gh, "python agent.py good")
         assert r.returncode == 0, r.stdout + r.stderr
         report = re.search(r"^report=(.*)$", (tmp_path / "out").read_text(), re.M)[1]
         r = action_step(tmp_path, gh, "python agent.py bad", BEFORE=report)
-        assert r.returncode == 0, r.stdout + r.stderr                    # fail-on: never, the default
+        assert r.returncode == 2, r.stdout + r.stderr  # the default: the job fails, and the comment is still made
         assert "::error file=t.py,line=3,title=prefixwise check%3A tool_reserialize::" in r.stdout
         assert len(gh.comments) == 1 and "regression, `tool_reserialize`" in gh.comments[0]["body"]
         assert "regression, `tool_reserialize`" in (tmp_path / "summary.md").read_text()
-        assert action_step(tmp_path, gh, "python agent.py good 3").returncode == 0  # a failed command: not determined
+        assert action_step(tmp_path, gh, "python agent.py good 3").returncode == 1  # a failed command: not determined
         assert "not determined" in title(gh.comments[0]["body"]) and len(gh.comments) == 1
         assert action_step(tmp_path, gh, "python agent.py bad", FAIL_ON="tool_reserialize").returncode == 2
         assert action_step(tmp_path, gh, "python agent.py bad", FAIL_ON="volatile_system").returncode == 0

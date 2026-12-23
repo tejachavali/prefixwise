@@ -201,7 +201,7 @@ The Action writes the check's output to the job summary and adds an annotation f
 
 On a pull request it also keeps one comment, updated in place on every push (the job needs `permissions: pull-requests: write`; a pull request from a fork never has it, so there the same text is only in the job summary). It gives the verdict, what to change first, the state of an earlier cause, and a list of what was not determined. An incomplete run (a failed command, a request that was not judged) is "not determined", never a pass.
 
-**The job does not fail by default** (`fail-on: never`), whatever is found and even when the command fails (a failed install still does). To gate on it, name the causes: `fail-on: tool_reserialize,volatile_system,breakpoint_misplaced,tool_result_mutation`. The job then fails on those, on a failed command, and on a run that checked nothing, as `prefixwise check` does.
+**The job fails by default** as `prefixwise check` does: on `tool_reserialize`, `volatile_system`, `breakpoint_misplaced` and `tool_result_mutation`, on a failed command, and on a run that checked nothing. `fail-on` names other causes. `fail-on: never` makes the Action comment and annotate only: the job then passes whatever is found, even when the command fails (a failed install still fails it).
 
 To tell a regression from what was already there, run the same scenarios on the base branch first and pass that report as `before`:
 

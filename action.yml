@@ -2,7 +2,8 @@ name: prefixwise check
 description: >-
   Say on the pull request when a code change breaks prompt-cache reuse, and what to change first: runs the
   agent's scenarios through a local mock proxy (prefixwise check) and keeps one comment up to date. Nothing is
-  uploaded to Prefixwise. The job fails only when fail-on asks for it.
+  uploaded to Prefixwise. The job fails on a finding, a failed command or a run that checked nothing, unless
+  fail-on is never.
 author: tejachavali
 branding:
   icon: shield
@@ -13,11 +14,12 @@ inputs:
     required: true
   fail-on:
     description: >-
-      "never" (the default): the check comments and annotates, and never fails the job, not even when the command
-      fails. Or the comma-separated causes that fail it, for example
-      tool_reserialize,volatile_system,breakpoint_misplaced,tool_result_mutation; a failed command then fails it too. Empty is the check's own default, those four.
+      Comma-separated causes that fail the job. Default
+      tool_reserialize,volatile_system,breakpoint_misplaced,tool_result_mutation. A failed command, or a run that
+      checked nothing, fails it too. "never": the check only comments and annotates, and never fails the job, not
+      even when the command fails.
     required: false
-    default: "never"
+    default: ""
   before:
     description: Path to the JSON report of an earlier run (prefixwise check --json-file), such as the base branch's, to compare this one with.
     required: false

@@ -67,10 +67,11 @@ def compare(before: dict, after: dict) -> dict:
     was, now = b["eligible_turns_by_scenario"], a["eligible_turns_by_scenario"]  # {scenario: {cause: turns}}
     size = lambda causes: sum(causes.values())  # noqa: E731
     worse, unsure = set(), False
+    complete = not (before["first"]["gaps"] or after["first"]["gaps"])  # an incomplete run is no evidence of a regression
     for (scenario, cause), n in Counter((f["scenario"], f["cause"]) for f in after["findings"] if not f["allowed"]).items():
         x, y = was.get(scenario), now[scenario]
         more = n - (x or {}).get(cause, 0)
-        if x is not None and not before["first"]["gaps"] and more > max(0, size(y) - size(x)) and not _hides(cause, x, y):
+        if x is not None and complete and more > max(0, size(y) - size(x)) and not _hides(cause, x, y):
             worse.add(cause)
         elif more > 0:
             unsure = True
@@ -108,8 +109,7 @@ def compare(before: dict, after: dict) -> dict:
     if rates is not None:
         why += [f"Dollars for {_code(m)}, in the earlier run: the baseline has no turns or no price for it."
                 for m in sorted(_unpriced(before, rates) - _unpriced(after, rates))]
-        whole = not (why or after["first"]["gaps"] or a["avoidable_not_gated"] or b["avoidable_not_gated"]
-                     or _unpriced(after, rates))
+        whole = complete and not (why or a["avoidable_not_gated"] or b["avoidable_not_gated"] or _unpriced(after, rates))
         if whole and (before["findings"] or after["findings"]):
             x, y = _monthly(before, rates), _monthly(after, rates)
             rows = [(_code(m), x[m], y[m]) for m in sorted(x)]

@@ -112,7 +112,7 @@ failing tests and keeps one pull request comment.
   complete, the same scenarios with the same turns on the same models in the same order, and a price for every model.
   A partial figure is `-`.
 - The comment is its own step, so the step that runs the pull request's code does not hold the token.
-- `fail-on` defaults to `never`: the job fails only when causes are named.
+- The job's result is `prefixwise check`'s exit code by default. `fail-on: never`, set by hand, makes it always pass.
 - Seams tested: `prefixwise check --json`, the script against a stand-in for GitHub's comments API, and the Action's
   step run in bash.
 
