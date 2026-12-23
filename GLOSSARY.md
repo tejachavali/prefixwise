@@ -1,7 +1,7 @@
 # Prefixwise
 
 Prefixwise explains why an LLM request missed the provider's prompt cache and what the miss cost. These are the words
-it uses for who sent a request and where it was seen.
+it uses for who sent a request, where it was seen, and what a miss counts as.
 
 ## Where a request is seen
 
@@ -62,3 +62,17 @@ _Avoid_: company, tenant
 The piece of work a request was for, where the caller or gateway names one. Independent of **Team**: one team can have
 many projects, and a project can span teams.
 _Avoid_: app, workload, product
+
+## What a miss counts as
+
+**Waste**:
+A cache miss the request could have avoided: the prompt changed in a way that broke reuse, or the request left out what
+would have let the cache serve it. Written `legit = false` in data. A legitimate miss (`legit = true`: a session's first
+request, a model switch, an expired cache) and one Prefixwise cannot decide (`legit` empty) are not waste, though they
+still cost tokens.
+_Avoid_: inefficiency, loss
+
+**Avoidable tokens**:
+What a **Waste** miss cost in prompt tokens: the part of the previous turn's prompt that could have been read from the
+cache and was not. Tokens the turn added are never avoidable. Other misses count none.
+_Avoid_: wasted tokens; missed tokens (`missed_tokens` is another column: what an expired cache made a request send again)

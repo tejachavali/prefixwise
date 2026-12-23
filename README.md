@@ -121,7 +121,9 @@ All write the same kind of ledger and print the same report. An import keeps its
 
 ## Identify
 
-Nineteen causes, each marked as waste or as a legitimate miss. The ones people meet most:
+Nineteen causes, each marked as waste or as a legitimate miss. **Waste** is a cache miss the request could have avoided (`legit = false` in the data): its *avoidable tokens* are the part of the previous turn's prompt that could have been read from the cache and was not. A legitimate miss (`legit = true`: a session's first request, a model switch, an expired cache) and one Prefixwise cannot decide (`legit` empty) count no avoidable tokens, though they still cost tokens.
+
+The causes people meet most:
 
 | Cause | What happened | Fix |
 |---|---|---|
