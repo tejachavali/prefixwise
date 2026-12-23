@@ -24,7 +24,7 @@ from collections import OrderedDict
 
 from .fingerprint import block_identity
 from .classifier import _kept
-from .classifier import (FORGOTTEN_PARENT, PROVIDER_SWITCHED, SHED_UNDER_LOAD, UNSEEN_PARENT, UNSEEN_THREAD, same_block, Classification, MissCause, RequestSnapshot, classify, first_divergence,
+from .classifier import (CACHE_NOT_REPORTED, NO_CACHED_COUNT, FORGOTTEN_PARENT, PROVIDER_SWITCHED, SHED_UNDER_LOAD, UNSEEN_PARENT, UNSEEN_THREAD, same_block, Classification, MissCause, RequestSnapshot, classify, first_divergence,
                          instructions_after_input, openai_model, served_all, unknown_minimum)
 from .details import (Facts, detail_for, instructions_tokens, last_block_marked, last_marker_shared, marked_tokens,
                       shared_breakpoint, volatile_only)
@@ -983,6 +983,10 @@ class Collector:
             # The edge knows why an unchanged prompt may have been written again (a gateway's own bug): said
             # beside the verdict, which stands.
             result.evidence = f"{result.evidence}; {rec.gateway_note}"
+        if (not curr.cache_reported and not no_cache_model and prompt_tokens > 0
+                and CACHE_NOT_REPORTED not in result.evidence):
+            # Said on every such row, whatever its cause: its 0 cached tokens was not measured (findings._bad_counts).
+            result.evidence = f"{result.evidence}; {NO_CACHED_COUNT}"
 
         # (No "first changed" block on a row judged by its own read: nothing was compared.)
         div = (first_divergence(prev.blocks, curr.blocks, engine=curr.engine)
