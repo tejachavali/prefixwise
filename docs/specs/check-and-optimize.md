@@ -109,8 +109,8 @@ failing tests and keeps one pull request comment.
   cause that another could be hiding is neither new nor gone. Anything less certain is "not determined", with the
   reason listed; an incomplete run is never a pass.
 - Dollars only from the production baseline (the mock's token counts are placeholders). The cost table needs both runs
-  complete, the same scenarios with the same turns on the same models, and a price for every model. A partial figure
-  is `-`.
+  complete, the same scenarios with the same turns on the same models in the same order, and a price for every model.
+  A partial figure is `-`.
 - The comment is its own step, so the step that runs the pull request's code does not hold the token.
 - `fail-on` defaults to `never`: the job fails only when causes are named.
 - Seams tested: `prefixwise check --json`, the script against a stand-in for GitHub's comments API, and the Action's

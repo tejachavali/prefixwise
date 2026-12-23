@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.request
 from collections import Counter
+from math import fsum
 from pathlib import Path
 
 from action_annotate import TITLE, _data, _prop
@@ -113,7 +114,7 @@ def compare(before: dict, after: dict) -> dict:
             x, y = _monthly(before, rates), _monthly(after, rates)
             rows = [(_code(m), x[m], y[m]) for m in sorted(x)]
             if len(rows) > 1:
-                rows.append(("Total", sum(x.values()), sum(y.values())))
+                rows.append(("Total", fsum(x.values()), fsum(y.values())))  # fsum: the same total in any order
             for name, p, q in rows:
                 sign = "" if p == q else "+" if q > p else "-"
                 table.append(f"| {name} | {_usd(p)} | {_usd(q)} | {sign}{_usd(abs(q - p))} |")

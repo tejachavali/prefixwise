@@ -249,6 +249,17 @@ def test_models_swapped_within_a_scenario_have_no_cost_table(tmp_path):
     assert "| before |" in body  # the same order still compares
 
 
+def test_the_same_scenarios_run_in_another_order_cost_the_same(tmp_path):
+    """Before Python 3.12, sum() of the same floats in another order can differ in the last digit."""
+    models = {"a": MODEL, "b": "claude-opus-5-5", "c": "claude-fable-5-1"}
+    same = {"a": ["tool_reserialize", "none", "none"], "b": ["tool_reserialize", "none"],
+            "c": ["tool_reserialize", "tool_reserialize", "none"]}
+    base = {"models": {m: {"provider": "anthropic", "eligible_turns_per_month": n, "mean_reusable_tokens": 25_500}
+                       for m, n in zip(models.values(), (713_000, 457_000, 273_000))}}
+    body, _ = comment(tmp_path, run(same, base, model=models), run(dict(reversed(same.items())), base, model=models))
+    assert re.search(r"\| Total \| (\S+) \| \1 \| \$0 \|", body)
+
+
 def test_an_unreadable_or_old_earlier_report_is_said_and_costs_nothing_else(tmp_path):
     for before in ("{nope", "[]", '{"version": 1, "findings": []}', '{"first": 3, "summary": {"eligible_turns_by_scenario": 4}}'):
         body, _ = comment(tmp_path, run(BAD), before)
