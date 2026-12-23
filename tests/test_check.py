@@ -495,6 +495,14 @@ def test_export_baseline_writes_the_file_and_check_picks_it_up_from_the_working_
 
 # -- packaging -----------------------------------------------------------------------------
 
+def test_json_findings_carry_the_fix_the_text_report_prints(tmp_path):
+    """The Action's annotations read the fix from the JSON, so it must be there, not only in the text."""
+    rep = json.loads(run_check(tmp_path, "--first-turn-delay", "0", "--json", scenarios=("shuffled",)).stdout)
+    f = rep["findings"][0]
+    assert f["cause"] == "tool_reserialize"
+    assert f["fix"].startswith("Send tools in a fixed order") and f["fix_status"] == "proven"
+
+
 def test_the_action_runs_prefixwise_check_and_the_plugin_is_an_entry_point():
     action = (ROOT / "action.yml").read_text()
     assert "using: composite" in action and "prefixwise check" in action and "PIPESTATUS" in action
@@ -513,3 +521,84 @@ def test_a_claude_miss_through_a_gateway_is_projected_at_the_write_rate(model, p
     r = prices.rates_for(model)
     assert prices.miss_rate(model, provider, 10_000) == pytest.approx((r["cache_write_5m"] - r["cache_read"]) / 1e6)
     assert prices.miss_rate(model, provider, 10_000) == prices.miss_rate(model, "anthropic", 10_000)
+
+
+# -- what the Action's pull request comment reads (tools/action_comment.py) ----------------
+
+def _row(session, cause, **kw):
+    return {"session_id": session, "model": "claude-sonnet-5-5", "provider": "anthropic", "cause": cause,
+            "status": 200, "avoidable_tokens": 0, **kw}
+
+
+def test_json_names_one_thing_to_change_first_without_the_mocks_made_up_dollars(tmp_path):
+    rep = json.loads(run_check(tmp_path, "--first-turn-delay", "0", "--json", scenarios=("shuffled", "good")).stdout)
+    first = rep["first"]
+    assert (first["status"], first["cause"], first["turns"], first["scenarios"]) == ("change", "tool_reserialize", 2, 1)
+    assert first["fix"] == "Send the same tools in the same order, written the same way, on every request."
+    assert first["example"] == {"scenario": "shuffled", "turn": 2, "first_changed": "tools[0]"}
+    assert "60 paired requests" in first["evidence"]
+    assert first["usd_per_month"] is None and rep["monthly_miss_usd"] is None  # no baseline: no dollars
+    assert first["gaps"] == []
+    assert rep["summary"]["eligible_turns_by_scenario"] == {"shuffled": {"tool_reserialize": 2}, "good": {"none": 2}}
+    assert rep["summary"]["judged_turns_by_scenario"] == {
+        s: [["claude-sonnet-5-5", eligible] for eligible in (False, True, True)] for s in ("shuffled", "good")}
+
+
+def test_a_run_that_cannot_vouch_for_itself_is_not_determined_with_its_reasons(tmp_path):
+    first = json.loads(run_check(tmp_path, "--first-turn-delay", "0", "--json", scenarios=("good", "crash")).stdout)["first"]
+    assert first["status"] == "not_determined" and first["gaps"] == [
+        "The command exited 3, so some scenarios may not have run to the end."]
+    first = json.loads(run_check(tmp_path, "--first-turn-delay", "0", "--json", scenarios=("single",)).stdout)["first"]
+    assert first["status"] == "not_determined" and "one turn" in first["gaps"][0]
+    first = json.loads(run_check(tmp_path, "--json").stdout)["first"]
+    assert first["status"] == "not_determined" and first["gaps"] == ["No request got a verdict."]
+    rep = check.judge([_row("s", "first_write"), _row("s", "none"), _row("s", "unknown"), _row("s", None, status=500)],
+                      check.DEFAULT_FAIL_ON).to_dict()
+    assert rep["first"]["gaps"] == ["1 request failed or could not be read, and was not judged.",
+                                    "The cause was not determined for 1 request."]
+
+
+def test_nothing_to_change_needs_a_complete_run_and_names_what_the_gate_does_not_judge():
+    rows = [_row("s", "first_write"), _row("s", "none"), _row("s", "history_edit", avoidable_tokens=2000)]
+    rep = check.judge(rows, check.DEFAULT_FAIL_ON).to_dict()
+    assert rep["first"] == {"status": "none_needed", "gaps": []}
+    assert rep["summary"]["avoidable_not_gated"] == {"history_edit": 1}
+
+
+def test_an_allowed_finding_is_never_the_thing_to_change_first():
+    rows = [_row("a", "first_write"), _row("a", "tool_reserialize"), _row("a", "tool_reserialize"),
+            _row("b", "first_write"), _row("b", "volatile_system")]
+    rep = check.judge(rows, check.DEFAULT_FAIL_ON, allow=[{"scenario": "a"}]).to_dict()
+    assert rep["first"]["cause"] == "volatile_system" and rep["first"]["others"] == 0
+
+
+def test_the_first_change_is_ranked_by_projected_dollars_only_when_every_cause_has_them():
+    rows = [_row("a", "first_write"), _row("a", "tool_reserialize"), _row("a", "tool_reserialize"),
+            _row("b", "first_write", model="claude-opus-5-5"), _row("b", "volatile_system", model="claude-opus-5-5")]
+    models = {m: {"provider": "anthropic", "turns_per_month": 1000, "eligible_turns_per_month": 1000,
+                  "mean_reusable_tokens": 10_000} for m in ("claude-sonnet-5-5", "claude-opus-5-5")}
+    prices = PriceTable.load()
+
+    def first(models):
+        rep = check.judge(rows, check.DEFAULT_FAIL_ON)
+        check.project(rep, {"models": models}, prices)
+        return rep.to_dict()
+
+    rep = first(models)
+    opus = 1000 * 10_000 * prices.miss_rate("claude-opus-5-5", "anthropic", 10_000)
+    assert rep["first"]["cause"] == "volatile_system" and rep["first"]["usd_per_month"] == pytest.approx(opus)
+    assert rep["monthly_miss_usd"]["claude-opus-5-5"] == pytest.approx(opus)
+    rep = first({"claude-opus-5-5": models["claude-opus-5-5"]})  # sonnet has no dollars: most turns first
+    assert rep["first"]["cause"] == "tool_reserialize" and rep["first"]["usd_per_month"] is None
+    # A baseline with no eligible turns on a model says nothing about its cost: no dollars, not $0.
+    rep = first({m: {**b, "eligible_turns_per_month": 0} for m, b in models.items()})
+    assert rep["first"]["usd_per_month"] is None and set(rep["monthly_miss_usd"].values()) == {None}
+
+
+def test_a_model_the_mocks_prompt_size_cannot_test_is_not_determined():
+    """The mock reports 2,000 prompt tokens whatever was sent, under the 4,096 Claude Haiku 4.5 caches from, so a
+    real change on it comes out as below_min_prefix."""
+    rows = [_row("s", "first_write", model="claude-haiku-4-5"), _row("s", "below_min_prefix", model="claude-haiku-4-5")]
+    first = check.judge(rows, check.DEFAULT_FAIL_ON).to_dict()["first"]
+    assert first["status"] == "not_determined" and "2,000 prompt tokens" in first["gaps"][0]
+    assert check.judge(rows, check.DEFAULT_FAIL_ON, mock=False).to_dict()["first"]["status"] == "none_needed"
