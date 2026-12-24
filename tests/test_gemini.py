@@ -138,6 +138,23 @@ def cause(run_turns):
     return [v["cause"] for v, _ in run_turns]
 
 
+@pytest.mark.parametrize("model", ["gemini-helium", "models/gemini-helium", "gemini-4-hydrogen"])
+def test_gemini_helium_is_judged_by_the_gemini_4_cache_rules(model):
+    # Google's caching page (aistudio.google.com/docs/caching, read 2026-12-24) lists Gemini Helium with the
+    # Gemini 4 models at a 4,096-token minimum. Its id names no version, unlike gemini-4-hydrogen's.
+    edited = Run()
+    assert cause([edited.turn(request(), usage(10_000), model=model),
+                  edited.turn(request(tools=[{"functionDeclarations": [WEATHER]}]), usage(10_000), model=model),
+                  ]) == ["first_write", "tool_catalog_change"]
+    longer = HISTORY + [model_says("Yes."), user("Thanks.")]
+    short = Run()  # 3,000 tokens: over the 2,048 of the unlisted models, under Gemini 4's 4,096
+    assert cause([short.turn(request(), usage(3_000), model=model),
+                  short.turn(request(longer), usage(3_100), model=model)])[1] == "below_min_prefix"
+    assert gemini.caches_implicitly("gemini-helium-latest") is None  # not an id the page lists
+    # a turn that adds under 2,050 tokens re-processes the last 2,050 of the previous one
+    assert served_all(*_pair(model, 10_000, 10_400, 7_950)) and not served_all(*_pair(model, 10_000, 10_400, 7_750))
+
+
 # -- each block kind -------------------------------------------------------------------------------
 
 def test_each_block_kind_in_the_order_assumed():

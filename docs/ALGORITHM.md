@@ -288,7 +288,7 @@ another model (below). Four rules are Gemini's own:
   no cache (`cache_reported`), and any verdict but `none` becomes `unknown`, legitimate, with no detail, as
   behind an engine that keeps no prefix cache (2.4). The `-latest` aliases `gemini-flash-latest`,
   `gemini-flash-lite-latest` and `gemini-pro-latest` are taken to cache, as 2.5-or-later models (section 7); any
-  other `-latest` id is not placed. Any other id that names no Gemini version (`gemini-exp-1206`, a
+  other `-latest` id is not placed. `gemini-helium` caches too (the page lists it). Any other id that names no Gemini version (`gemini-exp-1206`, a
   tuned model) is not placed: with no `modelVersion` to place it, any verdict but `none` becomes `unknown`
   with its legitimacy left open, since whether it caches is not known. The model judged is the one the
   response names, else the one requested. A read above 0 (an explicit cache) is reported on any model.
@@ -330,7 +330,7 @@ priced at a rate no longer billed) and judged by the 2.5 model's minimum. #170 i
 | Assumption | Where | Today |
 |---|---|---|
 | Prefix order | `PREFIX_ORDER` | explicit cache, then `systemInstruction`, then `tools`, then `contents`. Google does not state the order of the system instruction and the tools; Anthropic and OpenAI put tools first. It decides which change is named when both changed, and where the first changed block is said to be |
-| Minimum cacheable prefix | `min_prefix(model)` | Google's caching page: 4,096 for Gemini 4 Carbon, Argon, Neon and Hydrogen, 3.8 Flash, 3.6 Flash and 3.1 Pro Preview; 2,048 for 2.5 Pro and 2.5 Flash; a model the page does not list gets the lowest, 2,048 |
+| Minimum cacheable prefix | `min_prefix(model)` | Google's caching page: 4,096 for Gemini 4 Carbon, Argon, Neon and Hydrogen, Gemini Helium (judged as a Gemini 4 model throughout), 3.8 Flash, 3.6 Flash and 3.1 Pro Preview; 2,048 for 2.5 Pro and 2.5 Flash; a model the page does not list gets the lowest, 2,048 |
 | Read rounding | `read_slack(model, R, added, granularity)` | 128 tokens, at most an eighth of `R`, as for any provider whose reads are not exact; on Gemini 4, for a turn that added under 2,050 tokens to the previous prompt, 2,178 (the 2,050-token tail Google's caching page says such a turn re-processes, plus 128), at most half of `R`. A Gemini 4 turn that added 2,050 or more gets the general rule, since Google says the whole previous request is then cached |
 
 ## 2. The decision procedure
