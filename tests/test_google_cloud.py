@@ -123,9 +123,11 @@ VERTEX_PREMIUM = {"claude-fable-5-2", "claude-haiku-5-5", "claude-sonnet-5-5", "
                   "claude-sonnet-5", "claude-fable-5-1", "claude-fable-5", "claude-opus-4-8", "claude-opus-4-7",
                   "claude-opus-4-6", "claude-opus-4-5", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-haiku-4-5",
                   "claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2"}  # Anthropic's pricing page, not Google's
+VERTEX_PREMIUM |= {"claude-opus-5-6", "claude-sonnet-5-6"}  # Google's partner-model page, read 2026-12-21
 # The Gemini rows whose "Non-global" price on Google's Model Garden page (read 2026-11-30) is 1.1x Global.
 VERTEX_PREMIUM |= {"gemini-4-carbon", "gemini-4-argon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash",
                    "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"}
+VERTEX_PREMIUM |= {"gemini-helium"}  # the same page, read 2026-12-21
 # Vertex AI's own rows for Gemini 3.7 Flash and 3.5 Flash (same page, read 2026-12-07): Non-global 1.1x Global.
 VERTEX_PREMIUM |= {"publishers/google/models/gemini-3.7-flash", "publishers/google/models/gemini-3.5-flash"}
 

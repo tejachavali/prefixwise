@@ -481,20 +481,22 @@ def test_the_ledger_row_carries_the_mapped_usage():
 
 # -- prices ----------------------------------------------------------------------------------------
 
-GEMINI_ROWS = ("gemini-4-carbon", "gemini-4-argon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash",
-               "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview",
+GEMINI_ROWS = ("gemini-4-carbon", "gemini-4-argon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-helium",
+               "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview",
                "gemini-3.1-pro-preview-customtools", "gemini-3-flash-preview", "gemini-2.5-pro", "gemini-2.5-flash",
                "gemini-2.5-flash-lite", "publishers/google/models/gemini-2.5-pro",
                "publishers/google/models/gemini-2.5-flash")
 # Vertex AI's rows for models the Gemini API routes to another model (read 2026-12-07 from Vertex AI's page only)
 VERTEX_ONLY_ROWS = ("publishers/google/models/gemini-3.7-flash", "publishers/google/models/gemini-3.5-flash")
+READ_LATER = {"gemini-helium": "2026-12-21"}  # rows added after the first read of Google's pages
 
 
 def test_rows_from_google_s_pages():
     for name in GEMINI_ROWS:
         r = T.models[name]
         assert r["provider"] == "gemini"
-        assert "ai.google.dev/gemini-api/docs/pricing" in r["source"] and "read 2026-11-30" in r["source"]
+        assert "ai.google.dev/gemini-api/docs/pricing" in r["source"]
+        assert f"read {READ_LATER.get(name, '2026-11-30')}" in r["source"], name
         assert "cloud.google.com" in r["source"]  # Vertex AI's page, checked against
         assert not any(k.startswith("cache_write") for k in r), name  # Gemini reports no write
         assert "not modelled" in r["note"] or "Implicit caching only" in r["note"]
@@ -599,6 +601,7 @@ PINNED = {
     "gemini-4-argon": (4.00, 20.00, 0.20, None, 1.1, None, False),    # the rates from 2026-12-01
     "gemini-4-neon": (3.00, 15.00, 0.15, None, 1.1, None, False),
     "gemini-4-hydrogen": (1.50, 7.50, 0.075, None, 1.1, None, False),
+    "gemini-helium": (1.50, 7.50, 0.075, None, 1.1, None, False),  # read 2026-12-21
     "gemini-3.8-flash": (0.75, 3.75, 0.075, None, 1.1, "2026-12-31", False),  # introductory
     "gemini-3.6-flash": (0.75, 3.75, 0.075, None, 1.1, "2026-12-31", False),  # introductory
     "gemini-3.5-flash-lite": (0.30, 2.50, 0.03, None, 1.1, None, False),
