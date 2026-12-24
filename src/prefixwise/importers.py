@@ -65,7 +65,7 @@ from .fingerprint import canonical_bytes, schema_sets, unspaced_text
 from .ledger import Ledger, LedgerEntry, avoidable_for_turn, missed_for_turn, unread_write
 from .pricing import PriceTable, breakdown
 
-CLASSIFIER_VERSION = "log-3"  # of the Claude Code rules below; stored on each row
+CLASSIFIER_VERSION = "log-4"  # of the Claude Code rules below; stored on each row
 HIT_SHARE = 0.5  # as the proxy: a turn that read at least half of the reusable prefix is a hit
 # A turn that read this share of what the previous one left cached reused all of it: the log has
 # exact token counts, so a full reuse reads at least 100% (measured on 10,245 real hits).
@@ -81,8 +81,15 @@ ANY_TTL = 3600.0  # the longest Anthropic keeps a cache entry: past it, expired 
 # Appended after the cached prefix: context for an unexplained miss, never a cause.
 _APPENDED = {"deferred_tools_delta": "deferred tools loaded", "mcp_instructions_delta": "MCP instructions updated",
              "skill_listing": "skill listing", "agent_listing_delta": "agent listing updated", "date": "date notice"}
-# Models on which changing effort does not break the cache (Claude Code prompt-caching docs).
-_EFFORT_SAFE = re.compile(r"opus-5-5|sonnet-5-5|haiku-5-5|fable-5-1")
+# Models on which changing effort does not break the cache (Claude Code prompt-caching docs: Fable 5.1 and
+# later, Opus 5.5 and later, Sonnet 5.5 and later, Haiku 5.5).
+# The version digit must end there, so a dated id (claude-fable-5-20260301) is not read as 5.2.
+# shortcut: Opus and Sonnet 6.x and 5.10+ are not matched, so their effort change is named as the cause;
+# widen when one ships (Haiku stays 5.5 only: the page does not say "and later" for it).
+# Not modelled: the page's "your setup decides" (Bedrock, Google Cloud or a Claude apps gateway before Claude
+# Code 2.1.347, experimental betas off, or a HIPAA configuration, keep no cache). There the effort change is
+# never named: the miss reads "unknown", or an upgrade or expiry in the same gap is named alone.
+_EFFORT_SAFE = re.compile(r"(?:opus|sonnet)-5-[5-9](?!\d)|haiku-5-5(?!\d)|fable-5-[1-9](?!\d)")
 
 
 def _int(v) -> int:
