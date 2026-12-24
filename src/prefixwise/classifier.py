@@ -395,6 +395,9 @@ def _role_unchanged(role: str, p: list[BlockFingerprint], c: list[BlockFingerpri
     return len(p) == len(c) and all(_same(a, b) for a, b in zip(p, c))
 
 
+# Appended to a row's evidence when its usage had no cached-token count, whatever its cause (a first write, a model
+# switch): its 0 cached tokens is not a measured 0.
+NO_CACHED_COUNT = "the usage carried no cached-token count"
 CACHE_NOT_REPORTED = ("the prompt's reusable part did not change, but the server reports no cached-token count "
                       "(no prompt_tokens_details in its usage), so a hit cannot be told from a miss")
 # A turn an edge shed under load (TurnRecord.shed): its fingerprints were skipped, so it was not judged, hit or miss.

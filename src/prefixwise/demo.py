@@ -295,6 +295,20 @@ def session_turns(ledger: str, session: str) -> list[dict]:
     return json.loads(out.stdout)["turns"]
 
 
+def _report(ledger: str, *flags: str) -> str:
+    out = subprocess.run(
+        [sys.executable, "-m", "prefixwise", "report", "--ledger", ledger, *flags],
+        capture_output=True,
+        env=_own_env(),
+        text=True,
+        check=False,
+    )
+    if out.returncode:
+        raise DemoError(f"prefixwise report failed: {out.stderr.strip() or out.stdout.strip()}")
+    # The names alone: without --keep the folder is gone once the demo ends.
+    return out.stdout.replace(os.path.dirname(ledger) + os.sep, "")
+
+
 def print_turn(t: dict) -> None:
     cause = t.get("cause") or "-"
     hit = t.get("hit_rate")
@@ -383,7 +397,7 @@ def main(argv: list[str] | None = None, prog: str = "prefixwise demo") -> int:
         help="without --step, the wait between acts (default 0.5)",
     )
     ap.add_argument(
-        "--keep", metavar="DIR", help="keep the two ledgers in this directory"
+        "--keep", metavar="DIR", help="keep the two ledgers and the saved report in this directory"
     )
     ap.add_argument("--no-color", action="store_true", help="plain text")
     args = ap.parse_args(argv)
@@ -420,7 +434,7 @@ def main(argv: list[str] | None = None, prog: str = "prefixwise demo") -> int:
             os.makedirs(workdir, exist_ok=True)
         except OSError as exc:
             raise DemoError(f"cannot keep the ledgers in {workdir}: {exc.strerror or exc}") from None
-        taken = [n for n in ("before.db", "after.db") if os.path.exists(os.path.join(workdir, n))]
+        taken = [n for n in ("before.db", "after.db", "before.json") if os.path.exists(os.path.join(workdir, n))]
         if taken:  # never overwrite a ledger: `before.db` is a name people give their own
             raise DemoError(f"{workdir} already holds {' and '.join(taken)}; --keep takes a directory "
                             "without them")
@@ -470,14 +484,7 @@ def _play(args, provider: str, key: str, workdir: str, sessions: tuple) -> None:
 
     pause(args, "the report: every miss priced, the fixes ranked")
     say()
-    out = subprocess.run(
-        [sys.executable, "-m", "prefixwise", "report", "--ledger", before],
-        capture_output=True,
-        env=_own_env(),
-        text=True,
-        check=False,
-    )
-    print(out.stdout.rstrip() or out.stderr.rstrip())
+    print(_report(before).rstrip())
 
     pause(
         args,
@@ -507,6 +514,19 @@ def _play(args, provider: str, key: str, workdir: str, sessions: tuple) -> None:
         server.shutdown()
         server.drain(5)
         server.server_close()
+
+    saved = os.path.join(workdir, "before.json")
+    with open(saved, "w", encoding="utf-8") as fh:
+        fh.write(_report(before, "--json"))
+    say()
+    say("the check: the first report, saved, beside a report on the rerun", BOLD)
+    say()
+    print(_report(after, "--before", saved).rstrip())
+    say(
+        "\nHere the match is known, because the demo itself sent the same nine scripted turns twice. On your own "
+        "traffic, only you know that.",
+        DIM,
+    )
 
     b, a = totals(before, sessions[0]), totals(after, sessions[1])
     say()

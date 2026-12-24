@@ -72,6 +72,8 @@ turn  prompt  cached    hit             cause  first changed     cost  avoidable
 
 "first changed" is the block where the prompt stopped matching the previous request, counted over the whole prompt: tools, then system, then messages. Turn 4 paid for the whole prompt again. Turn 6 went back to the first order and read 3,329 tokens, the prefix turn 3 had written under that order: the older entry was still cached.
 
+`prefixwise report` starts with what to change first: one fix, the request that shows it, and the steps to check it on a rerun. Save a report with `--json`, make the change, run the same work again, and `prefixwise report --since "$START" --before before.json` puts the two side by side. When nothing needs changing, it says so. It never claims the two runs did the same work, because a report cannot show that ([guide](docs/GUIDE.md#what-to-change-first-and-compare-after-fix)).
+
 With `--optimize`, same agent and same prompts:
 
 | | before | with `--optimize` |
