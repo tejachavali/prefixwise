@@ -288,7 +288,7 @@ another model (below). Four rules are Gemini's own:
   no cache (`cache_reported`), and any verdict but `none` becomes `unknown`, legitimate, with no detail, as
   behind an engine that keeps no prefix cache (2.4). The `-latest` aliases `gemini-flash-latest`,
   `gemini-flash-lite-latest` and `gemini-pro-latest` are taken to cache, as 2.5-or-later models (section 7); any
-  other `-latest` id is not placed. Any other id that names no Gemini version (`gemini-exp-1206`, a
+  other `-latest` id is not placed. `gemini-helium` caches too (the page lists it). Any other id that names no Gemini version (`gemini-exp-1206`, a
   tuned model) is not placed: with no `modelVersion` to place it, any verdict but `none` becomes `unknown`
   with its legitimacy left open, since whether it caches is not known. The model judged is the one the
   response names, else the one requested. A read above 0 (an explicit cache) is reported on any model.

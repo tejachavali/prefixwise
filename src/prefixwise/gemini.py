@@ -68,8 +68,8 @@ def base_model(model: str | None) -> str:
 
 
 # Gemini 4 Carbon, Argon, Neon, Hydrogen; and Helium, whose id names no version: Google's caching page (read
-# 2026-12-24) lists it with them, at the same minimum and read discount.
-_GEMINI_4 = re.compile(r"^gemini-(?:4(?![\d.])|helium(?![\w.]))")
+# 2026-12-24) lists it among them, at the same minimum and read discount. Only that id is listed.
+_GEMINI_4 = re.compile(r"^gemini-(?:4(?![\d.])|helium$)")
 _VERSION = re.compile(r"^gemini-(\d+)(?:\.(\d+))?(?![\d.])")
 
 # Minimum input tokens for implicit caching, per model: Google's caching page
@@ -95,8 +95,8 @@ def caches_implicitly(model: str | None) -> bool | None:
     """Whether a model caches implicitly, so that a read of 0 is a reported 0: "Implicit caching is
     enabled by default for all Gemini 2.5 and newer models" (Google's caching page, read 2026-11-30).
 
-    True for Gemini 2.5 and later (Gemini Helium included), and for the three `-latest` aliases in `_LATEST` (taken to point at a
-    2.5-or-later model; any other `-latest` id is None).
+    True for Gemini 2.5 and later, for Gemini Helium, and for the three `-latest` aliases in `_LATEST` (taken
+    to point at a 2.5-or-later model; any other `-latest` id is None).
     False for an earlier Gemini version (2.0, 1.5) and for Gemma: they do not, so nothing they read
     is claimed as a miss. None for any other id that names no Gemini version (`gemini-exp-1206`, a
     tuned model): whether it caches is not known, and nothing it reads is claimed as a miss either.
@@ -117,7 +117,7 @@ def min_prefix(model: str) -> int:
     (`modelVersion`) where the response names one, since a deprecated id is served by another model.
 
     PROVISIONAL (#170, step 3: the smallest prompt that ever reads). From Google's caching page, which
-    lists 4,096 for the Gemini 4 models, 3.8 Flash, 3.6 Flash and 3.1 Pro Preview, and 2,048 for 2.5
+    lists 4,096 for the Gemini 4 models (Helium among them), 3.8 Flash, 3.6 Flash and 3.1 Pro Preview, and 2,048 for 2.5
     Pro and 2.5 Flash. A model the page does not list (3.5 Flash-Lite, 3.1 Flash-Lite, 3 Flash
     Preview, 2.5 Flash-Lite, a newer one) gets the lowest minimum it lists, 2,048, so "below the
     minimum" is claimed for it only where no listed model could have cached the prompt either."""

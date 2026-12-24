@@ -150,9 +150,9 @@ def test_gemini_helium_is_judged_by_the_gemini_4_cache_rules(model):
     short = Run()  # 3,000 tokens: over the 2,048 of the unlisted models, under Gemini 4's 4,096
     assert cause([short.turn(request(), usage(3_000), model=model),
                   short.turn(request(longer), usage(3_100), model=model)])[1] == "below_min_prefix"
-    tail = Run()  # a turn that adds under 2,050 tokens re-processes the last 2,050 of the previous one
-    assert cause([tail.turn(request(), usage(10_000), model=model),
-                  tail.turn(request(longer), usage(10_400, 7_950), model=model)]) == ["first_write", "none"]
+    assert gemini.caches_implicitly("gemini-helium-latest") is None  # not an id the page lists
+    # a turn that adds under 2,050 tokens re-processes the last 2,050 of the previous one
+    assert served_all(*_pair(model, 10_000, 10_400, 7_950)) and not served_all(*_pair(model, 10_000, 10_400, 7_750))
 
 
 # -- each block kind -------------------------------------------------------------------------------

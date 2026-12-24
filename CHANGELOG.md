@@ -48,7 +48,7 @@
 
 **Fixed:**
 
-- **Gemini Helium's misses were not judged:** its id (`gemini-helium`) names no version, so a turn that read nothing was `unknown` ("names no Gemini version"), and prompts of 2,048 to 4,095 tokens were held to a lower minimum than Google lists. It is now judged by the Gemini 4 cache rules: implicit caching, a 4,096-token minimum, and the 2,050-token tail a short turn processes again (Google's caching page, which lists Helium with the Gemini 4 models, read 2026-12-24).
+- **Gemini Helium's misses were not judged:** its id (`gemini-helium`) names no version, so a turn that read nothing was `unknown` ("names no Gemini version"), and prompts of 2,048 to 4,095 tokens were held to a lower minimum than Google lists. It is now judged by the Gemini 4 cache rules: implicit caching, a 4,096-token minimum, and the 2,050-token tail a short turn processes again. Google's caching page (read 2026-12-24) lists Helium among the Gemini 4 models at 4,096; it states the tail for "Gemini 4", so that part is an inference, not measured (#170).
 
 - **`prefixwise check --bodies` no longer counts appended tokens as avoidable.** A waste verdict counted the whole uncached prompt; it now counts what the ledger counts (`ledger.avoidable_for_turn`): the previous turn's prompt in that session and model, capped at what that turn left in the cache where that is known (`ledger.held_for_turn`: on Anthropic, or where a write was reported), less what was read. A finding's `reusable_tokens` and its projection fall by what the turn appended (`examples/session.jsonl`, turn 3: 3,326, was 3,376). The mock run (`check -- <command>`) was already right.
 
