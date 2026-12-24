@@ -330,7 +330,7 @@ priced at a rate no longer billed) and judged by the 2.5 model's minimum. #170 i
 | Assumption | Where | Today |
 |---|---|---|
 | Prefix order | `PREFIX_ORDER` | explicit cache, then `systemInstruction`, then `tools`, then `contents`. Google does not state the order of the system instruction and the tools; Anthropic and OpenAI put tools first. It decides which change is named when both changed, and where the first changed block is said to be |
-| Minimum cacheable prefix | `min_prefix(model)` | Google's caching page: 4,096 for Gemini 4 Carbon, Argon, Neon and Hydrogen, 3.8 Flash, 3.6 Flash and 3.1 Pro Preview; 2,048 for 2.5 Pro and 2.5 Flash; a model the page does not list gets the lowest, 2,048 |
+| Minimum cacheable prefix | `min_prefix(model)` | Google's caching page: 4,096 for Gemini 4 Carbon, Argon, Neon and Hydrogen, Gemini Helium (judged as a Gemini 4 model throughout), 3.8 Flash, 3.6 Flash and 3.1 Pro Preview; 2,048 for 2.5 Pro and 2.5 Flash; a model the page does not list gets the lowest, 2,048 |
 | Read rounding | `read_slack(model, R, added, granularity)` | 128 tokens, at most an eighth of `R`, as for any provider whose reads are not exact; on Gemini 4, for a turn that added under 2,050 tokens to the previous prompt, 2,178 (the 2,050-token tail Google's caching page says such a turn re-processes, plus 128), at most half of `R`. A Gemini 4 turn that added 2,050 or more gets the general rule, since Google says the whole previous request is then cached |
 
 ## 2. The decision procedure

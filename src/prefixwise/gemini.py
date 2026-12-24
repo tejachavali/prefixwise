@@ -67,7 +67,9 @@ def base_model(model: str | None) -> str:
     return re.sub(r"-\d{3}$", "", m)
 
 
-_GEMINI_4 = re.compile(r"^gemini-4(?![\d.])")  # Gemini 4 Carbon, Argon, Neon, Hydrogen
+# Gemini 4 Carbon, Argon, Neon, Hydrogen; and Helium, whose id names no version: Google's caching page (read
+# 2026-12-24) lists it with them, at the same minimum and read discount.
+_GEMINI_4 = re.compile(r"^gemini-(?:4(?![\d.])|helium(?![\w.]))")
 _VERSION = re.compile(r"^gemini-(\d+)(?:\.(\d+))?(?![\d.])")
 
 # Minimum input tokens for implicit caching, per model: Google's caching page
@@ -93,7 +95,7 @@ def caches_implicitly(model: str | None) -> bool | None:
     """Whether a model caches implicitly, so that a read of 0 is a reported 0: "Implicit caching is
     enabled by default for all Gemini 2.5 and newer models" (Google's caching page, read 2026-11-30).
 
-    True for Gemini 2.5 and later, and for the three `-latest` aliases in `_LATEST` (taken to point at a
+    True for Gemini 2.5 and later (Gemini Helium included), and for the three `-latest` aliases in `_LATEST` (taken to point at a
     2.5-or-later model; any other `-latest` id is None).
     False for an earlier Gemini version (2.0, 1.5) and for Gemma: they do not, so nothing they read
     is claimed as a miss. None for any other id that names no Gemini version (`gemini-exp-1206`, a
@@ -102,7 +104,7 @@ def caches_implicitly(model: str | None) -> bool | None:
     m = base_model(model)
     if m.startswith("gemma-"):
         return False
-    if m in _LATEST:
+    if m in _LATEST or _GEMINI_4.search(m):
         return True
     v = _VERSION.match(m)
     if not v:
