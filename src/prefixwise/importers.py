@@ -86,8 +86,9 @@ _APPENDED = {"deferred_tools_delta": "deferred tools loaded", "mcp_instructions_
 # The version digit must end there, so a dated id (claude-fable-5-20260301) is not read as 5.2.
 # shortcut: Opus and Sonnet 6.x and 5.10+ are not matched, so their effort change is named as the cause;
 # widen when one ships (Haiku stays 5.5 only: the page does not say "and later" for it).
-# Not modelled: the page's "your setup decides" (Bedrock or Google Cloud before Claude Code 2.1.347, or
-# experimental betas off, keep no cache); such a miss reads "unknown", never a wrong cause.
+# Not modelled: the page's "your setup decides" (Bedrock, Google Cloud or a Claude apps gateway before Claude
+# Code 2.1.347, experimental betas off, or a HIPAA configuration, keep no cache). There the effort change is
+# never named: the miss reads "unknown", or an upgrade or expiry in the same gap is named alone.
 _EFFORT_SAFE = re.compile(r"(?:opus|sonnet)-5-[5-9](?!\d)|haiku-5-5(?!\d)|fable-5-[1-9](?!\d)")
 
 
