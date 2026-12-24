@@ -11,6 +11,7 @@ pip install prefixwise
 prefixwise demo                      # no key, no network: three misses named, priced and fixed on a built-in mock
 prefixwise run -- claude             # any agent with an API key: claude, codex, opencode, your own
 prefixwise report --share            # a block you can paste
+prefixwise report --before old.json  # after a fix: a saved report beside this one
 prefixwise report --html             # one page to open or attach: causes, fixes, the costliest sessions turn by turn
 
 prefixwise import claude-code        # Claude Code on a subscription: reads ~/.claude/projects, nothing leaves your machine
@@ -224,7 +225,46 @@ prefixwise report --html report.html         # the report as one HTML page (see 
 prefixwise explain examples/session.jsonl    # offline: diagnose a saved session (examples/ is in this repo)
 ```
 
-**The report as a page.** `prefixwise report --html report.html` writes one self-contained HTML file. It shows the totals, where the money went (cache reads, new input, cache writes, output), each avoidable cause with its fix, the expected misses with their details and fixes, and the five costliest sessions turn by turn (hit rate, cause and the block where the prompt first changed, as `report --session` prints). It fetches nothing and runs no script, so it opens offline and can be attached to an issue or a chat as it is. Like every other output it holds hashes, counts, ids and verdicts, never prompt text. The numbers are exactly `report --json`'s, which the page also embeds (`<script type="application/json" id="prefixwise-report">`). Without a file name, `--html` writes `prefixwise-report-YYYY-MM-DD-HH-MM-SS.html` (local time) in the current folder and never overwrites an earlier report. The file is owner-only (0600), as `export -o` writes. `--since` and `--prices` work as for `report`, and `--limit` as for `report --json` (the embedded JSON is the same); `--detail` is refused with `--html`. `--html -` writes to stdout. It follows the viewer's light or dark theme.
+### What to change first, and compare after fix
+
+`prefixwise report` starts with one decision (from `prefixwise demo`, on its built-in mock):
+
+```
+What to change first
+  Send the same tools in the same order, written the same way, on every request.
+  Why: the same tools were sent in a different order or format (2 requests, about 4,000 avoidable tokens, about $0.0005).
+  Largest one: request 906d7f51-2945-4546-9ddd-4c7c6f9c8b49 in session demo-before-104342, changed at tools[0].
+  Prefixwise can make this change for you with --fix canonical_tools, on prefixwise serve or prefixwise run.
+  Evidence for the fix: replayed on 60 paired requests on each of two models. It recovered 99.9% of the predicted tokens on Claude Haiku 5.5 and 97.5% on Qwen3-4B. Task success stayed at 60 of 60 on Haiku and went from 46 to 45 of 60 on Qwen, within the replay's limit of 5 points. It has not been measured on your work: the rerun does that.
+  2 more avoidable causes below. Change one at a time, so the rerun tells you which one helped.
+```
+
+It is the avoidable cause that cost most, by dollars when every avoidable request is priced and by tokens otherwise. Below it are the steps to check the change:
+
+```bash
+prefixwise report --json > before.json                            # save this report
+sleep 1; START=$(date +%s)                                        # make the change, then note the time
+# run the same work again, the same way
+prefixwise report --since "$START" --before before.json           # compare; --html works here too
+```
+
+`--since` matters: a report covers the whole ledger, so without it the old misses are still in the second one. `date` gives whole seconds, rounded down, and the `sleep 1` puts the time after the last old request. When the report you save has a window (`--since`, `--until`, or one run or import), the printed command names it in unix seconds, so the saved file covers the same time as the report on screen.
+
+The comparison shows both reports' requests, tokens, share read from cache and cost (and cost per successful task, when outcomes are recorded). A cost that is not known for every request is shown as `-`. It then says whether the cause is still there, is not in the second report, or could not be determined. It also names any avoidable cause that is new in the second report, which is what to look for after a release.
+
+**What it does not say.** The workload match is always "unknown". A report does not record which work it covers, and two different workloads can have the same counts, so the comparison never says that a fix worked or what it saved. That is yours to judge, from having run the same work twice. Reports do not record deadlines either, so cost per correct task done on time is not shown.
+
+**When nothing needs changing**, it says so. This is the rerun in the same demo:
+
+```
+What to change next
+  No change needed. Every request was judged and none of the misses was avoidable. Keep the prompts and settings as they are.
+  This covers prompt caching. It says nothing about waiting time or whether the tasks came out right.
+```
+
+It says this only when the report supports it. With a request whose cause is unknown, an answer without a cached-token count or with one larger than its prompt, or nothing but first requests, it says "Not determined" and lists what is missing.
+
+**The report as a page.** `prefixwise report --html report.html` writes one self-contained HTML file. It starts with what to change first, then shows the totals, where the money went (cache reads, new input, cache writes, output), each avoidable cause with its fix, the expected misses with their details and fixes, and the five costliest sessions turn by turn (hit rate, cause and the block where the prompt first changed, as `report --session` prints). It fetches nothing and runs no script, so it opens offline and can be attached to an issue or a chat as it is. Like every other output it holds hashes, counts, ids and verdicts, never prompt text. The numbers are exactly `report --json`'s, which the page also embeds (`<script type="application/json" id="prefixwise-report">`). Without a file name, `--html` writes `prefixwise-report-YYYY-MM-DD-HH-MM-SS.html` (local time) in the current folder and never overwrites an earlier report. The file is owner-only (0600), as `export -o` writes. `--since`, `--until` and `--prices` work as for `report`, and `--limit` as for `report --json` (the embedded JSON is the same); `--detail` is refused with `--html`. `--html -` writes to stdout. It follows the viewer's light or dark theme.
 
 ![The HTML report of prefixwise demo's first run](figures/report-html.png)
 
@@ -586,7 +626,7 @@ Each detail is claimed only when all of its conditions hold; otherwise there is 
 | `prefixwise prune --older-than 30d` | Delete ledger entries older than that (retention). Add `--include-undated` to also drop rows written before 0.3.1. |
 | `prefixwise export [--format jsonl\|csv] [--since 7d] [--where session=s1] [--baseline]` | Every ledger row (facts, never prompt text) for a spreadsheet, notebook or warehouse. |
 | `prefixwise fixes [--json]` | The fixes that would save the most, ranked by the avoidable tokens your own ledger attributes to each cause. |
-| `prefixwise report [--by cause\|session_id\|agent_id\|model\|provider\|task_id\|team\|org\|project\|edge] [--session ID\|latest] [--compare TASK TASK] [--share] [--json]` | Totals and a breakdown, most avoidable first. `--compare`: two tasks side by side (requests, prompt tokens, share from cache, output tokens, avoidable tokens, cost, outcome) with the change from the first to the second; cost only for a task whose every request is priced. `--session`: one session turn by turn: prompt and cached tokens, hit rate, the cause and detail, the block where the prompt first changed, as role[position in the whole prompt: tools, then system, then the conversation] (`tools[0]`, `messages[9]`), the request's cost, avoidable tokens and dollars. Hashes and counts only. |
+| `prefixwise report [--by cause\|session_id\|agent_id\|model\|provider\|task_id\|team\|org\|project\|edge] [--session ID\|latest] [--compare TASK TASK] [--before FILE] [--share] [--json]` | What to change first, then totals and a breakdown, most avoidable first. `--before`: a report saved with `--json`, beside this one ([compare after fix](#what-to-change-first-and-compare-after-fix)). `--compare`: two tasks side by side (requests, prompt tokens, share from cache, output tokens, avoidable tokens, cost, outcome) with the change from the first to the second; cost only for a task whose every request is priced. `--session`: one session turn by turn: prompt and cached tokens, hit rate, the cause and detail, the block where the prompt first changed, as role[position in the whole prompt: tools, then system, then the conversation] (`tools[0]`, `messages[9]`), the request's cost, avoidable tokens and dollars. Hashes and counts only. |
 | `prefixwise task ID --success\|--failure` | Record a task outcome (safe while the proxy runs). |
 | `prefixwise request REQUEST_ID [--json]` | One request's ledger entry (from `X-Prefixwise-Request-Id`). |
 | `prefixwise explain A.json B.json` / `explain SESSION.jsonl [--json] [--fail-on-waste] [--diff]` | Offline diagnosis of saved request bodies, or `{"request": ..., "usage": ..., "session_id": ..., "gap_seconds": ...}` records. |

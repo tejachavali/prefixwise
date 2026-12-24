@@ -188,6 +188,29 @@ are compared on. Longer sessions, more turns and real test runs are where cache 
   fixtures. `model.patch` is written with `--binary`, so a binary file left in the tree cannot stop it
   applying. On a task whose SWE-bench image made every file executable after the base commit (the pytest
   one), the patch also carries those mode changes: noise, which the grading's reset and apply undo.
+- **Whose fix it is** (`swebench/provenance.py`, `grade.py --provenance`; not used by arms S and SO): passing
+  tests say a patch is right, not that the model wrote it, and a label or hash handed in with the patch is the
+  submitter's word. The runner here is the program that calls the model turn by turn (not `run_benchmark.py`,
+  which starts whole runs and never sees a turn). It keeps a log as the run goes (`Chain`): the run, each
+  turn's completion hash and edits, then the final patch's hash, each line an HMAC over itself and the line
+  before it. The grader scores a patch only when that log is whole, was written with the runner's key for this
+  run, task and base commit, ends in this patch, and its turns' edits, replayed on the base commit, give the
+  tree the patch gives. Otherwise the result is `PROVENANCE_REJECTED` and the tests never run.
+  - **Negative control, on every check:** the grader fabricates a log for the same run and patch, right in
+    everything but the key, and must see it rejected; if it is accepted, grading stops with an error.
+  - **Keep the key from the agent and from whoever submits patches:** anyone who holds it can write a valid log.
+    The patch's own code runs in the grading container as root, so the key must never be stored there: pipe it in
+    from outside (`docker exec -i CONTAINER python3 grade.py ... --provenance-key /dev/stdin < key`). The grader
+    refuses a key in a file, and only a child process that ends before the tests start ever holds the key. It cannot
+    tell if you also left a copy in the container.
+  - **Grade in a fresh container that nobody but the runner has written to**, one for each patch, never in the
+    agent's sandbox: a process one patch leaves running could read the key while the next one is checked. The
+    grader does not check the checkout itself: ignored files, git settings or replaced objects left there
+    beforehand can change what the tests see while the log and the patch are both genuine.
+  - **What it does not show:** that a turn's edits came from that turn's completion. The runner vouches for
+    that; the completion's hash lets someone who has the completion check it.
+  - Tested on a small synthetic repository only (`tests/test_jetty_provenance.py`). Jetty gives us no
+    per-turn log kept outside the sandbox, so S and SO results carry no provenance.
 - **S: Claude Code on SWE-bench's own image**, nothing added. Prefixwise reads Claude Code's logs, as in A.
 - **SO: opencode through the Prefixwise proxy**, on SWE-bench's image with Node 22, opencode 1.19.6,
   Prefixwise 0.13.1 (in conda's base Python, not the task's env) and the `opencode` wrapper added
@@ -341,7 +364,7 @@ and says so.
 | `image/opencode-wrapper.sh` | The `opencode` wrapper in the image: opencode through the Prefixwise proxy |
 | `image/opencode_route.py` | Where opencode sends a provider's requests, and the config that points it at the proxy |
 | `image/Dockerfile.swebench` | Arm SO's image: SWE-bench's image for a task, with opencode and its wrapper added |
-| `swebench/` | SWE-bench Verified tasks: the frozen instances, the runbook template, the grader, the tool that freezes them |
+| `swebench/` | SWE-bench Verified tasks: the frozen instances, the runbook template, the grader, the runner's log it can check a patch against (`provenance.py`), the script that freezes them |
 | `../../.github/workflows/jetty-image-delete.yml` | Deletes a benchmark image package from GHCR when its runs are done |
 | `image/pw_collect.py` | Finds Prefixwise and the agent's logs (Claude Code's or Codex's), imports, writes the reports; never fails its caller |
 | `arms.json` | Each arm's `init_params` (with its agent and model, for C and O), and its role |

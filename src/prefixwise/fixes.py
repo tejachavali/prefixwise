@@ -55,6 +55,9 @@ FIX_STATUS = {
         "evidence": "E4 live 2026-11-06: 99.9% of predicted savings realised on Anthropic (Haiku 5.5), "
                     "97.5% on vLLM (Qwen3-4B); task success flat (0/60 and 1/60 turns changed). "
                     "experiments/e4/runs/2026-11-06-live.md",
+        "plain": "replayed on 60 paired requests on each of two models. It recovered 99.9% of the predicted tokens on "
+                 "Claude Haiku 5.5 and 97.5% on Qwen3-4B. Task success stayed at 60 of 60 on Haiku and went from 46 to "
+                 "45 of 60 on Qwen, within the replay's limit of 5 points.",
     },
     "auto_breakpoints": {
         "status": "proven",
@@ -62,6 +65,8 @@ FIX_STATUS = {
                     "predicted savings realised, prompt-side cost down 85.6% with the write surcharge included, "
                     "task success flat (59/60 off, 60/60 on), no marker rejected. Multi-turn sessions; one model. "
                     "experiments/e4/runs/2026-11-09-auto-breakpoints-live.md",
+        "plain": "replayed on 60 paired requests on one model, Claude Haiku 5.5, for a client that sent no markers. It "
+                 "recovered 106.8% of the predicted savings. Task success went from 59 to 60 of 60.",
     },
     "cache_key": {
         "status": "recommended",

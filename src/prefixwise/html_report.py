@@ -49,20 +49,23 @@ def _script_json(data) -> str:
     return text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
 
 
-def report_data(led, since: float | None, prices, limit: int = 20) -> dict:
+def report_data(led, since: float | None, prices, limit: int = 20, until: float | None = None) -> dict:
     """What `prefixwise report --json` prints, for the same ledger, window, prices and --limit."""
     from .findings import findings
 
-    return {"findings": findings(led, since=since, prices=prices), "summary": led.summary(since=since),
-            "by": "cause", "rows": led.rollup("cause", since=since)[:limit]}
+    return {"findings": findings(led, since=since, until=until, prices=prices),
+            "summary": led.summary(since=since, until=until),
+            "by": "cause", "rows": led.rollup("cause", since=since, until=until)[:limit]}
 
 
-def _sessions(led, since: float | None, limit: int = TOP_SESSIONS) -> list[tuple[dict, list[dict]]]:
+def _sessions(led, since: float | None, limit: int = TOP_SESSIONS,
+              until: float | None = None) -> list[tuple[dict, list[dict]]]:
     """The costliest sessions (avoidable dollars, then avoidable tokens, then cost), each with its turns."""
-    rows = [r for r in led.rollup("session_id", since=since) if r.get("session_id") is not None]
+    rows = [r for r in led.rollup("session_id", since=since, until=until) if r.get("session_id") is not None]
     rows.sort(key=lambda r: (r.get("avoidable_cost") or 0, r.get("avoidable_tokens") or 0, r.get("cost") or 0,
                              r.get("requests") or 0), reverse=True)
-    return [(r, led.turns(r["session_id"], since=since)) for r in rows[:limit]]
+    return [(r, [t for t in led.turns(r["session_id"], since=since)
+                 if until is None or (t["recorded_at"] is not None and t["recorded_at"] < until)]) for r in rows[:limit]]
 
 
 def _n(count, word: str) -> str:
@@ -87,7 +90,7 @@ def _bound(s: dict) -> tuple[dict, bool]:
 
 
 def _summary(f: dict) -> str:
-    from .findings import from_to, share_pct
+    from .findings import _priced_note, avoidable_priced, from_to, share_pct
 
     s = f["summary"]
     bound, whole = _bound(s)
@@ -107,8 +110,66 @@ def _summary(f: dict) -> str:
         priced = "" if s["requests_priced"] == s.get("requests") else \
             f"{_int(s['requests_priced'])} of {_int(s.get('requests'))} requests priced"
         tiles += [_tile("Cost", _usd(s.get("cost_usd")), priced),
-                  _tile("Avoidable cost", ("at most " if whole else "") + _usd(s.get("avoidable_cost_usd")))]
+                  _tile("Avoidable cost", ("at most " if whole else "") + _usd(s.get("avoidable_cost_usd")),
+                        _priced_note(*(avoidable_priced(f) or (None, None))).strip())]
     return '<section><div class="tiles">' + "".join(tiles) + "</div></section>"
+
+
+def _first(first: dict, steps: list, title: str = "What to change first") -> str:
+    """The one decision, before any number: the terminal's card (next_step.render_first) in the same words."""
+    from . import next_step as n
+
+    out = [f'<section class="first"><h2>{_e(title)}</h2>']
+    say = lambda text, cls="": out.append(f'<p{f" class={cls!r}" if cls else ""}>{_e(text)}</p>')  # noqa: E731
+    if first["status"] == n.CHANGE:
+        say(first["fix"] or "No fix is recorded for this cause: prefixwise report --detail shows the evidence.", "lead")
+        say(f"Why: {first['what']} ({n.size_line(first)}).")
+        if where := n.where_line(first):
+            say(f"Largest one: {where}.", "muted")
+        if proxy := n.proxy_line(first):
+            say(proxy)
+        say(f"Evidence for the fix: {n.evidence_line(first)}", "muted")
+        if first["others"]:
+            say(f"{first['others']} more avoidable cause{'' if first['others'] == 1 else 's'} below. Change one at a "
+                "time, so the rerun tells you which one helped.", "muted")
+        if first["gaps"]:
+            say("Also not determined: " + " ".join(first["gaps"]), "muted")
+    elif first["status"] == n.TEST:
+        say("Nothing was wasted. One thing is worth a test:")
+        say(first["fix"], "lead")
+        say(f"Why: {first['what']}.")
+    elif first["status"] == n.NONE_NEEDED:
+        say(n.NONE_NEEDED_TEXT, "lead")
+        say(n.SCOPE_TEXT, "muted")
+    else:
+        say("Not determined. No avoidable waste was found, and this report cannot rule it out:", "lead")
+        out.append("<ul>" + "".join(f"<li>{_e(g)}</li>" for g in first["gaps"]) + "</ul>")
+    if failed := n.failed_line(first):
+        say(failed, "muted")
+    if steps:
+        out.append("<h3>Compare after fix</h3><ol>" + "".join(
+            f"<li>{_e(text)}{f'<pre>{_e(command)}</pre>' if command else ''}</li>" for text, command in steps) + "</ol>")
+    out.append("</section>")
+    return "".join(out)
+
+
+def _compare(c: dict) -> str:
+    """A saved report beside this one, in the terminal's words (next_step.render_compare)."""
+    from . import next_step as n
+
+    a, b = c["before"], c["after"]
+    out = ['<section class="compare"><h2>Compare after fix</h2>'
+           f'<p class="muted">before: {_e(a["label"])} ({_e(n._when(a))})<br>after: {_e(b["label"])} ({_e(n._when(b))})</p>'
+           f'<p><b>Workload match: unknown.</b> {_e(c["workload_match"]["why"])} Read these as two reports side by '
+           'side.</p><div class="scroll"><table><thead><tr><th></th><th class="n">before</th><th class="n">after</th></tr>'
+           "</thead><tbody>"]
+    out += [f'<tr><td>{_e(k)}</td><td class="n">{_e(x)}</td><td class="n">{_e(y)}</td></tr>' for k, x, y in n.compare_rows(c)]
+    out.append("</tbody></table></div>")
+    out += [f"<p>{_e(line)}</p>" for line in n.result_lines(c)]
+    out += [f"<p>New in the second report: {_e(x['what'])} ({_e(n._req(x['requests']))}, "
+            f"{x['avoidable_tokens']:,.0f} avoidable tokens).</p>" for x in c["new_causes"]]
+    out.append("<h3>Before you rely on this</h3><ul>" + "".join(f"<li>{_e(x)}</li>" for x in c["notes"]) + "</ul></section>")
+    return "".join(out)
 
 
 def _bill(f: dict) -> str:
@@ -156,10 +217,10 @@ def _waits(f: dict) -> str:
 
 
 def _causes(f: dict, command: str = "serve") -> str:
-    from .findings import DETAIL_FIX, expected_details
+    from .findings import DETAIL_FIX, _priced_note, expected_details, ranked
     from .fixes import FIX_WHERE
 
-    waste, expected = f.get("waste") or [], f.get("expected") or []
+    waste, expected = ranked(f), f.get("expected") or []
     s = f["summary"]
     if not waste and not expected:
         return f"<section><h2>Why the cache missed</h2><p>{_e(_no_waste(f))}</p></section>" if s.get("requests") else ""
@@ -167,7 +228,7 @@ def _causes(f: dict, command: str = "serve") -> str:
     out = ['<section><h2>Why the cache missed</h2>']
     if waste:
         out.append('<p class="muted">Avoidable: a change on the client\'s side broke the cached prefix. '
-                   "Ranked by the tokens it cost.</p>")
+                   f"Ranked by {'cost' if f['first'].get('ranked_by') == 'cost' else 'the tokens it cost'}.</p>")
         bound, whole = _bound(s)
         if bound.get("requests"):
             part = "All" if whole else f"{_int(bound.get('tokens'))} tokens"
@@ -179,7 +240,8 @@ def _causes(f: dict, command: str = "serve") -> str:
             out.append('<div class="cause">'
                        f'<div class="row"><code>{_e(c["cause"])}</code><span>{_n(c.get("requests"), "request")}, '
                        f'<b>{_int(c.get("avoidable_tokens"))}</b> avoidable tokens, '
-                       f'<b>{_usd(c.get("avoidable_cost_usd"))}</b></span></div>'
+                       f'<b>{_usd(c.get("avoidable_cost_usd"))}</b>'
+                       f'{_priced_note(c.get("requests_avoidable_priced"), c.get("requests_avoidable"))}</span></div>'
                        + _bar((c.get("avoidable_tokens") or 0) / top, "waste")
                        + f'<p>{_e(c.get("what"))}.</p>'
                        + (f'<p class="fix"><b>Fix</b>: {_e(c.get("fix"))}</p>' if c.get("fix") else "")
@@ -282,6 +344,9 @@ code{font:0.88em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .bar{height:6px;background:var(--line);border-radius:3px;margin:6px 0}
 .bar span{display:block;height:100%;border-radius:3px;background:var(--accent)}.bar.waste span{background:var(--waste)}
 .fix{background:var(--card);border-radius:6px;padding:6px 10px}.detail{margin-left:12px;font-size:.9rem}
+.first{border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:8px;padding:4px 18px 10px;
+margin-top:20px}.first h2,.compare h2{margin-top:12px}.first p{margin:6px 0}.lead{font-size:1.1rem;font-weight:600}
+.first li{margin:6px 0}.first pre{margin:4px 0;white-space:pre-wrap}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.9rem}
 th,td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}tr.hit td{background:var(--hit)}
@@ -292,15 +357,17 @@ font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 
 
 def render(led, *, since: float | None = None, since_label: str | None = None, prices=None,
-           generated: float | None = None, limit: int = 20) -> str:
-    """The page, as text."""
+           generated: float | None = None, limit: int = 20, until: float | None = None, until_label: str | None = None,
+           command: str = "prefixwise report", before=None) -> str:
+    """The page, as text. `command` is the report command for this ledger, for the rerun steps; `before`, a
+    (name, findings) pair from a saved report (next_step.load_report), adds the comparison."""
     from . import __version__
     from .findings import render as render_text
 
-    data = report_data(led, since, prices, limit)
+    data = report_data(led, since, prices, limit, until)
     f = data["findings"]
     s = f["summary"]
-    window = f"since {since_label}" if since_label else "the whole ledger"
+    window = " ".join(f"{k} {v}" for k, v in (("since", since_label), ("until", until_label)) if v) or "the whole ledger"
     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(generated if generated is not None else time.time()))
     head = (f"<title>Prefixwise report</title><style>{_CSS}</style>"
             # The numbers, as `report --json` prints them. Every <, > and & is a JSON escape, so no value from
@@ -309,15 +376,21 @@ def render(led, *, since: float | None = None, since_label: str | None = None, p
             '<script type="application/json" id="prefixwise-report">' + _script_json(data) + "</script>")
     body = [f'<main><h1>Prefixwise report</h1><p class="muted">{_e(window)}, generated {_e(when)} by '
             f"Prefixwise {_e(__version__)}. Hashes, counts and verdicts only: no prompt text.</p>"]
+    if before:
+        from .next_step import compare
+        body += [_compare(compare(before[1], f, before[0], window)), _first(f["first"], [], "What to change next")]
     if not (s.get("requests") or s.get("requests_failed")):
         body.append("<section><h2>No requests yet</h2><p>"
-                    + ("Nothing was recorded in this window. Widen or drop <code>--since</code>."
+                    + ("Nothing was recorded in this window. Widen or drop <code>--since</code> and <code>--until</code>."
                        if since is not None else
                        "Run an agent through Prefixwise first (<code>prefixwise run -- &lt;your agent&gt;</code>, "
                        "or <code>prefixwise serve</code>), or try <code>prefixwise demo</code>.")
                     + "</p></section>")
     else:
-        body += [_summary(f), _bill(f), _causes(f), _session_section(_sessions(led, since))]
+        if not before:
+            from .next_step import rerun_steps
+            body.append(_first(f["first"], rerun_steps(f["first"], command, since, until)))
+        body += [_summary(f), _bill(f), _causes(f), _session_section(_sessions(led, since, until=until))]
         body.append("<section><details><summary>The same report as text (<code>prefixwise report</code>)</summary>"
                     f"<pre>{_e(render_text(f))}</pre></details></section>")
     body.append("</main>")
