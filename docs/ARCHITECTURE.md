@@ -261,7 +261,8 @@ blamed for a change in its conversation: it is judged by its own read (`none` if
 its prompt came from the cache, else `unknown`); a change in its tools or system prompt is still
 named. The specification
 is [ALGORITHM.md](ALGORITHM.md); this is its outline. The
-first rule that fires wins; later ones are kept as secondary causes. In order:
+first rule that fires wins. Secondary causes keep a change that cost nothing (step 2) and a few notes;
+a later change in the same request is not checked. In order:
 
 1. **No previous turn:** `none` if the cache served at least half of it (an entry written before it), else
    `first_write` (or `fork_boundary` for a forked session's first turn).
