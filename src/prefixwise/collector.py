@@ -897,15 +897,18 @@ class Collector:
                 result.evidence = (f"the provider fell back from {rec.fallback_from} to {rec.model} (server-side "
                                    f"fallback), {why} ({result.evidence})")
                 lifetime_evidence = None  # (another model's cache, not an expiry: #270)
-            elif rec.model == rec.fallback_from and result.cause is not MissCause.NONE:
+            elif rec.model == rec.fallback_from:
                 # (the response names no model: the turn stayed in the requested model's lane)
-                result = Classification(MissCause.MODEL_SWITCH, True,
-                                        "a fallback model wrote this response (server-side fallback; the response "
-                                        "does not name it), and its cache is its own "
-                                        f"(classifier: {result.cause.value}, {result.evidence})",
-                                        result.secondary + [result.cause], native_reason)
-                # Its cold read is the fallback model's cache, not an expiry of the requested model's: no
-                # lifetime evidence, as for a provider switch below (#270).
+                if result.cause is not MissCause.NONE:
+                    result = Classification(MissCause.MODEL_SWITCH, True,
+                                            "a fallback model wrote this response (server-side fallback; the "
+                                            "response does not name it), and its cache is its own "
+                                            f"(classifier: {result.cause.value}, {result.evidence})",
+                                            result.secondary + [result.cause], native_reason)
+                # Whatever it read was the fallback model's cache, not the requested model's: a cold read is no
+                # expiry of it (#270), and a warm one no proof that it held (#371). No lifetime evidence either
+                # way, as for a provider switch below. (A response that names the fallback model is that
+                # model's own turn, compared with its own lane: its read is evidence of that model's cache.)
                 lifetime_evidence = None
         was = getattr(prev, "answered_model", None) if prev is not None else None
         switched = bool(

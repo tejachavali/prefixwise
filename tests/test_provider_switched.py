@@ -111,3 +111,35 @@ def test_a_fallback_turn_teaches_nothing_about_the_cache_lifetime(gap, named):
     rows = _run(_turn(0, None, 0), _turn(1, None, 3968), _turn(2, None, 0, **late))
     assert rows[2].cause == "model_switch" and rows[2].legit is True
     assert rows[2].lifetime_evidence is None
+
+
+@pytest.mark.parametrize("gap", [120, 400])
+def test_a_hit_on_an_unnamed_fallback_teaches_nothing_about_the_cache_lifetime(gap):
+    """#371: the same for a hit. A response that names no model stays in the requested model's lane, but its
+    warm read was the fallback model's cache (sticky routing to it): no proof that the requested model's cache
+    held over that gap, so the row gives no lifetime evidence and the learned lifetime does not move."""
+    def learned(**over):
+        c = Collector(Ledger(":memory:"), PriceTable.load(""))
+        rows, at = [c.ingest(_turn(0, None, 0))[1]], 1_000.0
+        for i in range(1, 7):  # six warm reads after idle gaps: past the five the estimate needs
+            at += gap
+            rows.append(c.ingest(_turn(i, None, 3968 + 20 * (i - 1), sent_at=at, done_at=at + 1,
+                                       **(over if i > 1 else {})))[1])
+        return rows, c.lifetimes.estimate("openai", "gpt-5.6-luna")
+    plain, observed = learned()
+    assert all(r.cause == "none" and r.lifetime_evidence == 1 for r in plain[1:])
+    assert observed is not None  # the evidence a fallback must not give
+    rows, observed = learned(fallback_from="gpt-5.6-luna")
+    assert all(r.cause == "none" for r in rows[1:]) and all(r.lifetime_evidence is None for r in rows[2:])
+    assert observed is None
+
+
+def test_a_hit_on_a_named_fallback_is_that_model_s_own_evidence():
+    """A response that names the fallback model is that model's turn, compared with its own lane: a hit there is
+    what that model's cache held, so it stays evidence (for that model, not the one asked for)."""
+    fb = dict(model="gpt-5.6-luna-mini", response_model="gpt-5.6-luna-mini", fallback_from="gpt-5.6-luna")
+    same = FP.fingerprint_blocks(extract_blocks(_body(1), "openai"))
+    rows = _run(_turn(0, None, 0, **fb), _turn(1, None, 3968, **fb),
+                _turn(2, None, 3968, blocks=same, sent_at=1411.0, done_at=1412.0, **fb))
+    assert rows[2].cause == "none" and rows[2].lifetime_evidence == 1
+
