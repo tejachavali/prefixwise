@@ -79,7 +79,7 @@ pub struct Turn {
     /// thread.
     pub body: Body,
     /// Request headers, any case. Identity comes from Prefixwise's own headers (`x-prefixwise-session-id`,
-    /// `-agent-id`, `-task-id`, `-team`, `-org`, `-project`, `-fork-of`, `-compaction-event`, `-cache-ttl`),
+    /// `-agent-id`, `-task-id`, `-team`, `-org`, `-project`, `-tag`, `-fork-of`, `-compaction-event`, `-cache-ttl`),
     /// a client's (`x-session-id`, Codex's `thread-id`/`session-id`, `x-claude-code-session-id`, OpenHands'
     /// `x-openhands-root-session-id`, also the task), and the
     /// credential's workspace from `x-api-key`, `api-key` or `authorization` (only a 12-hex digest is kept).
@@ -91,6 +91,9 @@ pub struct Turn {
     /// Time spent waiting on the provider, and the gateway's own time, in milliseconds, when it measures them.
     pub latency_ms: Option<f64>,
     pub overhead_ms: Option<f64>,
+    /// A streamed answer: milliseconds from the send to the answer's first bytes, when the gateway measures them
+    /// ([`crate::EdgeLayer`] does). Recorded only when the request asked for a stream.
+    pub first_byte_ms: Option<f64>,
     /// The gateway's request id for this turn; a random UUID when None.
     pub request_id: Option<String>,
 }
@@ -114,6 +117,7 @@ impl Turn {
             done_at,
             latency_ms: None,
             overhead_ms: None,
+            first_byte_ms: None,
             request_id: None,
         }
     }
@@ -194,6 +198,7 @@ struct Prepared {
     team: Option<String>,
     org: Option<String>,
     project: Option<String>,
+    tag: Option<String>,
 }
 
 /// The request bodies [`Recorder::sent`] read, kept for its turn's build so the body is not read twice, up to
@@ -508,6 +513,7 @@ impl Recorder {
             team: owner_label(header("x-prefixwise-team")),
             org: owner_label(header("x-prefixwise-org")),
             project: owner_label(header("x-prefixwise-project")),
+            tag: owner_label(header("x-prefixwise-tag")),
         }
     }
 
@@ -874,6 +880,7 @@ impl Recorder {
             team: p.team.clone(),
             org: p.org.clone(),
             project: p.project.clone(),
+            tag: p.tag.clone(),
             edge: Some(self.edge.clone()),
             sent_at: turn.sent_at,
             status,
@@ -884,6 +891,11 @@ impl Recorder {
             fallback_from: fallback.map(|_| ctx_model),
             response_id,
             native_reason,
+            ttft_ms: if py::opt_truthy(py::get(body, "stream")) {
+                turn.first_byte_ms.and_then(crate::record::ttft_ms_of)
+            } else {
+                None
+            },
             latency_ms: turn.latency_ms,
             overhead_ms: turn.overhead_ms,
             done_at: turn.done_at,
@@ -990,6 +1002,7 @@ impl Recorder {
             team: owner_label(header("x-prefixwise-team")),
             org: owner_label(header("x-prefixwise-org")),
             project: owner_label(header("x-prefixwise-project")),
+            tag: owner_label(header("x-prefixwise-tag")),
             edge: Some(self.edge.clone()),
             sent_at: turn.sent_at,
             status,
@@ -1004,6 +1017,7 @@ impl Recorder {
                 py::get(&payload, "id").cloned().filter(|v| !v.is_null())
             },
             native_reason: None,
+            ttft_ms: None,
             latency_ms: turn.latency_ms,
             overhead_ms: turn.overhead_ms,
             done_at: turn.done_at,

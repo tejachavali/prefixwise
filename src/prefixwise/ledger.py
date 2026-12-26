@@ -34,7 +34,7 @@ import weakref
 from collections import deque
 from dataclasses import astuple, dataclass, fields
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 18
 # Seconds the ledger's writer thread waits for another row before it ends (the next row starts it
 # again); the most rows one commit takes; and the most rows queued: past it, `record` commits the
 # queue itself (a disk that stalls slows the caller down, as before the writer, rather than fill memory).
@@ -177,6 +177,14 @@ class LedgerEntry:
     # cache_write_tokens less this. None when the usage gives no split (not reported, which is not 0), and on
     # older rows.
     cache_write_12h_tokens: int | None = None
+    # Schema 17: what the caller marked the request as (GLOSSARY.md: Tag), an experiment, a prompt version or a
+    # rollout, from the X-Prefixwise-Tag header: a plain label, stored as given (records.owner_label). None when
+    # the request had none, and on older rows.
+    tag: str | None = None
+    # Schema 18: a streamed answer's milliseconds from the request's send to the first bytes of its answer
+    # (records.TurnRecord.ttft_ms), so what a cache hit is worth in time shows beside latency_ms, which runs to the
+    # last byte. None for an answer sent whole, where the edge did not see its first bytes, and on older rows.
+    ttft_ms: int | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -350,7 +358,9 @@ _MIGRATIONS = {"task_id": "TEXT", "request_id": "TEXT", "completion_tokens": "IN
                "rebuild_basis": "TEXT", "cache_markers_from": "TEXT",  # schema 13
                "waited_on": "TEXT",  # schema 14
                "team": "TEXT", "org": "TEXT", "project": "TEXT", "edge": "TEXT",  # schema 15
-               "cache_write_12h_tokens": "INTEGER"}  # schema 16
+               "cache_write_12h_tokens": "INTEGER",  # schema 16
+               "tag": "TEXT",  # schema 17
+               "ttft_ms": "INTEGER"}  # schema 18
 
 _COLUMNS = [f.name for f in fields(LedgerEntry)]
 
@@ -966,7 +976,8 @@ class Ledger:
                 "avoidable_cost": (m["avoidable_cost_usd"] or 0) if priced else None,
                 "cost_per_successful_task": m["cost_per_successful_task_usd"]}
 
-    ROLLUP_KEYS = ("cause", "session_id", "agent_id", "model", "provider", "task_id", "team", "org", "project", "edge")
+    ROLLUP_KEYS = ("cause", "session_id", "agent_id", "model", "provider", "task_id", "team", "org", "project", "tag",
+                   "edge")
 
     def rollup(self, by: str = "cause", since: float | None = None, until: float | None = None) -> list[dict]:
         """Requests and tokens grouped by one column, most avoidable first.

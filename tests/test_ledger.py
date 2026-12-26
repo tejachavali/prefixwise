@@ -72,7 +72,7 @@ def test_a_schema_10_ledger_gains_the_divergence_range_columns(tmp_path):
 
     from prefixwise.ledger import _MIGRATIONS, SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 16
+    assert SCHEMA_VERSION == 18
     path = tmp_path / "v10.db"
     conn = sqlite3.connect(path)
     conn.execute("""CREATE TABLE entries (id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -93,7 +93,7 @@ def test_a_schema_10_ledger_gains_the_divergence_range_columns(tmp_path):
                      divergence_offset=28_410, divergence_span=60), at=2)
     old, new = led.turns("s")
     assert old["divergence_offset"] is None and old["first_changed"] == "system[0]"
-    assert new["schema_version"] == 16 and new["first_changed"] == "system[0] @ 28,410–28,470 B"
+    assert new["schema_version"] == 18 and new["first_changed"] == "system[0] @ 28,410–28,470 B"
 
 
 def test_a_schema_11_ledger_gains_the_instructions_uncached_columns(tmp_path):
@@ -184,9 +184,9 @@ def test_a_schema_14_ledger_gains_the_owner_and_edge_columns(tmp_path):
     led.flush()
     with led.reader() as c:
         rows = c.execute(f"SELECT schema_version, {', '.join(OWNER_COLUMNS)} FROM entries ORDER BY id").fetchall()
-    assert SCHEMA_VERSION == 16
+    assert SCHEMA_VERSION == 18
     assert [tuple(r) for r in rows] == [(14, None, None, None, None),
-                                        (16, "ml-platform", "acme", "rag", "litellm/1.113.2")]
+                                        (18, "ml-platform", "acme", "rag", "litellm/1.113.2")]
 
 
 def test_rollup_by_cause():

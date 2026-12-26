@@ -168,6 +168,7 @@ fn turn(input: &Value) -> prefixwise_edge::Turn {
         t = t.header(k, v.as_str().unwrap());
     }
     t.latency_ms = input["latency_ms"].as_f64();
+    t.first_byte_ms = input["ttft_ms"].as_f64();
     t.request_id = input["request_id"].as_str().map(String::from);
     t
 }

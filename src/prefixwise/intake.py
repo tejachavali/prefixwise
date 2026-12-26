@@ -57,7 +57,7 @@ QUEUE_SIZE = int(os.environ.get("PREFIXWISE_INTAKE_COPIES", "20000"))
 MAX_BYTES = int(os.environ.get("PREFIXWISE_INTAKE_BYTES", str(256 * 1024 * 1024)))  # their request bytes
 POLL_SECONDS = 0.05
 # A copy's own fields read as the headers the proxy reads, where neither its recorded headers nor its request body
-# name them (the owner's, team / org / project, are read so by gateway_import already): who sent it, and the
+# name them (the owner's, team / org / project, and the tag are read so by gateway_import already): who sent it, and the
 # gateway's trace context.
 LABEL_FIELDS = {"session_id": "x-prefixwise-session-id", "agent_id": "x-prefixwise-agent-id",
                 "task_id": "x-prefixwise-task-id", "traceparent": "traceparent", "tracestate": "tracestate"}

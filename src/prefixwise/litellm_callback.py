@@ -452,17 +452,42 @@ def _user_of(kwargs) -> str | None:
     return None if user_id is None or _claude_code_session_of(kwargs) else user_id
 
 
+def _client_headers(kwargs) -> dict:
+    """The client's request headers, lower-cased, as the LiteLLM proxy server keeps them
+    (`litellm_params.proxy_server_request.headers`); {} for a call made in process."""
+    request = (kwargs.get("litellm_params") or {}).get("proxy_server_request")
+    headers = request.get("headers") if isinstance(request, dict) else None
+    return {str(k).lower(): v for k, v in headers.items()} if isinstance(headers, dict) else {}
+
+
+def _ttft_ms(kwargs, start_time) -> float | None:
+    """A streamed call's time to its first chunk: LiteLLM's completion_start_time (set by its stream wrapper when the
+    first chunk arrives) less the call's start. None for a call that was not streamed, where LiteLLM sets it to the
+    call's end."""
+    first = kwargs.get("completion_start_time")
+    if not kwargs.get("stream") or first is None or start_time is None:
+        return None
+    try:
+        return (first - start_time).total_seconds() * 1000
+    except Exception:  # noqa: BLE001 - not datetimes: no time
+        return None
+
+
+def _tag_of(kwargs) -> str | None:
+    """The request's tag (GLOSSARY.md: Tag), from the X-Prefixwise-Tag header the client sent the proxy server; read
+    and checked where every edge's is (proxy.labels_of)."""
+    from .proxy import LABEL_HEADERS
+    return _client_headers(kwargs).get(LABEL_HEADERS["tag"])
+
+
 def _openhands_root(kwargs) -> str | None:
     """OpenHands' root conversation id (`x-openhands-root-session-id`, proxy.OPENHANDS_ROOT), from the request
     headers the LiteLLM proxy server keeps (`litellm_params.proxy_server_request.headers`). The proxy server also
     makes it the call's `litellm_session_id` when it reads as an id (its `x-<vendor>-session-id` rule); this is
     for when it did not, and for the task id, which LiteLLM does not set (#264)."""
     from .proxy import OPENHANDS_ROOT, _short_id
-    request = (kwargs.get("litellm_params") or {}).get("proxy_server_request")
-    headers = request.get("headers") if isinstance(request, dict) else None
-    if not isinstance(headers, dict):
-        return None
-    return next((_short_id(v) for k, v in headers.items() if str(k).lower() == OPENHANDS_ROOT), None)
+    headers = _client_headers(kwargs)
+    return _short_id(headers[OPENHANDS_ROOT]) if OPENHANDS_ROOT in headers else None
 
 
 def _session_of(kwargs) -> str | None:
@@ -915,7 +940,8 @@ class PrefixwiseCallback(_Base):
                           task_id=meta.get("task_id") or labels.get("agent_eval_task") or _openhands_root(kwargs),
                           agent_id=meta.get("agent_id") or _eval_agent(labels), latency_ms=latency,
                           ended_at=ended, genai_provider=provider_name(provider) if provider else None,
-                          owner=_owner_of(kwargs), edge=_edge())
+                          owner={**_owner_of(kwargs), "tag": _tag_of(kwargs)}, edge=_edge(),
+                          ttft_ms=_ttft_ms(kwargs, start_time))
             if is_gemini_body(sent):
                 # Gemini's own generateContent, as LiteLLM sent it (Google AI Studio's gemini/ and Vertex AI's
                 # vertex_ai/ Gemini models, through either API): recorded as the proxy records it, by Gemini's

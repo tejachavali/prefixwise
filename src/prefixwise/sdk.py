@@ -43,7 +43,7 @@ import time
 
 from . import __version__
 from .ledger import LedgerEntry
-from .proxy import OWNER_HEADERS
+from .proxy import LABEL_HEADERS
 from .records import valid_edge
 
 _session: contextvars.ContextVar[str | None] = contextvars.ContextVar("prefixwise_session", default=None)
@@ -93,7 +93,7 @@ class Recorder:
                vertex_location: str | None = None, azure_deployment: str | None = None,
                stream: bool | None = None, cache_markers_from: str | None = None,
                gateway_note: str | None = None, owner: dict | None = None,
-               edge: str | None = None) -> LedgerEntry | None:
+               edge: str | None = None, ttft_ms: float | None = None) -> LedgerEntry | None:
         """provider: "anthropic", "openai" (any OpenAI-compatible server) or "gemini" (Gemini's
         generateContent, with the model in the body's `model` and the response as Google sends it):
         whose caching rules apply; api: "chat", "responses" (OpenAI Responses), "chat" for Anthropic
@@ -111,8 +111,9 @@ class Recorder:
         ("litellm": LiteLLM's cache_control_injection_points). gateway_note: added to the evidence when the verdict
         is on an unchanged prompt that was written to the cache again, and only when the verdict is made in this
         process (not by a remote collector, PREFIXWISE_COLLECTOR). owner: the request's {"team", "org", "project"}
-        (GLOSSARY.md: Owner), each kept only when it is a plain label. edge: the edge to record the row as, when it is
-        not this Recorder's own (the LiteLLM callback: litellm/<version>). Returns the row, or None if recording failed
+        (GLOSSARY.md: Owner) and {"tag"} (GLOSSARY.md: Tag), each kept only when it is a plain label. edge: the edge to
+        record the row as, when it is not this Recorder's own (the LiteLLM callback: litellm/<version>). ttft_ms: a streamed call's
+        milliseconds from its send to the first bytes of its answer (recorded only when the call was streamed). Returns the row, or None if recording failed
         (it never raises)."""
         ctx = None
         try:
@@ -148,6 +149,8 @@ class Recorder:
                 ctx["span_start"] = sent
             self.proxy.response_started(ctx)
             ctx["upstream_ms"] = latency_ms if latency_ms is not None else 0.0
+            if ttft_ms is not None:
+                ctx["ttft_ms"] = ttft_ms
             _, entry = self.proxy.finalize(ctx, 200, _plain(response))
             return entry
         except Exception as exc:  # never break the caller's request
@@ -164,7 +167,7 @@ class Recorder:
 
     def _headers(self, session_id, agent_id, task_id, owner: dict | None = None) -> dict:
         headers = {"x-prefixwise-agent-id": agent_id or self.agent_id}
-        for name, header in OWNER_HEADERS.items():  # read and checked where every edge's are: proxy.owner_of
+        for name, header in LABEL_HEADERS.items():  # read and checked where every edge's are: proxy.labels_of
             if (owner or {}).get(name) is not None:
                 headers[header] = owner[name]
         sid = session_id or _session.get()
@@ -279,6 +282,8 @@ class _Tap:
         """True if the item goes on to the caller (only an usage chunk Prefixwise asked for does not)."""
         if self.broken or self.finished:
             return True
+        if self.call.first is None:  # the first event of the answer: its first bytes had arrived
+            self.call.first = time.perf_counter()
         try:
             if self.kind == "chat":
                 event = {"id": getattr(item, "id", None), "model": getattr(item, "model", None),
@@ -325,12 +330,13 @@ class _Call:
     def __init__(self, recorder: Recorder, provider: str, api: str, request: dict, agent_id: str | None,
                  location: str | None = None, azure: dict | None = None, owner: dict | None = None):
         self.recorder, self.provider, self.api, self.agent_id = recorder, provider, api, agent_id
-        self.owner = owner  # the X-Prefixwise-Team, -Org and -Project headers of the call (_take_owner)
+        self.owner = owner  # the X-Prefixwise-Team, -Org, -Project and -Tag headers of the call (_take_owner)
         self.request = request
         self.location = location  # Google Cloud: the client's region
         self.azure = azure  # Azure: the client's deployment, if it is fixed
         self.session_id, self.task_id = _session.get(), _task.get()
         self.started = time.perf_counter()
+        self.first: float | None = None  # perf_counter time of a stream's first event (_Tap.see)
 
     def _ms(self) -> float:
         return (time.perf_counter() - self.started) * 1000
@@ -338,7 +344,8 @@ class _Call:
     def record(self, payload: dict) -> None:
         self.recorder.record(self.provider, self.request, payload, api=self.api, agent_id=self.agent_id,
                              session_id=self.session_id, task_id=self.task_id, latency_ms=self._ms(),
-                             vertex_location=self.location, owner=self.owner, **_azure_kw(self.azure, self.request))
+                             vertex_location=self.location, owner=self.owner, **_azure_kw(self.azure, self.request),
+                             ttft_ms=(self.first - self.started) * 1000 if self.first is not None else None)
 
     def fail(self, status: int, error: str) -> None:
         self.recorder.record_failure(self.provider, self.request, status=status, error=error, api=self.api,
@@ -477,17 +484,18 @@ def _refused_usage(exc: Exception, kwargs: dict) -> bool:
 
 
 def _take_owner(kwargs: dict) -> tuple[dict, dict | None]:
-    """The call's arguments without the X-Prefixwise-Team, -Org and -Project headers in its extra_headers, and the
-    owner they name (None when they name none). Those headers are Prefixwise's, so the provider is not sent them."""
+    """The call's arguments without the X-Prefixwise-Team, -Org, -Project and -Tag headers in its extra_headers,
+    and the labels they name (None when they name none). Those headers are Prefixwise's, so the provider
+    is not sent them."""
     headers = kwargs.get("extra_headers")
     if not isinstance(headers, dict):
         return kwargs, None
-    owner_headers = set(OWNER_HEADERS.values())
+    owner_headers = set(LABEL_HEADERS.values())
     found = {str(k).lower(): v for k, v in headers.items() if str(k).lower() in owner_headers}
     if not found:
         return kwargs, None
     rest = {k: v for k, v in headers.items() if str(k).lower() not in owner_headers}
-    owner = {name: found.get(header) for name, header in OWNER_HEADERS.items()}
+    owner = {name: found.get(header) for name, header in LABEL_HEADERS.items()}
     return {**kwargs, "extra_headers": rest}, owner
 
 

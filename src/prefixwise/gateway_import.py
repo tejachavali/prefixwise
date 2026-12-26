@@ -23,10 +23,12 @@ a response with usage.
   start time     start_time, startTime, started_at, timestamp, ts, created_at, time   (unix s/ms or ISO 8601)
   end time       end_time, endTime, completed_at, finished_at   (or start + latency_ms / duration_ms / duration)
   headers        request_headers, headers   (session ids: X-Prefixwise-Session-Id, x-session-id, ...; the owner:
-                 X-Prefixwise-Team, X-Prefixwise-Org, X-Prefixwise-Project)
+                 X-Prefixwise-Team, X-Prefixwise-Org, X-Prefixwise-Project; the tag: X-Prefixwise-Tag)
   owner          team, org, project   (used where the logged headers name none; a log whose org or project field
                  means something else, a provider's organization or a cloud project, is read as the owner too)
-  first byte     ttft_ms, time_to_first_token_ms, completion_start_time   (optional; otherwise the end)
+  tag            tag   (a plain label, used where the logged headers name none)
+  first byte     ttft_ms, time_to_first_token_ms, completion_start_time   (optional; otherwise the end; recorded as the
+                 row's ttft_ms when the call was streamed)
   status         status, status_code   (a number; "success"/"ok" is 200, any other text a failure; default 200)
   provider       provider   (otherwise inferred: Anthropic's message shape, else OpenAI's)
 
@@ -69,15 +71,15 @@ def headers_key(raw: dict):
 
 
 def owner_headers(raw: dict) -> dict:
-    """The logged request headers, lower-cased (a header logged as null is no header), with the owner's (team, org,
-    project) taken from the entry's own fields where the headers name none: replayed through the proxy, which reads
-    and checks them (proxy.owner_of). Never the server's own carrier of an org binding (proxy.ORG_BOUND_KEY)."""
-    from .proxy import ORG_BOUND_KEY, OWNER_HEADERS
+    """The logged request headers, lower-cased (a header logged as null is no header), with the owner (team, org,
+    project) and the tag taken from the entry's own fields where the headers name none: replayed through
+    the proxy, which reads and checks them (proxy.labels_of). Never the server's own carrier of an org binding (proxy.ORG_BOUND_KEY)."""
+    from .proxy import LABEL_HEADERS, ORG_BOUND_KEY
     key = headers_key(raw)
     logged = raw[key] if key is not None else None
     headers = ({str(k).lower(): str(v) for k, v in logged.items() if v is not None and str(k).lower() != ORG_BOUND_KEY}
                if isinstance(logged, dict) else {})
-    for name, header in OWNER_HEADERS.items():
+    for name, header in LABEL_HEADERS.items():
         value = _get(raw, (name,))
         if header not in headers and isinstance(value, str):
             headers[header] = value
@@ -243,6 +245,8 @@ def entry_of(raw, where: str = "") -> dict | None:
             "status": status,
             # When the answer began: the cache entry existed from then on.
             "first": min(max(first, start), max(start, end)) if first is not None else max(start, end),
+            # When the log says so, the time to the answer's first bytes (recorded for a streamed call only).
+            "ttft_ms": (min(max(first, start), max(start, end)) - start) * 1000 if first is not None else None,
             # A log without durations says nothing about overlap: its requests are
             # replayed one after another, never as in flight together.
             "timed": _get(raw, END_KEYS + LATENCY_MS_KEYS + LATENCY_S_KEYS) is not None,
@@ -430,6 +434,8 @@ class Replay:
             # The stream fields are left out of what is prepared (a replay never streams), but the row
             # still says whether the logged call was streamed, as the proxy's does (#275).
             ctx["stream"] = bool(e["body"].get("stream"))
+            if e.get("ttft_ms") is not None:
+                ctx["ttft_ms"] = e["ttft_ms"]
             ctx["span_start"] = t
             if e.get("edge"):  # the sender named itself (the copy intake): its rows are its own
                 ctx["edge"] = e["edge"]
