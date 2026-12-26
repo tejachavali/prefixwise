@@ -135,6 +135,10 @@ impl Call {
         &self.request_id
     }
 
+    pub(crate) fn into_request_id(self) -> String {
+        self.request_id
+    }
+
     /// The turn, read from the bytes; None when the request body is not JSON (not a turn to record).
     pub(crate) fn into_turn(self) -> Option<Turn> {
         let body: Value = crate::json::from_slice(&self.request).ok()?;
@@ -192,7 +196,7 @@ impl Call {
 
     fn finish(mut self, edge: &Edge) {
         if self.too_large {
-            edge.note_too_large();
+            edge.note_too_large(Some(self.request_id));
             return;
         }
         self.done_at = unix_seconds(SystemTime::now());
@@ -249,7 +253,7 @@ where
         let identity = req.extensions_mut().remove::<Identity>();
         let too_large = req.body().len() > self.edge.limits().max_body_bytes;
         if too_large && api_of_path(req.uri().path()).is_some() {
-            self.edge.note_too_large();
+            self.edge.note_too_large(None);
         }
         let call = api_of_path(req.uri().path())
             .filter(|_| !too_large)

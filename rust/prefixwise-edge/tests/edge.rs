@@ -427,3 +427,107 @@ fn the_turn_sent_before_the_compaction_turn_is_built_is_no_compaction() {
     assert!(r.build(&compaction).compaction_event);
     assert!(!r.build(&next).compaction_event);
 }
+
+/// A turn of the conversation that carries its summary, sent at `sent` and answered a second later.
+fn summary_turn_at(i: usize, sent: f64) -> (Request, Turn) {
+    let (mut req, mut t) = summary_turn(i, 200);
+    req.sent_at = sent;
+    (t.sent_at, t.done_at) = (sent, sent + 1.0);
+    (req, t)
+}
+
+#[test]
+fn a_compaction_turn_shed_under_load_leaves_the_next_turn_the_compaction() {
+    // #391: a shed turn is not judged, so the next turn is compared with the one before the compaction, and its prompt
+    // holds the rewrite. It is the compaction, not a history edit counted as waste; the turn after it is not.
+    let r = fixed();
+    let (req, compaction) = summary_turn_at(1, 101.0);
+    r.sent(&req);
+    assert_eq!(r.shed(&compaction, 0.5).shed, Some(0.5));
+    let (req, next) = summary_turn_at(2, 103.0);
+    r.sent(&req);
+    assert!(r.build(&next).compaction_event);
+    let (req, after) = summary_turn_at(3, 105.0);
+    r.sent(&req);
+    assert!(!r.build(&after).compaction_event);
+}
+
+/// The compaction flags of the turns that reached the collector, by request id.
+fn flags(got: &Mutex<Vec<Value>>) -> std::collections::BTreeMap<String, bool> {
+    let flag = |r: &Value| r["compaction_event"].as_bool().unwrap_or(false);
+    let got = got.lock().unwrap();
+    got.iter()
+        .map(|r| (r["request_id"].as_str().unwrap().to_string(), flag(r)))
+        .collect()
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never: {what}");
+}
+
+/// An edge whose compaction turn is dropped (its answer is over the limit), after its `sent` was read or, with
+/// `overtaken`, while it is still in the queue. The next turns come over ten minutes later (UPSTREAM_TIMEOUT).
+async fn after_a_dropped_compaction_turn(overtaken: bool) {
+    let (url, got) = collector().await;
+    let (release, gate) = mpsc::channel::<()>();
+    let gate = Arc::new(Mutex::new(gate));
+    let options = Options {
+        shed_from: 1.0,
+        limits: prefixwise_edge::Limits {
+            max_body_bytes: 4096,
+            ..Default::default()
+        },
+        on_thread_start: Some(Arc::new(move |name: &str| {
+            if name.starts_with("prefixwise-edge-build") {
+                let _ = gate.lock().unwrap().recv();
+            }
+        })),
+        ..Options::default()
+    };
+    let mut cfg = SenderConfig::new(&url);
+    cfg.flush = Duration::from_millis(10);
+    let edge = Edge::spawn_with(fixed(), cfg, options).unwrap();
+    let mut release = Some(release);
+    if !overtaken {
+        release.take();
+    }
+    let (req, mut compaction) = summary_turn_at(1, 101.0);
+    compaction.response = Response::new(200, Bytes::from(vec![b' '; 5000]));
+    assert!(edge.sent(req));
+    if !overtaken {
+        until("the sent is read", || edge.work().waiting == 0).await;
+    }
+    assert!(!edge.record(compaction));
+    let (req, next) = summary_turn_at(2, 761.0);
+    assert!(edge.sent(req));
+    assert!(edge.record(next));
+    let (req, after) = summary_turn_at(3, 763.0);
+    assert!(edge.sent(req));
+    assert!(edge.record(after));
+    drop(release);
+    edge.close(Duration::from_secs(5)).await;
+    assert_eq!(
+        flags(&got),
+        [("req-2".to_string(), true), ("req-3".to_string(), false)].into()
+    );
+    assert_eq!(edge.work().dropped, 1);
+    assert_eq!(edge.work().hints_skipped, u64::from(overtaken));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_compaction_turn_leaves_the_next_turn_the_compaction_however_late() {
+    // #391: its summary stayed in flight, and was taken as answered ten minutes after its send, so a later turn was
+    // a history edit counted as waste.
+    after_a_dropped_compaction_turn(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_compaction_turn_is_let_go_of_when_its_sent_is_still_queued() {
+    after_a_dropped_compaction_turn(true).await;
+}

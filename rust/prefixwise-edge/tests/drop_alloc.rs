@@ -13,14 +13,16 @@ use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 fn turn() -> Turn {
-    Turn::new(
+    let mut t = Turn::new(
         Provider::Anthropic,
         Api::Chat,
         Bytes::from_static(b"{\"model\":\"m\",\"messages\":[]}"),
         Response::new(200, Bytes::from_static(b"{}")),
         1.0,
         2.0,
-    )
+    );
+    t.request_id = Some("req-1".into()); // (moved to the builder, which lets go of the request)
+    t
 }
 
 #[test]

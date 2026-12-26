@@ -2148,17 +2148,18 @@ class PrefixwiseProxy:
         google = err.get("status") if ctx.get("provider") == "gemini" else None
         kind = (error or (google if isinstance(google, str) and google else None) or err.get("type")
                 or f"http_{status}")
+        # First, whatever becomes of the row: a request that is over is not in flight, recorded or not (#391).
+        with self._lock:
+            self._release_prefix(ctx)
+            # Only a failure upstream (an error status, an error event, a stream or connection cut off) lets its
+            # compaction summaries go. A 200 Prefixwise could not record (not_recorded) was answered: they stay seen.
+            self._settle_summaries(ctx, answered=status < 400 and error == "not_recorded")
         try:
             rec = self._record(ctx, status, [], error=str(kind)[:80])
         except Exception as exc:  # the request that could not be read may not be describable either
             print(f"prefixwise: failure for {ctx['request_id']} not recorded: {type(exc).__name__}",
                   file=sys.stderr, flush=True)
             return
-        with self._lock:
-            self._release_prefix(ctx)
-            # Only a failure upstream (an error status, an error event, a stream or connection cut off) lets its
-            # compaction summaries go. A 200 Prefixwise could not record (not_recorded) was answered: they stay seen.
-            self._settle_summaries(ctx, answered=status < 400 and error == "not_recorded")
         entry = None
         try:
             entry = self.collector.ingest_failure(rec, **self._row_time(ctx))
