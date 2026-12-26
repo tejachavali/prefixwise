@@ -902,6 +902,11 @@ class PrefixwiseCallback(_Base):
                 sent = kept[0] if kept else None
             messages = list(kwargs.get("messages") or [])
             tools = kwargs.get("tools") or (kwargs.get("optional_params") or {}).get("tools")
+            # With no body sent in hand, the rest of what the chat body is rebuilt from (#370): the older
+            # `functions` list (tool blocks, as `tools`), and the tool choice in either name (compared params).
+            # LiteLLM keeps them at the top of kwargs and in optional_params (1.111.0).
+            chosen = {key: value for key in ("functions", "function_call", "tool_choice")
+                      if (value := kwargs.get(key) or (kwargs.get("optional_params") or {}).get(key)) is not None}
             latency = ended = None
             try:
                 latency = (end_time - start_time).total_seconds() * 1000
@@ -1059,7 +1064,7 @@ class PrefixwiseCallback(_Base):
                 else:
                     if self._redacted(messages):
                         return
-                    body = {"model": model, "messages": messages}
+                    body = {"model": model, "messages": messages, **chosen}
                     if tools:
                         body["tools"] = tools
                 body.setdefault("model", model)
