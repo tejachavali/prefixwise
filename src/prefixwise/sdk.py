@@ -43,7 +43,7 @@ import time
 
 from . import __version__
 from .ledger import LedgerEntry
-from .proxy import OWNER_HEADERS
+from .proxy import OWNER_HEADERS, stream_failure
 from .records import valid_edge
 
 _session: contextvars.ContextVar[str | None] = contextvars.ContextVar("prefixwise_session", default=None)
@@ -281,8 +281,11 @@ class _Tap:
             return True
         try:
             if self.kind == "chat":
+                # Each choice's finish_reason, as a dict the accumulator reads (the SDK's choices are objects): the
+                # stream is whole once one arrives (proxy.stream_failure). Never the content.
                 event = {"id": getattr(item, "id", None), "model": getattr(item, "model", None),
-                         "choices": getattr(item, "choices", None) or []}
+                         "choices": [{"index": _field(c, "index"), "finish_reason": _field(c, "finish_reason")}
+                                     for c in getattr(item, "choices", None) or []]}
                 usage = getattr(item, "usage", None)
                 if usage is not None:
                     event["usage"] = _as_dict(usage)
@@ -300,7 +303,9 @@ class _Tap:
     def stopped(self, exc: BaseException) -> None:
         """The stream raised: the server or the network broke it (an Exception), or the caller
         stopped it (cancelled, interrupted, generator closed)."""
-        self.end(False, "upstream_dropped" if isinstance(exc, Exception) else "client_disconnected")
+        # (an error event the SDK raised: named by its type, as the proxy names it)
+        self.end(False, (self.acc.error or _error_event_type(exc, self.call) or "upstream_dropped")
+                 if isinstance(exc, Exception) else "client_disconnected")
 
     def end(self, completed: bool, error: str = "client_disconnected") -> None:
         """Record the call: completed, from what was read; otherwise as a failure row."""
@@ -310,7 +315,12 @@ class _Tap:
         if self.broken:
             return
         try:
-            if completed:
+            failure = stream_failure(self.acc) if completed else None
+            if failure == "not_recorded":  # read whole, but an event was of a shape not understood
+                self.call.fail(200, failure)
+            elif failure is not None:  # the stream ended without the model finishing, or on an error event (#184)
+                self.call.fail(502, failure)
+            elif completed:
                 self.call.record(self.acc.payload)
             else:
                 self.call.fail(499 if error == "client_disconnected" else 502, error)
@@ -467,6 +477,11 @@ def _ask_for_usage(kwargs: dict) -> tuple[dict, bool]:
         return kwargs, False
     base = opts if isinstance(opts, dict) else {}
     return {**kwargs, "stream_options": {**base, "include_usage": True}}, True
+
+
+def _field(obj, name):
+    """A field of an SDK object or of a dict (a choice comes as either)."""
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
 
 
 def _refused_usage(exc: Exception, kwargs: dict) -> bool:
@@ -629,6 +644,25 @@ class _ManagerTap(_Proxy):
                              exc[1] if len(exc) > 1 else None)
 
 
+def _error_event_type(exc: BaseException, call: "_Call") -> str | None:
+    """The type of the error event an SDK raised from a stream, or None. The SDKs raise it before any tap sees the
+    event, keeping its data as the exception's `body` (OpenAI: the error object; Anthropic: the whole event); it is
+    read as the proxy reads the event (proxy.stream_failure), so the failure gets the same name. An error without
+    such a body (a broken connection) has none: it stays `upstream_dropped`."""
+    from .proxy import StreamAccumulator
+
+    body = getattr(exc, "body", None)
+    if not isinstance(body, dict):
+        return None
+    event = body if body.get("type") == "error" and isinstance(body.get("error"), dict) else {"error": body}
+    acc = StreamAccumulator(call.provider, api=call.api)
+    try:
+        acc.feed_event(event)
+    except Exception:  # noqa: BLE001 - a body of another shape: no name from it
+        return None
+    return acc.error
+
+
 def _from_the_stream(exc) -> bool:
     """An error the SDK or its HTTP client raised (an error event mid-stream, a dropped connection),
     not one from the caller's own code in the `with` block, nor a cancellation."""
@@ -647,7 +681,7 @@ def _record_snapshot(call: _Call, stream, exc=None) -> None:
         if payload and payload.get("stop_reason"):
             call.record(payload)
         elif _from_the_stream(exc):
-            call.fail(502, "upstream_dropped")
+            call.fail(502, _error_event_type(exc, call) or "upstream_dropped")
         else:
             call.fail(499, "client_disconnected")
     except Exception:  # noqa: BLE001 - recording never breaks the caller's stream
