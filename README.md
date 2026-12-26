@@ -168,7 +168,7 @@ On vLLM and SGLang, with `pip install "prefixwise[engines]"` and the engine publ
 
 ## In production
 
-Prometheus metrics with an alert rule and a Grafana dashboard ([docs](docs/prometheus.md)), OpenTelemetry spans ([docs](docs/opentelemetry.md)), an HTTP API ([docs](docs/API.md)), a collector for several proxies, and sinks to JSONL or ClickHouse ([architecture](docs/ARCHITECTURE.md)). Measured overhead is 3 ms per request at 2k tokens.
+Prometheus metrics with an alert rule and a Grafana dashboard ([docs](docs/prometheus.md)), OpenTelemetry spans ([docs](docs/opentelemetry.md)), an HTTP API ([docs](docs/API.md)), a collector for several proxies, scoped keys, TLS and mTLS for `serve` and `collect` ([guide](docs/GUIDE.md#keys-tls-and-a-unix-socket)), and sinks to JSONL or ClickHouse ([architecture](docs/ARCHITECTURE.md)). Measured overhead is 3 ms per request at 2k tokens.
 
 ## FAQ
 
