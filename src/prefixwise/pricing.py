@@ -803,7 +803,7 @@ class PriceTable:
 
 # A Bedrock id for Claude: `anthropic.claude-...`, with one of Bedrock's cross-region prefixes or
 # none, alone or inside an ARN (foundation-model/..., inference-profile/...).
-_BEDROCK_PREFIXES = ("us", "eu", "apac", "ap", "jp", "au", "ca", "us-gov", "global")
+_BEDROCK_PREFIXES = ("us", "eu", "apac", "ap", "jp", "au", "ca", "in", "us-gov", "global")
 _BEDROCK_CLAUDE = re.compile(r"(?:^|[:/])(?:(?P<prefix>[a-z][a-z-]*)\.)?anthropic\.claude", re.I)
 
 
