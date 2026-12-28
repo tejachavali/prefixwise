@@ -52,7 +52,7 @@ HEADERS = {"content-type": "application/json", "anthropic-version": "2023-06-01"
 
 # What the collector must name on each turn, as the scenario is built (conversation()).
 EXPECTED = ["first_write", "none", "volatile_system", "tool_catalog_change", "history_edit", "routing_miss",
-            "none", "none", "param_rendered", "none", "overloaded_error"]
+            "none", "none", "param_rendered", "none", "none", "none", "overloaded_error"]
 
 # ...and on another session's first turn, sent after the first session's write: the sub-reason, which only an edge
 # that remembers other sessions' writes can give.
@@ -117,7 +117,14 @@ def conversation() -> list[tuple[dict, int, dict]]:
     turn({"tool_choice": {"name": "run", "type": "tool"}}, usage(10, 0, 3420))         # 9 param_rendered
     next_turn([text("All pass.")], [text("Thanks.")])
     turn({"tool_choice": {"name": "run", "type": "tool"}}, usage(10, 3420, 30))        # 10 none
-    turn({"max_tokens": 32}, {}, status=529)                                           # 11 an upstream error
+    # Resumable Messages (#428): a paused turn sent back with its token, then resumed with one more block in the same
+    # assistant message. Without each edge's `paused:` and `cuts:` the grown message reads as a history_edit.
+    resumed = {"tool_choice": {"name": "run", "type": "tool"}, "resumption": {"token": "rt_e2e_token"}}
+    msgs.append({"content": [text("Part one of the summary.")], "role": "assistant"})
+    turn(resumed, usage(10, 3460, 20))                                                 # 11 none, paused
+    msgs[-1] = {"content": [text("Part one of the summary."), text("Part two.")], "role": "assistant"}
+    turn(resumed, usage(10, 3460, 30))                                                 # 12 none, resumed
+    turn({"max_tokens": 32}, {}, status=529)                                           # 13 an upstream error
     assert len(turns) == len(EXPECTED)
     return turns
 

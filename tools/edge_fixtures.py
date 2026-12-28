@@ -495,6 +495,29 @@ def corpus() -> list[dict]:
                                                                    "input": {}}]},
                                 {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "w1",
                                                               "content": "done"}]}]}),
+        anthropic("anthropic_resumption_paused_first", "#428: a resumed turn, the token sent before `messages`: "
+                  "`paused:` and `cuts:` on the paused assistant message (thinking dropped from each cut on a model "
+                  "that drops it), `resumption-first:` on the first block",
+                  {"model": "claude-sonnet-4-5", "resumption": {"token": "rt_fixture_token"},
+                   "messages": [{"role": "user", "content": "Write the migration plan."},
+                                {"role": "assistant", "content": [
+                                    {"type": "thinking", "thinking": "Plan it in parts.", "signature": "sig"},
+                                    {"type": "text", "text": "Part one: the schema."},
+                                    {"type": "text", "text": "Part two: the backfill."}]}]}),
+        anthropic("anthropic_resumption_enabled", "#428: resumption enabled, no token, after `messages`: `cuts:` "
+                  "on the newest assistant message only, cut after each of its last 8 blocks but the last",
+                  {"messages": [{"role": "user", "content": "List the steps."},
+                                {"role": "assistant", "content": [{"type": "text", "text": f"Step {i}."}
+                                                                  for i in range(1, 11)]},
+                                {"role": "user", "content": "Go on."}],
+                   "resumption": {}}),
+        anthropic("anthropic_resumption_paused_after", "#428: a resumed turn, the token sent after `messages`: "
+                  "`paused:` and `cuts:`, no `resumption-first:`",
+                  {"messages": [{"role": "user", "content": "Summarise the logs."},
+                                {"role": "assistant", "content": [
+                                    {"type": "text", "text": "First the errors."},
+                                    {"type": "text", "text": "Then the warnings.", "cache_control": CC}]}],
+                   "resumption": {"token": "rt_fixture_token"}}),
         anthropic("anthropic_server_tool", "a server tool (web search) adds a 5-minute breakpoint",
                   {"tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
                    "messages": [{"role": "user", "content": "search"}]}),
