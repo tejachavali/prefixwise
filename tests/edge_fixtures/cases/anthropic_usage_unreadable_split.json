@@ -105,7 +105,8 @@
    "continuation": false,
    "instructions": false,
    "waited_on": "message",
-   "wait_tool": null
+   "wait_tool": null,
+   "resumption_first": false
   },
   "record": {
    "provider": "anthropic",

@@ -102,6 +102,8 @@
     "unspaced": "608edb0fee44210f1d46485ca0c198e60c59a4e0e847267d89bab400ece4383b",
     "segments": "",
     "head": "",
+    "paused": false,
+    "cuts": "",
     "first_at": ""
    },
    {
@@ -119,6 +121,8 @@
     "unspaced": "b8fae017c31dc23f915daeb349a102672108a51b1f6a69f53b456988adea52f4",
     "segments": "",
     "head": "",
+    "paused": false,
+    "cuts": "",
     "first_at": ""
    }
   ],
@@ -157,7 +161,8 @@
    "continuation": false,
    "instructions": false,
    "waited_on": "message",
-   "wait_tool": null
+   "wait_tool": null,
+   "resumption_first": false
   },
   "record": {
    "provider": "openai",

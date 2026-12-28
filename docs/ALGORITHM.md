@@ -149,6 +149,23 @@ the system prompt or tools only (messages after it are compared whole, as before
 travels like the unspaced hash, `head:<digest>` in the block's volatile kinds; a collector up to
 0.16.0 ignores it and compares the message whole.
 
+An Anthropic turn paused with Resumable Messages (#428) grows a message the same way, from the other
+end. A request that sends a resumption token sends the paused turn's complete blocks in one assistant
+message at the end of `messages`, and the turn's later responses are added to that message ("To
+resume again, add the new blocks to the same `assistant` message", Resumable Messages, read
+2026-12-28); the next user turn sends it whole. So the paused message is marked (`paused`), and a
+request that enables resumption gets, on its newest assistant message, `cuts`: the identities of
+that message cut after each of its last 8 content blocks but the last, normalised as the whole
+message is. The next turn keeps a paused message whose identity is one of its cuts: its blocks are a
+prefix of the new message's, so what the previous request cached is still there, and the turn is
+judged as any turn whose prompt was kept (`none`, or a miss with its usual cause). Only a request
+that sent a token pauses its turn: the same growth after any other request is an edit. Not covered:
+a response that added more than 8 blocks (an edit, as before); a next turn that leaves `resumption`
+out (no cuts: an edit, as before); the Rust edge, which does not send the marks yet. On the wire
+both travel like `head`: `paused:` alone and `cuts:<digest>,...` in the message block's volatile
+kinds; a collector up to 0.19.0 ignores them and compares the message whole. The token is never
+read beyond its presence.
+
 No prompt text is kept (except an Anthropic message thread's conversation, held in memory on the edge
 for at most an hour after the thread's last use, 1.1). The hashes live in memory for the lane's next turn; when a remote collector
 (`--collector`) or a record log (Redis) is configured, they travel with the turn's record to it,

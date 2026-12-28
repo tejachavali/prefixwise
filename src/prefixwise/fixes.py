@@ -359,6 +359,11 @@ DETAIL_ADVICE: dict[str, str] = {
         "conversation with thinking type \"enabled\" cannot keep its cache this way. For that "
         "conversation, use the 1-hour cache (cache_control ttl \"1h\") instead: Anthropic's prompt-caching docs "
         "(Pre-warming the cache) give it for longer gaps."),
+    # Anthropic's Resumable Messages docs (requests and limits, Cloud platforms), read 2026-12-28.
+    "resumption_before_messages": (
+        "On Claude on Google Cloud (Google managed), put `resumption` after `messages` in every request body, "
+        "the first request of the turn and every resuming one: otherwise a resuming request can miss the prompt "
+        "cache. A JSON library or gateway that reorders keys can undo it, so check the body as it is sent."),
 }
 
 
