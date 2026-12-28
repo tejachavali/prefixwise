@@ -347,3 +347,23 @@ names a permanent cause (a schema mismatch) drops the batch and is counted, whil
 ledger's span (`window_days`, at least one day) to 30 days. Counts and means only: no ids, no text. The
 projection is `affected eligible turns / eligible turns in the run x eligible_turns_per_month x
 mean_reusable_tokens x (the rate a miss pays above a hit per token)`, and is labelled an estimate.
+
+## The score (`prefixwise check --json`)
+
+How cache-friendly a run's prompts were, computed from the rows `check` judged (`prefixwise.check.Score`, #382), lower
+is better. Not gated: the exit code does not depend on it. `score` holds:
+
+- `avoidable_share`: the score, `avoidable_tokens / prompt_tokens` over the judged requests (token-weighted; the
+  metric `avoidable_share` over the same rows). `null` with no prompt tokens.
+- `hit_rate` (`cached_tokens / prompt_tokens`), `unexplained_share` (`unexplained_tokens / prompt_tokens`: uncached
+  tokens of `unknown` rows, neither counted nor excused), and the counts: `requests`, `prompt_tokens`,
+  `cached_tokens`, `avoidable_tokens`, `unexplained_tokens`.
+- `not_counted`: the causes kept out by name (`evicted`, `routing_miss`, `ttl_expired`: the serving side's), and
+  `not_counted_tokens`, their uncached tokens by cause.
+- `mock`: the token counts are the mock's (every request 2,000 synthetic prompt tokens), so the score is the share of
+  requests that missed avoidably.
+
+`request_scores` has one entry per judged request: `scenario`, `turn`, `model`, `cause`, `prompt_tokens`,
+`cached_tokens`, `avoidable_tokens` and `score` (`avoidable_tokens / prompt_tokens`; `null` with no prompt tokens).
+Avoidable tokens are the ledger's (waste only, ALGORITHM.md section 5), and 0 on a cause in `not_counted` whatever the
+row says.

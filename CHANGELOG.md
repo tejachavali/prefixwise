@@ -6,6 +6,10 @@
 
 - **Verdicts that change:** through the LiteLLM callback, a change to a self-hosted engine's own request fields (`chat_template_kwargs` such as Qwen3's `enable_thinking`, `mm_processor_kwargs`, `lora_path`, `documents`, `continue_final_message`, `extra_key`) is now `param_rendered`, where it read as whatever else the turn showed (`routing_miss` on a miss with equal blocks). A `cache_salt` sent in `extra_body` now keeps two salts' prefixes apart, as it does through `serve`.
 
+**New:**
+
+- **A cache-friendliness score in `prefixwise check`** (#382): per request, its avoidable tokens over its prompt tokens; for the run, the two sums divided. Lower is better; Prefixwise only computes it, for a CI threshold of your own or, negated, a reward term. The text output is unchanged; `check --json` adds `score` (`avoidable_share`, `hit_rate`, `unexplained_share` and the counts they come from, `not_counted_tokens`, `mock`) and `request_scores` (one entry per judged request). Not gated: the exit code is as before. Avoidable tokens are the ledger's (waste only), and `evicted`, `routing_miss` and `ttl_expired` never count, whatever a row says (`check.NOT_COUNTED`); a miss nothing explains is shown apart as `unexplained_share`. Under the mock every request is the same size, so there the score is the share of requests that missed avoidably.
+
 **Fixed:**
 
 - **The LiteLLM callback reads `extra_body` as it went on the wire** (#370). LiteLLM keeps a call's `extra_body` nested in the body it passes a callback (`complete_input_dict`), while the OpenAI SDK sends its fields at the top of the request; on `hosted_vllm/` LiteLLM puts the engine's own fields there even when they were passed at the top (LiteLLM 1.111.0). Left nested, none of them was compared: turning Qwen3's thinking off between two turns read as `routing_miss`. The callback now merges `extra_body` into the body, as `wrap` already does for the SDK.
