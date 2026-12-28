@@ -135,11 +135,13 @@ def settle(edit: dict, later: list[dict], now: float, observed=None) -> dict:
     `paid_back_after` later turns), "not paid back" (settled short of it), "pending" (not settled yet),
     "unknown" (not known whether the cache has expired since; or no read count), "no shrink" (the edit did
     not shorten the prompt: nothing pays it back) or "unpriced". `break_even_turns`: the later turns the
-    premium takes to pay back at the saving per turn; None when the saving is 0 (it never does)."""
+    premium takes to pay back at the saving per turn; None when the saving is 0 (it never does).
+    `ended_by`: what closed the account, "edit" (the next history edit rebuilt the cache), "expiry" (the next
+    row was an expiry, or the cache has expired since the last turn) or None (not closed, or not known)."""
     premium, saving = edit.get("rebuild_cost"), edit.get("compaction_saving_cost")
     free = edit.get("cause") == "ttl_expired"
     out = {"status": None, "later_turns": 0, "paid_back_after": None, "saved_usd": None,
-           "break_even_turns": None}
+           "break_even_turns": None, "ended_by": None}
     if edit.get("rebuild_basis") == UNKNOWN:
         out["status"] = UNKNOWN
         return out
@@ -155,11 +157,12 @@ def settle(edit: dict, later: list[dict], now: float, observed=None) -> dict:
         out["break_even_turns"] = math.ceil(premium / saving)
     if not free and premium <= 0:
         out["paid_back_after"] = 0
-    saved, turns, settled = 0.0, 0, False
+    saved, turns, settled = 0.0, 0, None
     last = edit
     for row in later:
         if row.get("cause") in EDIT_CAUSES or row.get("cause") == "ttl_expired":
-            settled = True  # rebuilt again: what comes after is the next edit's, or no one's
+            # rebuilt again: what comes after is the next edit's, or no one's
+            settled = "edit" if row.get("cause") in EDIT_CAUSES else "expiry"
             break
         last = row
         if (row.get("cached_tokens") or 0) <= 0:
@@ -169,7 +172,8 @@ def settle(edit: dict, later: list[dict], now: float, observed=None) -> dict:
         if not free and out["paid_back_after"] is None and saving > 0 and saved >= premium:
             out["paid_back_after"] = turns
     out["later_turns"], out["saved_usd"] = turns, round(saved, 8)
-    expired = settled or _expired_since(last, now, observed)
+    expired = bool(settled) or _expired_since(last, now, observed)
+    out["ended_by"] = settled or ("expiry" if expired else None)
     out["status"] = ("free" if free else "paid back" if out["paid_back_after"] is not None
                      else "not paid back" if expired else "pending" if expired is False else UNKNOWN)
     return out
