@@ -114,20 +114,28 @@ def _need(ok, why: str) -> None:
 
 # -- reading the file ---------------------------------------------------------------------
 
-def _read(path: str, max_bytes: int) -> str:
+def _read(path: str, max_bytes: int) -> bytes:
     if not 0 < max_bytes < sys.maxsize:
         raise TraceFileError("--max-bytes is outside the range of file sizes")
     try:
         with open(path, "rb") as fh:
-            raw = fh.read(max_bytes + 1)
+            return fh.read(max_bytes + 1)
     except OSError as exc:
         raise TraceFileError(f"cannot read {path}: {exc.strerror or exc}") from None
+
+
+def _decode(raw: bytes, path: str | None, max_bytes: int) -> str:
     if len(raw) > max_bytes:
+        if path is None:
+            raise TraceFileError(f"input is larger than {max_bytes:,} bytes. Export a shorter window.")
         raise TraceFileError(f"{path} is larger than {max_bytes:,} bytes. Export a shorter window, or raise "
                              "--max-bytes.")
     if raw.startswith(b"SQLite format 3\x00"):
+        if path is None:
+            raise TraceFileError("expected an export, not a ledger")
         raise TraceFileError(f"{path} is a ledger, not an export of one. Read it with: prefixwise report --ledger "
                              f"{path}")
+    path = path or "input"
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -383,7 +391,24 @@ def load(path: str, max_bytes: int = MAX_BYTES, max_records: int = MAX_RECORDS) 
     operation, its parent's index, and its verdict and token counts: no id and no text from the file.
     TraceFileError when the file is neither kind, mixes both, is malformed, is over a limit or names more than
     one organization."""
-    text = _read(path, max_bytes)
+    return _load_bytes(_read(path, max_bytes), path, max_bytes, max_records)
+
+
+def load_bytes(raw: bytes) -> dict:
+    """Like load(path) for an in-memory export, with the default size and record limits.
+
+    Records are in file order. A parent is a zero-based record index or None (root or not joined).
+    Check gaps before interpreting links. No ids, timestamps or free text are returned.
+    """
+    if not isinstance(raw, bytes):
+        raise TraceFileError("expected bytes from a trace export")
+    return _load_bytes(raw, None, MAX_BYTES, MAX_RECORDS)
+
+
+def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int) -> dict:
+    text = _decode(raw, path, max_bytes)
+    hint = ", or raise --max-records" if path is not None else ""
+    path = path or "input"
     source, line = None, None
     records, ids, seen, gaps = [], [], set(), Counter()
     scope = None
@@ -392,13 +417,15 @@ def load(path: str, max_bytes: int = MAX_BYTES, max_records: int = MAX_RECORDS) 
         for line, doc in _documents(text):
             kind = None
             if isinstance(doc, dict):
+                _need(not ("resourceSpans" in doc and _ROW_KEYS <= doc.keys()),
+                      "one document looks like both a ledger row and an OTLP trace")
                 kind = "otlp" if "resourceSpans" in doc else "ledger" if _ROW_KEYS <= doc.keys() else None
             _need(kind, f"neither a ledger row nor an OTLP trace document. {_EXPECTED}")
             _need(source in (None, kind), "the file mixes ledger rows and OTLP trace documents")
             source = kind
             for item, resource in _spans(doc) if kind == "otlp" else ((doc, None),):
-                _need(len(records) < max_records, f"more than {max_records:,} records: export a shorter window, "
-                                                  "or raise --max-records")
+                _need(len(records) < max_records, f"more than {max_records:,} records: "
+                                                  f"export a shorter window{hint}")
                 attrs = item if kind == "ledger" else _attributes(item, "span")
                 current = {}
                 for key in _ORG_KEYS:
@@ -493,23 +520,33 @@ def review(loaded: dict) -> dict:
 
     `requests` counts the model calls read (`read`), those with a verdict (`judged`) and those left out or not
     judged, by why (LEFT_OUT); `notes` says the same in sentences."""
+    return review_with_usage(loaded)[0]
+
+
+def review_with_usage(loaded: dict) -> tuple[dict, dict]:
+    """Review and paired usage on the very same model calls. Verdict-only spans need not carry usage."""
+    usage = {"measured": 0, "prompt_tokens": None, "cached_tokens": None, "uncached_tokens": None}
     gaps = loaded["gaps"]
     out = {"status": ABSTAIN, "requests": {"read": 0, "judged": 0, **dict.fromkeys(LEFT_OUT, 0)},
            "findings": [], "notes": []}
     if any(gaps[g] for g in _UNJOINED):
         out["notes"] = [IDENTITY_TEXT]
-        return out
+        return out, usage
     records, passed_over = _model_calls(loaded)
     n = out["requests"]
     n["read"] = len(records)
     waste: dict[str, dict] = {}
-    starts = uncached = unjudged_prompt = 0
+    starts = uncached = unjudged_prompt = total_prompt = total_cached = 0
     for r in records:
         left_out = "failed" if r["failed"] else "dropped" if r["dropped"] else "invalid" if r["invalid"] else None
         if left_out:
             n[left_out] += 1
             continue
         prompt, cached = r["prompt_tokens"], r["cached_tokens"]
+        if prompt is not None and prompt > 0 and cached is not None:
+            usage["measured"] += 1
+            total_prompt += prompt
+            total_cached += cached
         if r["cause"] is None:  # no verdict: counts at most
             if prompt is None or cached is None:
                 n["no_usage"] += 1
@@ -554,7 +591,9 @@ def review(loaded: dict) -> dict:
     else:
         notes = [UNDECIDED_TEXT, *notes]
     out["notes"] = notes
-    return out
+    if usage["measured"]:
+        usage.update(prompt_tokens=total_prompt, cached_tokens=total_cached, uncached_tokens=total_prompt - total_cached)
+    return out, usage
 
 
 def inspect_file(path: str, max_bytes: int = MAX_BYTES, max_records: int = MAX_RECORDS) -> dict:
@@ -570,7 +609,11 @@ def _n(n: int, noun: str) -> str:
 
 
 def render(report: dict) -> str:
-    g, r = report["graph"], report["review"]
+    return render_graph(report) + "\n\n" + render_review(report["review"])
+
+
+def render_graph(report: dict) -> str:
+    g = report["graph"]
     if report["source"] == "ledger":
         lines = [f"Ledger export: {_n(g['records'], 'row')}"]
     else:
@@ -590,10 +633,15 @@ def render(report: dict) -> str:
     if g["gaps"]:
         lines.append("Gaps")
         lines += [f"  {gap['what']}: {gap['count']:,}" for gap in g["gaps"]]
-    lines += ["", f"Cache review: {r['status'].upper()}"]
+    return "\n".join(lines)
+
+
+def render_review(r: dict, *, show_codes: bool = False) -> str:
+    lines = [f"Cache review: {r['status'].upper()}"]
     for i, f in enumerate(r["findings"], 1):
         if f["support"] == REVIEW:
-            lines.append(f"  {i}. {f['what']} ({_n(f['requests'], 'request')}, {f['avoidable_tokens']:,} tokens "
+            code = f"{f['cause']}: " if show_codes else ""
+            lines.append(f"  {i}. {code}{f['what']} ({_n(f['requests'], 'request')}, {f['avoidable_tokens']:,} tokens "
                          "marked avoidable)")
             if f["fix"]:
                 lines.append(f"     To test: {f['fix']}")

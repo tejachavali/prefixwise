@@ -182,3 +182,59 @@ with a `count`), `layers_seen`, `layers_not_seen` and `gaps`. `review` has `stat
 read, how many had a verdict, and how many were left out, by why), `findings` and `notes`. Each finding carries
 `support` (`review` or `observe`), so a consumer can tell a cause Prefixwise named from a bare count. From Python:
 `prefixwise.trace_file.inspect_file(path)` returns the same dict and raises `TraceFileError` for a file it refuses.
+
+## Named exports
+
+To review the same workload more than once, give its export a name. An app here is **one saved file**,
+not an installed program. These five commands only read local data. They never import the app, replay
+requests, call a model or change the export. For a one-off file use [inspect](#reading-a-trace-file-prefixwise-inspect).
+
+Try it with a synthetic ledger in a fresh directory:
+
+```sh
+prefixwise demo --pause 0 --keep demo
+export PREFIXWISE_REGISTRY="$PWD/exports"
+mkdir -p "$PREFIXWISE_REGISTRY/checkout"
+prefixwise export --ledger demo/before.db -o "$PREFIXWISE_REGISTRY/checkout/trace.jsonl"
+
+prefixwise discover                          # registered names, sorted; no trace contents read
+prefixwise describe --app checkout           # source, visible layers and operations, verdict coverage
+prefixwise doctor --app checkout             # is there evidence to review? what is missing?
+prefixwise observe --app checkout            # measured baseline, no recommendations
+prefixwise diagnose --app checkout --verbose # call graph, causes, affected requests, what to test
+prefixwise observe --app checkout --json
+```
+
+`--registry DIR` overrides `PREFIXWISE_REGISTRY`. There is no default search. Choose a dedicated local
+directory you control, with at most 256 entries. Each `<app>` is a directory named `[a-z][a-z0-9-]{0,62}`
+containing only `trace.jsonl`: a finished ledger export (not `export --baseline`) or OTLP JSON as above,
+at most 8 MiB and 20,000 rows or spans. Use regular files, not links. `discover` skips names or layouts
+that don't match; `doctor` reads and validates the named file. Requires directory-relative, no-follow opens
+(as on Linux and macOS). Don't put secrets in app names: they are printed. Protect exports as you would
+the ledger or traces; the reports don't print request ids, models or free text from them.
+
+- `observe` counts only calls with **both** positive input tokens and a known cached count, including a
+  measured zero. The totals cover those calls only. With none, totals are unknown (`null`), not zero.
+  `requests.read` counts model calls considered, `requests.judged` those with verdicts; neither is
+  necessarily `usage.measured`. The same exclusions, identity checks and innermost-span rule as `inspect`
+  apply. The graph still counts records, including outer spans.
+- `diagnose` uses the `inspect` review. **Review** ranks recorded avoidable causes by tokens, not savings.
+  **Observe** can mean counts without a verdict: uncached input includes new content. **Abstain** means
+  the evidence cannot support a conclusion. For the underlying ledger, `prefixwise report --ledger demo/before.db`
+  shows the decision and cost, `prefixwise fixes --ledger demo/before.db` ranks possible changes, and
+  `prefixwise explain --diff a.json b.json` compares two request bodies you supply separately.
+- All five accept `--verbose` for detail or `--json` for data, not both. Exit 0 includes an empty discovery
+  and an abstention. Invalid arguments, bad registrations and unreadable or malformed files exit 2 with a
+  diagnostic on stderr, not partial JSON.
+
+In Python, `prefixwise.registry.discover(directory)` returns the list in `discover --json`'s `apps`.
+`prefixwise.registry.app_report(directory, "checkout", view="observe")` returns the same dict as the CLI
+(`describe`, `doctor`, `observe` or `diagnose`). Each includes `app`, `source` and `graph`. `observe` adds
+`requests` and `usage` (`measured`, `prompt_tokens`, `cached_tokens`, `uncached_tokens`); `diagnose` adds
+`review` as in `inspect`. Catch `prefixwise.trace_file.TraceFileError` for bad inputs.
+
+For an in-memory export, `loaded = prefixwise.trace_file.load_bytes(raw)` takes `bytes` with the same
+8 MiB and 20,000-record limits. Like `load(path)`, it returns `source`, `records` in file order, a `traces`
+count and `gaps`. A record's `parent` is a zero-based index into `records`, or `None` for a root or an
+unjoined record. Check `gaps` before interpreting links. There are no raw ids, free text or timestamps.
+Pass `loaded` to `prefixwise.trace_file.graph` and `prefixwise.trace_file.review` for the `inspect` views.

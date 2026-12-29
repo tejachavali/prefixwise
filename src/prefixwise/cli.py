@@ -1346,6 +1346,25 @@ def cmd_inspect(args) -> int:
     return 0
 
 
+def cmd_registered(args) -> int:
+    from . import registry
+
+    root = args.registry if args.registry is not None else os.environ.get("PREFIXWISE_REGISTRY")
+    if not root:
+        print("prefixwise: provide --registry DIR or set PREFIXWISE_REGISTRY", file=sys.stderr)
+        return 2
+    try:
+        if args.command == "discover":
+            report = {"apps": registry.discover(root)}
+        else:
+            report = registry.app_report(root, args.app, args.command)
+    except registry.TraceFileError as exc:
+        print(f"prefixwise: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else registry.render(args.command, report, args.verbose))
+    return 0
+
+
 # -- parser -----------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1691,14 +1710,32 @@ def build_parser() -> argparse.ArgumentParser:
                    help="refuse a larger file (default 8388608, 8 MiB: the file is read whole)")
     p.add_argument("--max-records", type=int, metavar="N", help="refuse a file with more rows or spans (default 20000)")
     p.set_defaults(func=cmd_inspect)
+
+    for name, help_text in (
+        ("discover", "list named exports in a local registry"),
+        ("describe", "show the source, layers and operations in a named export"),
+        ("doctor", "check a named export for gaps in cache evidence"),
+        ("observe", "count model calls and measured cache usage in a named export"),
+        ("diagnose", "review cache misses in a named export and say what to test first"),
+    ):
+        p = sub.add_parser(name, help=help_text, allow_abbrev=False,
+                           epilog="Offline only. Reads <registry>/<app>/trace.jsonl, never runs an app.")
+        p.add_argument("--registry", metavar="DIR", help="directory of named exports (default: PREFIXWISE_REGISTRY)")
+        if name != "discover":
+            p.add_argument("--app", required=True, help="registered name from prefixwise discover")
+        output = p.add_mutually_exclusive_group()
+        output.add_argument("--json", action="store_true", help="the answer as JSON on stdout")
+        output.add_argument("--verbose", action="store_true", help="show additional detail")
+        p.set_defaults(func=cmd_registered)
     _order_commands(sub)
     return ap
 
 
 # The order `prefixwise --help` lists the commands in: what a new user reaches for first, the
 # collector (for a fleet) last. A command missing from here keeps its place after these.
-COMMAND_ORDER = ("demo", "run", "import", "serve", "report", "fixes", "check", "explain", "inspect", "prices", "request",
-                 "export", "task", "prune", "collect", "keys")
+COMMAND_ORDER = ("demo", "run", "import", "serve", "report", "fixes", "check", "explain", "inspect",
+                 "discover", "describe", "doctor", "observe", "diagnose", "prices", "request", "export",
+                 "task", "prune", "collect", "keys")
 
 
 def _order_commands(sub) -> None:

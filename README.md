@@ -134,6 +134,8 @@ Nineteen causes, each marked as waste or as a legitimate miss. The ones people m
 
 Beyond the report: `prefixwise explain --diff a.json b.json` shows what changed between two requests, `prefixwise fixes` ranks fixes by the tokens they would save, `prefixwise inspect traces.jsonl` reads an OpenTelemetry trace file (OTLP JSON) or a ledger export offline ([what it says](docs/opentelemetry.md#reading-a-trace-file-prefixwise-inspect)), and every non-streaming response carries an `X-Prefixwise-Cause` header (for a stream, look the request up by its id). All causes and details: [guide](docs/GUIDE.md#what-it-tells-you).
 
+To revisit a saved export by name, [register a trace file](docs/opentelemetry.md#named-exports). `prefixwise observe --app checkout` counts measured usage; `prefixwise diagnose --app checkout` shows which cache misses to investigate and why. Neither runs the app.
+
 ## Fix
 
 `--optimize` (on `serve` and `run`, or `PREFIXWISE_OPTIMIZE=1` for the vLLM middleware) applies every fix that has passed a replay against a live model. A fix earns its place by realising at least half of what Prefixwise predicted with task success flat.

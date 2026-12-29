@@ -636,3 +636,20 @@ def test_every_word_it_can_print_is_from_a_fixed_list(tmp_path):
     r = report["review"]  # a cause this version does not know is "not determined", and its name is not repeated
     assert r["status"] == ABSTAIN and r["requests"]["undetermined"] == 1
     assert {n["layer"] for n in report["graph"]["nodes"]} <= layers
+
+
+def test_in_memory_export_has_the_same_bounds_and_parent_indices(tmp_path, monkeypatch):
+    for doc in (row(), otlp(chat(2, 1, prompt=100, cached=50), span(1))):
+        path = write(tmp_path, doc)
+        raw = json.dumps(doc).encode()
+        loaded = trace_file.load_bytes(raw)
+        assert loaded == trace_file.load(path)
+        assert MARK not in json.dumps(loaded)
+    assert [r["parent"] for r in loaded["records"]] == [1, None]
+    for bad in (raw.decode(), raw + b"\n{", b"\xff", b"SQLite format 3\x00", b" " * (trace_file.MAX_BYTES + 1)):
+        with pytest.raises(TraceFileError) as err:
+            trace_file.load_bytes(bad)
+        assert MARK not in str(err.value) and "--max-" not in str(err.value)
+    monkeypatch.setattr(trace_file, "MAX_RECORDS", 1)
+    with pytest.raises(TraceFileError, match="more than 1 records"):
+        trace_file.load_bytes(raw)
