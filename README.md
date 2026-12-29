@@ -82,6 +82,8 @@ With `--optimize`, same agent and same prompts:
 | Cost of the run | $0.0356 | $0.0250 |
 | Avoidable tokens | 3,375 | 0 |
 
+**Did the work succeed?** Record your verdict with `prefixwise task ID --success` or `--failure`. Run `prefixwise outcomes --ledger prefixwise.db` to see [which tasks and costs are covered](docs/DATA.md#task-outcome-coverage) before comparing cost per success.
+
 ## Results
 
 Every number is from a live run against real models, and each links to its record. The full table is in the [guide](docs/GUIDE.md#results).

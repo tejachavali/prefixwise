@@ -92,6 +92,40 @@ task, api, status, error, divergence, waited_on, team, org, project, edge, day/h
   SQLite, so a query never loads a whole column)
 - native agreement (where a provider gives its own reason)
 
+## Task outcome coverage
+
+Use the original SQLite ledger, not an export of requests. Give every call for one unit of work the same
+`X-Prefixwise-Task-Id`, unique across the ledger. Record whether the work met **your** acceptance criterion
+(for example, whether a fix passed its tests). A model grade, successful HTTP response or cache hit is not
+that outcome. For two IDs already in the ledger:
+
+```sh
+prefixwise task fix-1 --success --ledger work.db
+prefixwise task fix-2 --failure --ledger work.db
+prefixwise outcomes --ledger work.db --json
+```
+
+If those tasks account for all calls and cost $0.30 and $0.20 respectively, the estimate is **$0.50 per
+successful task**, not $0.30. Unlike `report`'s resolved subset, `outcomes` checks the entire selection.
+It returns only aggregates, also available as `prefixwise.metrics.outcomes(ledger, since=None, until=None)`.
+
+- `tasks_total` counts distinct nonempty IDs with selected requests, once across sessions and providers.
+  `tasks_resolved` = `tasks_successful` + `tasks_failed`; the rest are `tasks_unresolved`. These count **current
+  ledger labels**, not independently verified results. Re-recording replaces a label. An outcome without a
+  selected request does not count. IDs spanning different (org, team, project) tuples, including missing
+  labels, count once in `tasks_mixed_scope`: their actual business outcomes are indeterminate. Reuse within
+  one tuple cannot be detected.
+- `--since` (inclusive) and `--until` (exclusive) select requests by recording time, not when an outcome was
+  set. Use Unix seconds or a duration back from now such as `24h`. JSON reports bounds in seconds or `null`.
+  `tasks_cut` counts selected IDs with any other request outside the window, even an error or undated row.
+- `requests_all` = `requests_priced` + `requests_unpriced` + `requests_failed`. Failed calls have no verdict;
+  even if they carry usage they may have been billed differently. `requests_unassigned` overlaps those counts.
+  `priced_cost_usd` sums only finite, nonnegative costs recorded on verdicts, including failed tasks. It is
+  `null` without such prices or on overflow. This is a price estimate, not a bill.
+- `cost_per_successful_task_usd` divides that sum by `tasks_successful` only with an empty `blockers` list.
+  Otherwise it is `null`: look for unresolved, cut or mixed-scope IDs, unassigned, failed or unpriced calls,
+  `no_success` or `cost_overflow`. Even complete coverage cannot detect missing or pruned requests.
+
 ## Interfaces
 
 - **Python:** `prefixwise.metrics.query(ledger, metrics, by=..., where=..., bucket=...)`.

@@ -3,6 +3,7 @@
     prefixwise serve      run the proxy (ledger on disk by default)
     prefixwise report     where tokens went: totals, causes, sessions, tasks
     prefixwise task       record a task outcome (success / failure)
+    prefixwise outcomes   check task coverage and cost per success
     prefixwise request    show one request's verdict by request id
     prefixwise explain    offline: why does the cache miss between requests?
     prefixwise inspect    offline: what a trace file holds, and what it supports saying
@@ -703,6 +704,48 @@ def _until(r: dict) -> str:
     then = f", then {_rate(later.get('input'))} / {_rate(later.get('cache_read'))} / {_rate(later.get('output'))}" \
         if later else ""
     return r.get("valid_until", "") + then
+
+
+def cmd_outcomes(args) -> int:
+    from . import api, metrics
+    from .findings import _small
+
+    try:
+        since = api._time(args.since, "--since")
+        until = api._time(args.until, "--until")
+        led = _open_existing_ledger(args)
+        try:
+            r = metrics.outcomes(led, since, until)
+        finally:
+            led.close()
+    except (api.ApiError, ValueError) as exc:
+        print(f"prefixwise: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(r, indent=2, allow_nan=False))
+        return 0
+    scope = "in the selected window" if since is not None or until is not None else "in the ledger"
+    print(f"Current task outcomes for requests {scope}")
+    print(f"Task labels: {r['tasks_resolved']} of {r['tasks_total']} resolved "
+          f"({r['tasks_successful']} successful, {r['tasks_failed']} failed), {r['tasks_unresolved']} unresolved")
+    if r["tasks_cut"]:
+        print(f"Tasks with requests outside the window: {r['tasks_cut']}")
+    if r["tasks_mixed_scope"]:
+        print(f"Indeterminate outcomes: IDs spanning different org, team or project labels: {r['tasks_mixed_scope']}")
+    print(f"Requests: {r['requests_all']} total ({r['requests_unassigned']} without a task); "
+          f"{r['requests_priced']} priced, {r['requests_unpriced']} unpriced, {r['requests_failed']} failed")
+    if r["priced_cost_usd"] is not None:
+        print(f"Estimated cost of priced requests only: {_small(r['priced_cost_usd'])}")
+    if r["blockers"]:
+        labels = {"tasks_unresolved": "unresolved tasks", "tasks_cut": "partial tasks",
+                  "tasks_mixed_scope": "ambiguous task IDs", "requests_unassigned": "requests without a task",
+                  "requests_failed": "failed requests", "requests_unpriced": "unpriced requests",
+                  "no_success": "no recorded success", "cost_overflow": "cost overflow"}
+        reasons = ", ".join(labels[b] for b in r["blockers"])
+        print(f"Cost per successful task unavailable: {reasons}")
+    else:
+        print(f"Estimated cost per successful task (including failed tasks): {_small(r['cost_per_successful_task_usd'])}")
+    return 0
 
 
 def cmd_task(args) -> int:
@@ -1631,6 +1674,13 @@ def build_parser() -> argparse.ArgumentParser:
     ledger_opt(p)
     p.set_defaults(func=cmd_task)
 
+    p = sub.add_parser("outcomes", help="check task coverage and cost per success without showing IDs")
+    p.add_argument("--since", metavar="WHEN", help="requests since then: unix seconds or 24h, 7d, ...")
+    p.add_argument("--until", metavar="WHEN", help="requests before then: unix seconds or 24h, 7d, ...")
+    p.add_argument("--json", action="store_true", help="as JSON on stdout")
+    ledger_opt(p)
+    p.set_defaults(func=cmd_outcomes)
+
     p = sub.add_parser("run", help="run an agent through Prefixwise, then report on that run",
                        description="Starts the proxy on a free local port, points the agent at it with "
                                    "ANTHROPIC_BASE_URL and OPENAI_BASE_URL (the agent keeps its own keys), "
@@ -1795,7 +1845,7 @@ def build_parser() -> argparse.ArgumentParser:
 # collector (for a fleet) last. A command missing from here keeps its place after these.
 COMMAND_ORDER = ("demo", "run", "import", "serve", "report", "fixes", "check", "explain", "inspect",
                  "discover", "describe", "doctor", "observe", "diagnose", "optimize", "prices", "request",
-                 "export", "task", "prune", "collect", "keys")
+                 "export", "task", "outcomes", "prune", "collect", "keys")
 
 
 def _order_commands(sub) -> None:
