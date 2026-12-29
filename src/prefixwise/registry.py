@@ -6,7 +6,7 @@ import stat
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import trace_file as trace
+from . import execution, trace_file as trace
 from .trace_file import TraceFileError
 
 _APP = re.compile(r"[a-z][a-z0-9-]{0,62}")
@@ -146,9 +146,73 @@ def app_report(registry: str | os.PathLike, app: str, view: str = "observe") -> 
         if review["status"] == trace.REVIEW:
             notes.append("Verdicts mark tokens avoidable. Run diagnose to see the causes and what to test.")
         return dict(report, status=review["status"], notes=notes, measured=usage["measured"])
+    measurements = execution.analyze(loaded)
     if view == "observe":
-        return dict(report, usage=usage)
-    return {"app": app, "source": loaded["source"], "graph": graph, "review": review}
+        del measurements["findings"]
+        return dict(report, usage=usage, **measurements)
+    return {"app": app, "source": loaded["source"], "graph": graph, "review": review, **measurements}
+
+
+def _ms(ns):
+    return f"{ns / 1_000_000:.4g} ms"
+
+
+def _measurements(report, verbose):
+    for finding in report.get("findings", []):
+        yield finding["what"]
+        if finding["next"]:
+            yield f"  Next: {finding['next']}"
+
+    w = report["workload"]
+    if report["source"] == "ledger":
+        yield f"Workload: {w['records']:,} ledger calls."
+    else:
+        yield f"Workload: {w['records']:,} spans, {w['model_calls']:,} model operations (not deduplicated)."
+    for op, count in sorted(w["operations"].items(), key=lambda item: -item[1]):
+        t = report["latency"]["operations"][op]
+        timing = "latency unknown"
+        if t["samples"]:
+            timing = f"p50 {_ms(t['p50'])}, p95 {_ms(t['p95'])}"
+            if verbose:
+                timing += f", p99 {_ms(t['p99'])}"
+        yield f"  {op}: {count:,}; {timing} ({t['samples']:,} timed)"
+        if t["samples"] != count:
+            yield f"    Left out: {t['missing']:,} missing, {t['invalid']:,} invalid, {t['failed']:,} failed."
+
+    e = report["execution"]
+    if not e["parents"]:
+        yield "Sibling overlap unknown: no linked children."
+        return
+    widths = e["widths"]
+    if len(widths) == 1:
+        yield f"Direct children: {trace._n(e['parents'], 'parent')} with {widths[0]['width']:,} each."
+    else:
+        yield f"Direct children: {e['linked_children']:,} across {e['parents']:,} parents."
+        if verbose:
+            yield "  Children per parent: " + ", ".join(f"{d['width']} on {d['parents']:,}" for d in widths)
+    if e["unknown_groups"]:
+        yield "  Comparison requires reliable links and complete, positive, contained timings on nonfailed spans."
+    if not e["comparable_groups"]:
+        if e["sibling_groups"]:
+            yield f"Sibling overlap unknown: no comparable timing for {trace._n(e['sibling_groups'], 'group')}."
+        else:
+            yield "Sibling overlap unknown: no parent with two or more children."
+        return
+    if not report.get("findings") or len(e["by_operation"]) > 1 or e["unknown_groups"]:
+        yield (f"Groups on the recorded timeline: {e['serial_groups']:,} without overlap, "
+               f"{e['overlap_groups']:,} overlapping, {e['mixed_groups']:,} mixed, {e['unknown_groups']:,} unknown.")
+    for op, cohort in e["by_operation"].items():
+        if reply := cohort["reply_exposure"]:
+            share = reply["overlap_ns"] / reply["reply_ns"]
+            yield (f"  {op}: recorded spans overlapped {share:.2%} of accumulated reply wait "
+                   f"({reply['requests']:,} replies in {trace._n(reply['groups'], 'group')}). Not a speedup estimate.")
+    if verbose:
+        yield (f"  Peak simultaneous siblings: {e['peak_siblings']:,}; "
+               f"p95 time covered by children per comparable group: {_ms(e['union_ns']['p95'])}.")
+        if reply := e["reply_exposure"]:
+            yield (f"  Child time weighted by outstanding replies: {reply['overlap_ns']:,} of "
+                   f"{reply['reply_ns']:,} request-ns ({reply['requests']:,} replies in {reply['groups']:,} groups).")
+    yield "Span times do not establish clock alignment or dependencies."
 
 
 def render(view: str, report: dict, verbose: bool) -> str:
@@ -158,10 +222,15 @@ def render(view: str, report: dict, verbose: bool) -> str:
         return "\n".join(lines + (names or ["No registered exports. Expected <app>/trace.jsonl."]))
     g = report["graph"]
     lines = [f"{report['app']}: {report['source']} export, {g['records']:,} records (offline)"]
+    if view in ("observe", "diagnose"):
+        lines.extend(_measurements(report, verbose))
     if verbose:
         lines.append(trace.render_graph(report))
     n = report["review"]["requests"] if view == "diagnose" else report["requests"]
-    lines.append(f"Model calls reviewed: {n['read']:,}; with verdicts: {n['judged']:,}.")
+    if view in ("observe", "diagnose"):
+        lines.append(f"Prompt cache: {n['read']:,} calls reviewed; {n['judged']:,} with verdicts.")
+    else:
+        lines.append(f"Model calls reviewed: {n['read']:,}; with verdicts: {n['judged']:,}.")
     if view == "describe" and not verbose:
         lines.extend(f"  {node['layer']} / {node['operation']}: {node['count']:,} ({node['evidence']})"
                      for node in g["nodes"])

@@ -5,9 +5,9 @@ import os
 
 import pytest
 
-from prefixwise import registry, trace_file
+from prefixwise import execution, registry, trace_file
 from prefixwise.cli import main
-from test_inspect import MARK, chat, otlp, row, waste, write
+from test_inspect import MARK, chat, otlp, row, span, waste, write
 
 
 def register(root, *docs, app="sample"):
@@ -43,10 +43,63 @@ def test_named_views_match_inspect_and_do_not_write(tmp_path, capsys, monkeypatc
             assert report["usage"] == dict(measured=3, prompt_tokens=18000, cached_tokens=5500, uncached_tokens=12500)
             assert "fix" not in text and "To test:" not in verbose
         if view == "diagnose":
-            assert report == {"app": "sample", **expected}
+            assert report == {"app": "sample", **expected, **execution.analyze(trace_file.load(str(path)))}
             assert "2 requests, 1,200 tokens" in short and "To test:" in short and "not what a fix" in short
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
     assert list(tmp_path.rglob("*")) == [path.parent, path]
+
+
+def timed(operation, n, parent, start, end, **attrs):
+    return dict(span(n, parent, gen_ai__operation__name=operation, **attrs),
+                startTimeUnixNano=str(start), endTimeUnixNano=str(end))
+
+
+def test_execution_diagnosis_survives_cache_abstention(tmp_path, monkeypatch, capsys):
+    origin = 1_700_000_000_000_000_000
+    groups = []
+    for n in (1, 4, 7):
+        start = origin + n * 10_000_000
+        groups.append(otlp(timed("invoke_agent", n, None, start, start + 9_000_000, trace=n),
+                           timed("embeddings", n + 2, n, start + 4_000_000, start + 8_000_000,
+                                 trace=n, prefixwise__reply_ns=8_000_000),
+                           timed("embeddings", n + 1, n, start, start + 2_000_000,
+                                 trace=n, prefixwise__reply_ns=2_000_000)))
+    register(tmp_path, *groups)
+    monkeypatch.setenv("PREFIXWISE_REGISTRY", str(tmp_path))
+    observed = registry.app_report(tmp_path, "sample")
+    assert "findings" not in observed and observed["usage"]["prompt_tokens"] is None
+    for view in ("observe", "diagnose"):
+        args = [view, "--app", "sample"]
+        assert main([*args, "--json"]) == 0
+        text = capsys.readouterr().out
+        report = json.loads(text)
+        assert report == registry.app_report(tmp_path, "sample", view)
+        assert report["workload"]["model_calls"] == 6 and report["execution"]["serial_groups"] == 3
+        assert report["latency"]["operations"]["embeddings"]["p95"] == 4_000_000
+        for key in ("workload", "execution", "latency"):
+            assert report[key] == observed[key]
+        assert main(args) == 0
+        short = capsys.readouterr().out
+        assert "80.00% of accumulated reply wait (6 replies in 3 groups). Not a speedup estimate." in short
+        assert "embeddings: 6; p50 2 ms, p95 4 ms" in short and "3 parents with 2 each" in short
+        assert main([*args, "--verbose"]) == 0
+        verbose = capsys.readouterr().out
+        assert "request-ns" in verbose and "p99 4 ms" in verbose
+        for result in (text, short, verbose):
+            assert MARK not in result and str(origin) not in result
+            assert ("batching" in result) == (view == "diagnose")
+        if view == "diagnose":
+            assert short.index("batching") < short.index("Cache review: ABSTAIN")
+            assert report["review"]["requests"]["read"] == 0
+
+
+def test_insufficient_timing_is_not_serial_or_zero_latency(tmp_path, capsys):
+    register(tmp_path, otlp(timed("invoke_agent", 1, None, 10, 100),
+                            timed("execute_tool", 2, 1, 60, 20), span(3, 1, gen_ai__operation__name="execute_tool")))
+    assert main(["diagnose", "--app", "sample", "--registry", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "execute_tool: 2; latency unknown" in out and "1 missing, 1 invalid" in out
+    assert "Sibling overlap unknown" in out and "Next:" not in out and "reply wait" not in out
 
 
 def test_counts_only_inner_calls_and_measured_zero(tmp_path):

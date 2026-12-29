@@ -201,7 +201,7 @@ prefixwise discover                          # registered names, sorted; no trac
 prefixwise describe --app checkout           # source, visible layers and operations, verdict coverage
 prefixwise doctor --app checkout             # is there evidence to review? what is missing?
 prefixwise observe --app checkout            # measured baseline, no recommendations
-prefixwise diagnose --app checkout --verbose # call graph, causes, affected requests, what to test
+prefixwise diagnose --app checkout           # what to test and why; add --verbose for the graph
 prefixwise observe --app checkout --json
 ```
 
@@ -221,12 +221,14 @@ that don't match; `doctor` reads and validates the named file. Requires director
 (as on Linux and macOS). Don't put secrets in app names: they are printed. Protect exports as you would
 the ledger or traces; the reports don't print request ids, models or free text from them.
 
-- `observe` counts only calls with **both** positive input tokens and a known cached count, including a
-  measured zero. The totals cover those calls only. With none, totals are unknown (`null`), not zero.
+- `observe` and `diagnose` both show [operations, execution and latency](#execution-and-latency).
+  `observe` makes no recommendations. Its **token totals** include only calls with both positive input
+  tokens and a known cached count, including a measured zero. With none, totals are unknown (`null`),
+  not zero.
   `requests.read` counts model calls considered, `requests.judged` those with verdicts; neither is
   necessarily `usage.measured`. The same exclusions, identity checks and innermost-span rule as `inspect`
   apply. The graph still counts records, including outer spans.
-- `diagnose` uses the `inspect` review. **Review** ranks recorded avoidable causes by tokens, not savings.
+- `diagnose` separately uses the `inspect` cache review. **Review** ranks recorded avoidable causes by tokens, not savings.
   **Observe** can mean counts without a verdict: uncached input includes new content. **Abstain** means
   the evidence cannot support a conclusion. For the underlying ledger, `prefixwise report --ledger demo/before.db`
   shows the decision and cost, `prefixwise fixes --ledger demo/before.db` ranks possible changes, and
@@ -239,10 +241,56 @@ In Python, `prefixwise.registry.discover(directory)` returns the list in `discov
 `prefixwise.registry.app_report(directory, "checkout", view="observe")` returns the same dict as the CLI
 (`describe`, `doctor`, `observe` or `diagnose`). Each includes `app`, `source` and `graph`. `observe` adds
 `requests` and `usage` (`measured`, `prompt_tokens`, `cached_tokens`, `uncached_tokens`); `diagnose` adds
-`review` as in `inspect`. Catch `prefixwise.trace_file.TraceFileError` for bad inputs.
+`review` as in `inspect` and a separate list of execution `findings` (`what`, `next`). Both include
+`workload`, `execution` and `latency`. Catch `prefixwise.trace_file.TraceFileError` for bad inputs.
 
 For an in-memory export, `loaded = prefixwise.trace_file.load_bytes(raw)` takes `bytes` with the same
 8 MiB and 20,000-record limits. Like `load(path)`, it returns `source`, `records` in file order, a `traces`
 count and `gaps`. A record's `parent` is a zero-based index into `records`, or `None` for a root or an
 unjoined record. Check `gaps` before interpreting links. There are no raw ids, free text or timestamps.
 Pass `loaded` to `prefixwise.trace_file.graph` and `prefixwise.trace_file.review` for the `inspect` views.
+
+### Execution and latency
+
+An embedding trace can say something useful even when **Cache review: ABSTAIN**. Suppose three parents
+have two `embeddings` children each. All six spans have durations, and the second child starts at or after the
+first finishes in each pair. `diagnose` reports three groups without overlap and
+suggests testing batching **if** the inputs are independent. Compare correctness and end-to-end latency
+on the same work. The file does not show whether a later call needed an earlier result, whether clocks
+were aligned across systems, or whether all spans were exported. Overlap describes the recorded timeline,
+not server concurrency, hardware utilization, wasted time or a speedup.
+
+- **Workload.** `workload.operations` counts each record once by operation (ledger API or `unknown` for
+  ledger rows). `model_calls` counts ledger rows or model operation spans, including `embeddings`. Nested
+  spans may describe one request. The cache review still uses the narrower [rules above](#reading-a-trace-file-prefixwise-inspect):
+  no embedding spans, no double counting outer model spans.
+- **Latency.** Each entry in `latency.operations` counts `samples`, `missing`, `invalid` and `failed`
+  separately. Failed records are excluded first. [OTLP span](https://github.com/open-telemetry/opentelemetry-proto/blob/main/opentelemetry/proto/trace/v1/trace.proto)
+  duration is `endTimeUnixNano - startTimeUnixNano`
+  using positive integer timestamps (or canonical decimal strings). Equal timestamps measure zero;
+  a reversed or incomplete pair is invalid. Ledger `latency_ms` is upstream time, rounded to nanoseconds;
+  zero can mean unmeasured. Percentiles (`p50`, `p95`, `p99`) use the nearest rank, one duration per
+  timed record, not per user or session. No samples means `null`. JSON uses ns; text shows ms.
+- **Execution.** `widths` counts parents by number of linked direct children. Two or more form one
+  sibling group. Comparisons require positive, contained intervals, no failed members or dropped
+  attributes (parent included), and no missing or ambiguous links in the file. Otherwise the group
+  is unknown. Touching intervals do not overlap. `serial_groups` have no overlap, `overlap_groups`
+  form one connected set of overlapping intervals, and `mixed_groups` have both overlapping and
+  separate intervals. `peak_siblings` is the largest number of intervals active together; `union_ns`
+  reports percentiles of time covered by at least one child per comparable group. `by_operation` splits
+  these measurements by child operation, with unlike siblings under `mixed`.
+
+`prefixwise.execution.analyze(loaded)` returns the three sections and `findings` without reading a file.
+The loader returns `duration_ns` and `timing_invalid` per record, and `siblings_start_ns` relative to a
+containing direct parent. Two optional OTLP attributes are specific to Prefixwise, not standard GenAI
+attributes. `prefixwise.correct` (boolean) is a reported outcome on a nonfailed embedding span, not
+independent verification. `prefixwise.reply_ns` (integer) means time from a common ready point at parent
+start until this child's reply. It must be at or after the child's end and within the parent.
+
+`execution.reply_exposure` is `null` without eligible groups. It uses only comparable serial groups of
+the same known operation with every reply recorded by the next child's start. `overlap_ns` weights each
+child duration by the number of replies still outstanding, including its own; `reply_ns` sums the reply
+offsets. Both are in request-nanoseconds, **not** elapsed time. `groups` and `requests` give the coverage.
+The percentage shown for each operation is `overlap_ns / reply_ns` for those groups only. For example,
+if two children run from 0–2 and 4–8 ms and reply at 2 and 8 ms, their spans overlap 2 × 2 + 4 = 8
+of 2 + 8 = 10 request-ms of waiting (80%). That does not mean 80% could be saved.

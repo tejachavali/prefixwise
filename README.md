@@ -141,7 +141,7 @@ export PREFIXWISE_REGISTRY="$PWD/exports"
 prefixwise export --ledger prefixwise.db --register checkout
 ```
 
-`prefixwise observe --app checkout` counts measured usage; `prefixwise diagnose --app checkout` shows which cache misses to investigate and why. Neither runs the app.
+`prefixwise observe --app checkout` shows operations, measured latency and cache usage. With a linked OTLP export it also shows where sibling spans overlap. `prefixwise diagnose --app checkout` adds [what to test](docs/opentelemetry.md#execution-and-latency): for example, whether independent embedding calls could be batched. It reviews cache misses separately, so a trace without cache verdicts can still tell you how calls were timed. Neither command runs the app.
 
 The [optional `prefixwise optimize` command](docs/GUIDE.md#optional-optimizer-command-unreleased) (unreleased) requires a separately installed, explicitly selected provider. It does not change `prefixwise run --optimize`.
 

@@ -15,6 +15,8 @@
 
 **New:**
 
+- **[Execution and latency](docs/opentelemetry.md#execution-and-latency).** `observe` and `diagnose` show operations (including embeddings), measured latency by operation and overlap among linked sibling spans. `diagnose` can suggest an experiment even when the cache review abstains. The `inspect` report is unchanged.
+
 - **Optional `prefixwise optimize` command.** Pass arguments to a separately installed provider selected by `PREFIXWISE_OPTIMIZE_PROVIDER`. No provider is bundled. `run --optimize` and `serve --optimize` still apply proven fixes.
 
 - **[Named exports](docs/opentelemetry.md#named-exports).** `export --ledger FILE --register SLUG --registry DIR` saves a validated snapshot under a new name. `discover`, `describe`, `doctor`, `observe` and `diagnose` read local exports from an explicit registry. See coverage and measured usage separately from what the recorded verdicts say to test. No workload is run. Both these commands and `inspect` refuse a document that is simultaneously a ledger row and an OTLP trace.

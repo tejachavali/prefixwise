@@ -1775,10 +1775,10 @@ def build_parser() -> argparse.ArgumentParser:
         ("discover", "list named exports in a local registry"),
         ("describe", "show the source, layers and operations in a named export"),
         ("doctor", "check a named export for gaps in cache evidence"),
-        ("observe", "count model calls and measured cache usage in a named export"),
-        ("diagnose", "review cache misses in a named export and say what to test first"),
+        ("observe", "measure operations, sibling overlap, latency and cache usage in a named export"),
+        ("diagnose", "show execution patterns, latency, cache causes and what to test in a named export"),
     ):
-        p = sub.add_parser(name, help=help_text, allow_abbrev=False,
+        p = sub.add_parser(name, help=help_text, description=help_text.capitalize() + ".", allow_abbrev=False,
                            epilog="Offline only. Reads <registry>/<app>/trace.jsonl, never runs an app.")
         p.add_argument("--registry", metavar="DIR", help="directory of named exports (default: PREFIXWISE_REGISTRY)")
         if name != "discover":

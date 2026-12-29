@@ -15,8 +15,8 @@ those tokens; `observe` when the file shows token counts without a verdict, or v
 avoidable; `abstain` when it supports neither, with the reason. No cause is named that a verdict in the
 file did not name, and nothing here is a saving.
 
-Only counts and words from this module's fixed lists are returned: never an id, a name, a model or an
-attribute value from the file. The file is read once and nothing is written.
+Only counts, durations, flags and words from fixed lists are returned: never an id, a timestamp, a name,
+a model or free text from the file. The file is read once and nothing is written.
 """
 
 from __future__ import annotations
@@ -235,7 +235,43 @@ def _facts(record: dict, cause, legit, prompt, cached, avoidable, detail, eviden
 def _record(layer: str, operation: str, evidence: str, failed: bool, api: str | None = None) -> dict:
     return {"layer": layer, "operation": operation, "evidence": evidence, "api": api, "parent": None,
             "failed": failed, "invalid": False, "dropped": False, "cause": None, "legit": None,
-            "prompt_tokens": None, "cached_tokens": None, "avoidable_tokens": None}
+            "prompt_tokens": None, "cached_tokens": None, "avoidable_tokens": None,
+            "duration_ns": None, "timing_invalid": False, "siblings_start_ns": None, "reply_ns": None,
+            "correct": None}
+
+
+def _epoch_ns(value) -> int | None:
+    """OTLP fixed64. Never round a clock through a float or use an unset (zero) clock as an origin."""
+    if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,19}", value):
+        value = int(value)
+    return value if type(value) is int and 0 < value < 2**64 else None
+
+
+def _span_start(span: dict, record: dict) -> int | None:
+    if "startTimeUnixNano" not in span and "endTimeUnixNano" not in span:
+        return None
+    start = _epoch_ns(span.get("startTimeUnixNano"))
+    end = _epoch_ns(span.get("endTimeUnixNano"))
+    if start is None or end is None or end < start:
+        record["timing_invalid"] = True
+        return None
+    record["duration_ns"] = end - start
+    return start
+
+
+def _relative_times(records: list[dict], clocks: list[tuple]) -> None:
+    """Resolve only direct, contained links after joining. A bad link does not erase either span's duration."""
+    for record, (start, reply) in zip(records, clocks):
+        parent = record["parent"]
+        if parent is None or start is None or clocks[parent][0] is None:
+            continue
+        offset = start - clocks[parent][0]
+        end = offset + record["duration_ns"]
+        limit = records[parent]["duration_ns"]
+        if offset >= 0 and end <= limit:
+            record["siblings_start_ns"] = offset
+            if type(reply) is int and end <= reply <= limit and reply < 2**63:
+                record["reply_ns"] = reply
 
 
 def _request_id(request_id, seen: set, gaps: Counter) -> None:
@@ -262,6 +298,13 @@ def _ledger_record(row: dict, seen: set, gaps: Counter) -> dict:
     record = _record(layer, operation, "observed" if operation != "unknown" else "unknown",
                      (status or 0) >= 400 or row.get("error") not in (None, "not_recorded"),  # as otel.py reads a row
                      _APIS.get(api) if isinstance(api, str) else None)
+    latency = row.get("latency_ms")
+    if not record["failed"] and latency is not None:
+        # Some SDK paths write 0.0 when upstream time is unknown. Only positive observations count.
+        if type(latency) not in (int, float) or not 0 <= latency < 2**63 / 1_000_000:
+            record["timing_invalid"] = True
+        elif latency > 0:
+            record["duration_ns"] = round(latency * 1_000_000)
     _facts(record, row["cause"], row.get("legit"), row["prompt_tokens"], row["cached_tokens"],
            row["avoidable_tokens"], row.get("detail"), row.get("evidence"))
     return record
@@ -280,7 +323,9 @@ def _attributes(holder: dict, what: str) -> dict:
         value = item.get("value")
         kind, x = next(iter(value.items())) if isinstance(value, dict) and len(value) == 1 else (None, None)
         if kind == "intValue" and isinstance(x, str) and re.fullmatch(r"-?[0-9]{1,20}", x):
-            x = int(x)  # OTLP JSON writes a 64-bit integer as a string
+            # OTLP JSON writes a 64-bit integer as a string. Require a canonical reply offset.
+            number = int(x)
+            x = number if key != "prefixwise.reply_ns" or str(number) == x else _UNREAD
         if kind == "boolValue":
             ok = isinstance(x, bool)
         else:
@@ -337,6 +382,9 @@ def _span_record(span: dict, attrs: dict, gaps: Counter) -> dict:
                                                               "STATUS_CODE_ERROR"), "invalid span status")
     _need(_count(span.get("droppedAttributesCount", 0)), "invalid dropped attribute count")
     record = _record(layer, operation, evidence, code in (2, "STATUS_CODE_ERROR") or "error.type" in attrs)
+    correct = attrs.get("prefixwise.correct")
+    if operation == "embeddings" and not record["failed"] and isinstance(correct, bool):
+        record["correct"] = correct
     _facts(record, attrs.get("prefixwise.cache.cause"), attrs.get("prefixwise.cache.legit"),
            attrs.get("gen_ai.usage.input_tokens"), attrs.get("gen_ai.usage.cache_read.input_tokens"),
            attrs.get("prefixwise.cache.avoidable_tokens"), attrs.get("prefixwise.cache.detail"),
@@ -388,7 +436,11 @@ def _join(records: list[dict], ids: list[tuple], gaps: Counter) -> int:
 
 def load(path: str, max_bytes: int = MAX_BYTES, max_records: int = MAX_RECORDS) -> dict:
     """Read one file: {"source": "ledger" or "otlp", "records", "traces", "gaps"}. A record holds its layer and
-    operation, its parent's index, and its verdict and token counts: no id and no text from the file.
+    operation, its parent's index, verdict, token counts and optional measurements. duration_ns is a span's
+    elapsed time or a successful ledger row's positive upstream latency rounded to ns. timing_invalid means a
+    malformed duration, not an absent one. siblings_start_ns and explicit reply_ns are offsets from a joined,
+    containing parent's start. correct is a reported boolean on a nonfailed embedding call, not independently
+    verified. No ids, absolute timestamps or free text are returned.
     TraceFileError when the file is neither kind, mixes both, is malformed, is over a limit or names more than
     one organization."""
     return _load_bytes(_read(path, max_bytes), path, max_bytes, max_records)
@@ -410,7 +462,7 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int) 
     hint = ", or raise --max-records" if path is not None else ""
     path = path or "input"
     source, line = None, None
-    records, ids, seen, gaps = [], [], set(), Counter()
+    records, ids, clocks, seen, gaps = [], [], [], set(), Counter()
     scope = None
 
     try:
@@ -450,6 +502,7 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int) 
                                 _hex_id(item["spanId"], 16, "span id") if "spanId" in item else None,
                                 "" if parent_id == "" else _hex_id(parent_id, 16, "parent span id")))
                     record = _span_record(item, attrs, gaps)
+                    clocks.append((_span_start(item, record), attrs.get("prefixwise.reply_ns")))
                 if record["operation"] == "unknown":
                     gaps["unknown_operation"] += 1
                 records.append(record)
@@ -458,7 +511,9 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int) 
         raise TraceFileError(f"{path}{where}: {exc}.") from None
     if not records:
         raise TraceFileError(f"{path} holds no span.")
-    return {"source": source, "records": records, "traces": _join(records, ids, gaps), "gaps": gaps}
+    traces = _join(records, ids, gaps)
+    _relative_times(records, clocks)
+    return {"source": source, "records": records, "traces": traces, "gaps": gaps}
 
 
 # -- the graph ----------------------------------------------------------------------------
