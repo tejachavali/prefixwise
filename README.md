@@ -118,6 +118,7 @@ All write the same kind of ledger and print the same report. An import keeps its
 | Claude Code or Codex on a subscription | `prefixwise import claude-code` / `prefixwise import codex` |
 | A gateway's request log (JSON Lines) | `prefixwise import gateway --path requests.jsonl`: yesterday's traffic, the live proxy's verdicts, nothing changed in production |
 | A gateway's usage or spend log, with no request bodies | the same command: tokens, cache reads and cost by model, session and team; those requests are not judged, so no cause is named |
+| A block-hash trace (JSON Lines) | `prefixwise import gateway --path trace.jsonl --json`: shared leading blocks by request and observed reads, [without writing a ledger](docs/GUIDE.md) |
 | A gateway in Rust, Go or another language | after each answer, send a copy of the call to `prefixwise collect` (`POST /api/v1/copies`; from Rust, the `prefixwise-copy` crate), judged on the side; or, in Rust, the edge crate `prefixwise-edge` in the gateway's own process ([docs/GUIDE.md](docs/GUIDE.md#gateways-in-rust-a-copy-on-the-side-or-the-edge-crate-in-process)) |
 
 ## Identify

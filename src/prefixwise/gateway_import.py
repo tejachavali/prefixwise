@@ -376,7 +376,7 @@ def read_log(path: str | os.PathLike) -> tuple[list[dict], int]:
 
 
 def read_log_counts(path: str | os.PathLike,
-                    usage_only: list | None = None) -> tuple[list[dict], int, list[int]]:
+                    usage_only: list | None = None, *, trace: list | None = None) -> tuple[list[dict], int, list[int]]:
     """(entries, lines that could not be used, and for each line that repeats a request already read,
     the index in entries of the request it repeats). Each entry: start, end, provider, body, response, headers, status, line. A directory
     reads every *.jsonl / *.json file in it, in name order. A request logged twice (a shipper that
@@ -388,7 +388,10 @@ def read_log_counts(path: str | os.PathLike,
 
     With `usage_only` (a list), a line that is no entry but a usage log's (usage_entry_of) is appended to it and
     not counted as unusable. One logged twice (the same id, start time and usage) is appended once, and counted
-    on the first (`repeats`); without an id it is always kept."""
+    on the first (`repeats`); without an id it is always kept.
+
+    If given, `trace` collects block observations among rejected lines of a single file. They remain
+    skipped for replay, even in a mixed file."""
     p = Path(path)
     files = sorted(f for f in p.iterdir() if f.suffix in (".jsonl", ".json")) if p.is_dir() else [p]
     entries, bad, repeated = [], 0, []
@@ -424,6 +427,10 @@ def read_log_counts(path: str | os.PathLike,
                         usage_only.append(line_usage)
                         continue
                 if entry is None:
+                    if trace is not None and f == p:
+                        from .block_trace import trace_entry
+                        if observation := trace_entry(raw, n):
+                            trace.append(observation)
                     bad += 1
                     continue
                 rid = entry["response"].get("id")

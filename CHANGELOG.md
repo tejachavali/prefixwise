@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `prefixwise import gateway` can summarize a single block-hash trace without a ledger. It reports shared prefixes in blocks and cache reads only where counted, not causes or savings (#447).
+
 **Before you upgrade** (from 0.19.0):
 
 - **Verdicts that change:** a Chat Completions call that uses the older `functions` list now has a tool block per function. In a session that spans the upgrade, the first such call after it is compared with a turn recorded without them, so it will probably read as one `tool_catalog_change`; later turns compare as before. `function_call` is compared as a prompt parameter.
