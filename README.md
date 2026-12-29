@@ -136,6 +136,8 @@ Beyond the report: `prefixwise explain --diff a.json b.json` shows what changed 
 
 To revisit a saved export by name, [register a trace file](docs/opentelemetry.md#named-exports). `prefixwise observe --app checkout` counts measured usage; `prefixwise diagnose --app checkout` shows which cache misses to investigate and why. Neither runs the app.
 
+The [optional `prefixwise optimize` command](docs/GUIDE.md#optional-optimizer-command-unreleased) (unreleased) requires a separately installed, explicitly selected provider. It does not change `prefixwise run --optimize`.
+
 ## Fix
 
 `--optimize` (on `serve` and `run`, or `PREFIXWISE_OPTIMIZE=1` for the vLLM middleware) applies every fix that has passed a replay against a live model. A fix earns its place by realising at least half of what Prefixwise predicted with task success flat.

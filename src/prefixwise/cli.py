@@ -1378,6 +1378,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="start here: break the cache three ways and fix it, on a built-in mock (no key, no "
                         "network; about five seconds)")
 
+    sub.add_parser("optimize", add_help=False,
+                   help="use a separately installed optimizer (requires PREFIXWISE_OPTIMIZE_PROVIDER)")
+
     def ledger_opt(p):
         p.add_argument("--ledger", help=f"SQLite ledger file (default: $PREFIXWISE_LEDGER_PATH or ./{DEFAULT_LEDGER})")
 
@@ -1734,8 +1737,8 @@ def build_parser() -> argparse.ArgumentParser:
 # The order `prefixwise --help` lists the commands in: what a new user reaches for first, the
 # collector (for a fleet) last. A command missing from here keeps its place after these.
 COMMAND_ORDER = ("demo", "run", "import", "serve", "report", "fixes", "check", "explain", "inspect",
-                 "discover", "describe", "doctor", "observe", "diagnose", "prices", "request", "export",
-                 "task", "prune", "collect", "keys")
+                 "discover", "describe", "doctor", "observe", "diagnose", "optimize", "prices", "request",
+                 "export", "task", "prune", "collect", "keys")
 
 
 def _order_commands(sub) -> None:
@@ -1764,17 +1767,52 @@ GETTING_STARTED = """Prefixwise names why each LLM request missed the prompt cac
 All commands: prefixwise --help"""
 
 
+def _optimize(argv: list[str]) -> int:
+    import re
+    from importlib.metadata import entry_points
+
+    def error(message: str) -> int:
+        print(f"prefixwise optimize: {message}", file=sys.stderr)
+        return 2
+
+    def normalized(name: str) -> str:
+        return re.sub(r"[-_.]+", "-", name).lower()
+
+    provider = os.environ.get("PREFIXWISE_OPTIMIZE_PROVIDER")
+    if not provider:
+        return error("set PREFIXWISE_OPTIMIZE_PROVIDER to the distribution name of a trusted installed optimizer")
+    try:
+        found = list(entry_points(group="prefixwise.commands.v1", name="optimize"))
+        if not found:
+            return error("install a provider of prefixwise.commands.v1:optimize in this Python environment")
+        if len(found) != 1:
+            return error("multiple optimizers found; use an environment with only the trusted provider")
+        if normalized(found[0].dist.name) != normalized(provider):
+            return error("installed optimizer does not match PREFIXWISE_OPTIMIZE_PROVIDER; check the distribution name")
+        command = found[0].load()
+    except (Exception, SystemExit):  # A broken package can fail during discovery or import.
+        return error("cannot load the optimizer; check its installation and dependencies")
+    if not callable(command):
+        return error("the optimizer entry point must be callable; check the provider version")
+    try:
+        status = command(argv)
+    except Exception:  # Don't echo provider exceptions that may contain input data.
+        return error("optimizer failed; check the provider's configuration and arguments")
+    if not isinstance(status, int) or isinstance(status, bool) or not 0 <= status <= 255:
+        return error("the optimizer must return an integer exit status from 0 to 255")
+    return status
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["help"]:  # `prefixwise help` and `prefixwise help <command>`
+        argv = [*argv[1:2], "--help"]
     if argv[:1] == ["demo"]:
         from prefixwise import demo
         return demo.run(argv[1:])
+    if argv[:1] == ["optimize"]:
+        return _optimize(argv[1:])
     parser = build_parser()
-    if argv[:1] == ["help"]:  # `prefixwise help` and `prefixwise help <command>`
-        if argv[1:2] == ["demo"]:
-            from prefixwise import demo
-            return demo.run(["--help"])
-        argv = [*argv[1:2], "--help"]
     args = parser.parse_args(argv)
     if getattr(args, "func", None) is None:
         print(GETTING_STARTED)
