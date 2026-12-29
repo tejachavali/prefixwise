@@ -186,7 +186,7 @@ read, how many had a verdict, and how many were left out, by why), `findings` an
 ## Named exports
 
 To review the same workload more than once, give its export a name. An app here is **one saved file**,
-not an installed program. These five commands only read local data. They never import the app, replay
+not an installed program. The five commands from `discover` through `diagnose` only read local data. They never import the app, replay
 requests, call a model or change the export. For a one-off file use [inspect](#reading-a-trace-file-prefixwise-inspect).
 
 Try it with a synthetic ledger in a fresh directory:
@@ -194,8 +194,8 @@ Try it with a synthetic ledger in a fresh directory:
 ```sh
 prefixwise demo --pause 0 --keep demo
 export PREFIXWISE_REGISTRY="$PWD/exports"
-mkdir -p "$PREFIXWISE_REGISTRY/checkout"
-prefixwise export --ledger demo/before.db -o "$PREFIXWISE_REGISTRY/checkout/trace.jsonl"
+mkdir -m 700 "$PREFIXWISE_REGISTRY"
+prefixwise export --ledger demo/before.db --register checkout
 
 prefixwise discover                          # registered names, sorted; no trace contents read
 prefixwise describe --app checkout           # source, visible layers and operations, verdict coverage
@@ -204,6 +204,14 @@ prefixwise observe --app checkout            # measured baseline, no recommendat
 prefixwise diagnose --app checkout --verbose # call graph, causes, affected requests, what to test
 prefixwise observe --app checkout --json
 ```
+
+`export --register` reads the **explicit** `--ledger` file read-only. Use a trusted, current Prefixwise
+ledger. It saves the same sensitive metadata (including IDs) as an ordinary JSONL export, not a live
+connection. Protect the snapshot and reports. Select a single organization with `--where org=shop` or
+narrow the window with `--since 24h`. Empty, mixed-organization or oversized exports are refused.
+The registry must already exist. Each snapshot needs a **new** name: registration creates a private
+app directory (0700) and `trace.jsonl` (0600), never replacing a file or directory. It needs a local
+filesystem supporting hard links for publication. Don't combine it with CSV, `--baseline` or `-o`.
 
 `--registry DIR` overrides `PREFIXWISE_REGISTRY`. There is no default search. Choose a dedicated local
 directory you control, with at most 256 entries. Each `<app>` is a directory named `[a-z][a-z0-9-]{0,62}`

@@ -1037,13 +1037,58 @@ def _emit_check(rep, args) -> int:
     return rep.exit_code
 
 
+def _export_rows(conn, where, params):
+    cur = conn.execute(f"SELECT * FROM entries{where} ORDER BY id", params)
+    return [d[0] for d in cur.description], cur
+
+
+def _json_line(names, row):
+    return json.dumps(dict(zip(names, row))) + "\n"
+
+
+def _register_export(args, where, params):
+    import sqlite3
+
+    from . import ledger, registry
+
+    try:
+        root = _registry_root(args)
+        if not registry._regular(os.lstat(args.ledger)):
+            raise registry.TraceFileError("--ledger must name a regular ledger file without links")
+        with ledger.read_only(args.ledger) as conn:
+            names, rows = _export_rows(conn, where, params)
+            # Never forward arbitrary columns (e.g. a prompt) from a different SQLite schema.
+            if set(names) != {"id", "recorded_at", *ledger._COLUMNS}:
+                raise registry.TraceFileError("registration requires a current Prefixwise ledger")
+            selected = f"SELECT session_id FROM entries{where}"
+            if conn.execute(f"SELECT 1 FROM ({selected}) WHERE {ledger._SCRUB_WHERE} LIMIT 1", params).fetchone():
+                raise registry.TraceFileError("ledger needs a session id migration before registration")
+            registry._register(root, args.register, (_json_line(names, row).encode() for row in rows))
+    except registry.TraceFileError as exc:
+        print(f"prefixwise: {exc}", file=sys.stderr)
+        return 2
+    except (sqlite3.Error, OSError, TypeError, ValueError, OverflowError):
+        print("prefixwise: cannot register export; check the ledger and registry", file=sys.stderr)
+        return 2
+    print(f"registered {args.register}; protect this snapshot as sensitive ledger metadata", file=sys.stderr)
+    return 0
+
+
 def cmd_export(args) -> int:
     """Raw ledger rows (facts, never prompt text) as JSONL or CSV, oldest first."""
     import csv
 
     from . import api, metrics
 
-    led = _open_existing_ledger(args)
+    if args.register is not None:
+        if not args.ledger or args.baseline or args.format != "jsonl" or args.output is not None:
+            print("prefixwise: --register requires explicit --ledger and JSONL without --baseline or -o", file=sys.stderr)
+            return 2
+    else:
+        if args.registry is not None:
+            print("prefixwise: export --registry requires --register", file=sys.stderr)
+            return 2
+        led = _open_existing_ledger(args)
     if args.baseline:
         from .check import BASELINE_FILE, baseline_from_ledger
         if args.where or args.format != "jsonl":
@@ -1074,9 +1119,12 @@ def cmd_export(args) -> int:
             raise ValueError(f"--where takes FIELD=VALUE (for example --where cause=ttl_expired), not {bad[0]!r}")
         filters = dict(f.split("=", 1) for f in args.where)
         where, params = metrics._where(filters, since, None)
-    except (ValueError, api.ApiError) as exc:
-        print(f"prefixwise: {exc}", file=sys.stderr)
+    except (ValueError, api.ApiError, OverflowError) as exc:
+        message = "invalid --since or --where filter" if args.register is not None else exc
+        print(f"prefixwise: {message}", file=sys.stderr)
         return 2
+    if args.register is not None:
+        return _register_export(args, where, params)
     if args.output:  # owner-only, like the ledger itself
         try:
             out = os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", newline="")
@@ -1086,8 +1134,7 @@ def cmd_export(args) -> int:
     else:
         out = sys.stdout
     with led.reader() as conn:
-        cur = conn.execute(f"SELECT * FROM entries{where} ORDER BY id", params)
-        names = [d[0] for d in cur.description]
+        names, cur = _export_rows(conn, where, params)
         writer = csv.writer(out) if args.format == "csv" else None
         if writer:
             writer.writerow(names)
@@ -1097,7 +1144,7 @@ def cmd_export(args) -> int:
             if writer:
                 writer.writerow(row)
             else:
-                out.write(json.dumps(dict(zip(names, row))) + "\n")
+                out.write(_json_line(names, row))
     if args.output:
         out.close()
         print(f"wrote {n} rows to {args.output}", file=sys.stderr)
@@ -1346,14 +1393,20 @@ def cmd_inspect(args) -> int:
     return 0
 
 
-def cmd_registered(args) -> int:
+def _registry_root(args):
     from . import registry
 
     root = args.registry if args.registry is not None else os.environ.get("PREFIXWISE_REGISTRY")
     if not root:
-        print("prefixwise: provide --registry DIR or set PREFIXWISE_REGISTRY", file=sys.stderr)
-        return 2
+        raise registry.TraceFileError("provide --registry DIR or set PREFIXWISE_REGISTRY")
+    return root
+
+
+def cmd_registered(args) -> int:
+    from . import registry
+
     try:
+        root = _registry_root(args)
         if args.command == "discover":
             report = {"apps": registry.discover(root)}
         else:
@@ -1645,9 +1698,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--format", choices=["jsonl", "csv"], default="jsonl", help="default: jsonl")
     p.add_argument("--since", metavar="WHEN", help="unix seconds, or a duration back from now: 24h, 7d")
     p.add_argument("--where", action="append", default=[], metavar="FIELD=VALUE",
-                   help="filter (repeatable): cause, session, agent, model, provider, task, api, error")
+                   help="filter (repeatable): org, cause, session, agent, model, provider, task, api, error")
     p.add_argument("-o", "--output", metavar="FILE", help="default: stdout")
     ledger_opt(p)
+    p.add_argument("--register", metavar="SLUG", help="register a new private JSONL snapshot for observe and "
+                   "diagnose (explicit --ledger required; no --baseline, CSV or -o)")
+    p.add_argument("--registry", metavar="DIR",
+                   help="existing trusted directory for --register (default: PREFIXWISE_REGISTRY)")
     p.set_defaults(func=cmd_export)
 
     p = sub.add_parser("import", help="read agent session logs (no proxy needed) and report on them")

@@ -1,9 +1,10 @@
-"""Read named exports, not programs. Only the caller chooses a registry; nothing is installed or run."""
+"""Register and read named exports, not programs. Only the caller chooses a registry; nothing is installed or run."""
 
 import os
 import re
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from pathlib import Path
 
 from . import trace_file as trace
 from .trace_file import TraceFileError
@@ -15,13 +16,15 @@ _MAX_ENTRIES = 256
 
 @contextmanager
 def _directory(name, parent=None):
-    # Pin each directory while reading its children. A replacement symlink must not redirect a read.
+    # Pin each directory while accessing children. A replacement symlink must not redirect an open.
     if not hasattr(os, "O_NOFOLLOW") or os.scandir not in os.supports_fd or os.open not in os.supports_dir_fd:
         raise TraceFileError("registered exports require directory descriptors and no-follow opens")
     if parent is None:
-        name = os.fsdecode(name).rstrip("/")  # a trailing slash would follow a directory symlink
-        if not name or "\0" in name:
+        name = os.fsdecode(name)
+        # A trailing slash or /. would follow a directory symlink before O_NOFOLLOW.
+        if not name or "\0" in name or not str(Path(name)).strip("/"):
             raise TraceFileError("provide a dedicated registry directory")
+        name = Path(name)
     try:
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         try:
@@ -29,7 +32,7 @@ def _directory(name, parent=None):
         finally:
             os.close(fd)
     except OSError:
-        raise TraceFileError("cannot read registry: check the directory, app and regular trace.jsonl file") from None
+        raise TraceFileError("cannot access registry: check the directory, app and regular trace.jsonl file") from None
 
 
 def _apps(root):
@@ -64,9 +67,48 @@ def discover(registry: str | os.PathLike) -> list[str]:
     return sorted(names)
 
 
-def _load(registry, app):
+def _check_app(app, option):
     if not isinstance(app, str) or not _APP.fullmatch(app):
-        raise TraceFileError("--app takes a lowercase name matching [a-z][a-z0-9-]{0,62}")
+        raise TraceFileError(f"{option} takes a lowercase name matching {_APP.pattern}")
+
+
+def _register(registry, app, lines):
+    """Publish only a finished, validated export. The operator controls the registry directory."""
+    _check_app(app, "--register")
+    with _directory(registry) as root:
+        raw = bytearray()
+        for line in lines:
+            if len(raw) + len(line) > trace.MAX_BYTES:
+                raise TraceFileError(f"export exceeds {trace.MAX_BYTES:,} bytes; select a shorter window")
+            raw.extend(line)
+        trace.load_bytes(bytes(raw))
+        try:
+            os.mkdir(app, 0o700, dir_fd=root)
+        except FileExistsError:
+            raise TraceFileError("name already in use; choose a new --register name") from None
+        try:
+            # Include the new name in the registry limit. No trace is discoverable yet.
+            if app not in set(_apps(root)):
+                raise TraceFileError("cannot verify new app directory")
+            with _directory(app, root) as folder:
+                staged = ".pending"
+                fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
+                try:
+                    with os.fdopen(fd, "wb") as out:
+                        out.write(raw)
+                    # Unlike rename, link cannot replace an existing destination. Readers
+                    # skip the directory until only the single, unlinked trace remains.
+                    os.link(staged, _FILE, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+                finally:
+                    os.unlink(staged, dir_fd=folder)
+        except Exception:
+            with suppress(OSError):  # only remove our empty directory, never its contents
+                os.rmdir(app, dir_fd=root)
+            raise
+
+
+def _load(registry, app):
+    _check_app(app, "--app")
     with _directory(registry) as root:
         if app not in set(_apps(root)):
             raise TraceFileError("app not registered; check --registry and run prefixwise discover")

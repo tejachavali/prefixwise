@@ -135,3 +135,126 @@ def test_root_link_and_registry_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(registry, "_MAX_ENTRIES", 1)
     with pytest.raises(trace_file.TraceFileError, match="more than"):
         registry.discover(tmp_path)
+
+
+@pytest.fixture
+def snapshot(tmp_path, monkeypatch):
+    from prefixwise.ledger import Ledger, LedgerEntry
+
+    root = tmp_path / "exports"
+    root.mkdir()
+    path = tmp_path / f"{MARK}.db"
+    led = Ledger(str(path))
+    for i in range(2):
+        led.record(LedgerEntry(session_id=MARK, agent_id="a", provider="openai", model="m", org="shop",
+                               request_id=f"r{i}", cause="history_edit", legit=False, prompt_tokens=1000,
+                               cached_tokens=100, avoidable_tokens=500, avoidable_cost=None))
+    led.close()
+    monkeypatch.setenv("PREFIXWISE_REGISTRY", str(root))
+    return root, path, ["export", "--ledger", str(path), "--register", "checkout"]
+
+
+def test_register_is_private_filtered_jsonl_and_never_overwrites(snapshot, capsys):
+    root, path, args = snapshot
+    before = path.read_bytes()
+    filters = ["--since", "0", "--where", "org=shop", "--format", "jsonl"]
+    assert main([*args, *filters]) == 0
+    out, err = capsys.readouterr()
+    assert not out and "checkout" in err and MARK not in err and path.read_bytes() == before
+    assert registry.discover(root) == ["checkout"]
+    target = root / "checkout" / "trace.jsonl"
+    assert target.parent.stat().st_mode & 0o777 == 0o700 and target.stat().st_mode & 0o777 == 0o600
+    saved = target.read_bytes(), target.stat().st_ino
+    assert main([*args[:3], *filters]) == 0
+    assert saved[0] == capsys.readouterr().out.encode()
+    assert registry.app_report(root, "checkout")["usage"]["prompt_tokens"] == 2000
+    assert registry.app_report(root, "checkout", "diagnose")["review"]["status"] == "review"
+    assert main(args) == 2
+    assert saved == (target.read_bytes(), target.stat().st_ino)
+
+
+def test_register_requires_explicit_choices(snapshot, monkeypatch, capsys):
+    root, path, args = snapshot
+    monkeypatch.setenv("PREFIXWISE_LEDGER_PATH", str(path))
+    for flags in (["--baseline"], ["--format", "csv"], ["-o", str(path)], ["--where", MARK], ["--since", MARK]):
+        assert main([*args, *flags]) == 2
+    assert main(["export", "--register", "checkout"]) == 2
+    assert main([*args[:3], "--registry", str(root)]) == 2
+    for slug in ("", "../escape", "Bad", "x" * 64):
+        assert main([*args[:-1], slug]) == 2
+    monkeypatch.delenv("PREFIXWISE_REGISTRY")
+    assert main(args) == 2
+    assert main([*args, "--registry", str(root / "missing")]) == 2
+    assert not list(root.iterdir()) and MARK not in capsys.readouterr().err
+    assert main([*args, "--registry", str(root)]) == 0
+
+
+@pytest.mark.parametrize("change", ["UPDATE entries SET org='other' WHERE id=1", "DELETE FROM entries",
+                                    "UPDATE entries SET status=999", "ALTER TABLE entries ADD COLUMN prompt TEXT",
+                                    "UPDATE entries SET model=x'ff'"])
+def test_register_refuses_bad_or_mixed_exports(snapshot, change, capsys):
+    import sqlite3
+
+    root, path, args = snapshot
+    conn = sqlite3.connect(path)
+    conn.execute(change)
+    conn.commit()
+    conn.close()
+    assert main(args) == 2
+    out, err = capsys.readouterr()
+    assert not out and err and MARK not in err and not list(root.iterdir())
+    if "org=" in change:
+        assert main([*args, "--where", "org=shop"]) == 0
+        assert registry.app_report(root, "checkout")["usage"]["prompt_tokens"] == 1000
+
+
+@pytest.mark.parametrize("module,limit", [(trace_file, "MAX_BYTES"), (trace_file, "MAX_RECORDS"),
+                                          (registry, "_MAX_ENTRIES")])
+def test_registration_limits(snapshot, monkeypatch, module, limit):
+    root, path, args = snapshot
+    (root / "other").touch()
+    monkeypatch.setattr(module, limit, 1)
+    assert main(args) == 2
+    assert list(root.iterdir()) == [root / "other"]
+
+
+def test_register_no_links_or_partial_publication(snapshot, monkeypatch):
+    root, path, args = snapshot
+    alias = path.with_suffix(".alias")
+    alias.symlink_to(root, target_is_directory=True)
+    assert main([*args, "--registry", str(alias) + "/"]) == 2
+    assert main([*args, "--registry", str(alias) + "/."]) == 2
+    source = path.with_suffix(".link")
+    source.symlink_to(path)
+    assert main(["export", "--ledger", str(source), *args[3:]]) == 2
+    hardlink = path.with_suffix(".hardlink")
+    os.link(path, hardlink)
+    assert main(args) == 2
+    hardlink.unlink()
+    (root / "other").symlink_to(root, target_is_directory=True)
+    assert main([*args[:-1], "other"]) == 2
+    assert (root / "other").is_symlink()
+
+    def fail(*a, **kw):
+        assert registry.discover(root) == []
+        raise OSError(MARK)
+
+    monkeypatch.setattr(os, "link", fail)
+    assert main(args) == 2
+    assert list(root.iterdir()) == [root / "other"]
+
+
+def test_register_only_reads_selected_current_sessions(snapshot, capsys):
+    import sqlite3
+
+    root, path, args = snapshot
+    conn = sqlite3.connect(path)
+    legacy = json.dumps(dict(session_id="old", account_uuid=MARK, device_id=MARK))
+    conn.execute("UPDATE entries SET session_id=? WHERE id=1", (legacy,))
+    conn.commit()
+    conn.close()
+    assert main(args) == 2
+    out, err = capsys.readouterr()
+    assert not out and MARK not in err and "migration" in err and not list(root.iterdir())
+    assert main([*args, "--where", f"session={MARK}"]) == 0
+    assert registry.app_report(root, "checkout")["usage"]["prompt_tokens"] == 1000
