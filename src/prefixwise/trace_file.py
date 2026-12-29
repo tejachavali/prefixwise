@@ -283,6 +283,11 @@ def _request_id(request_id, seen: set, gaps: Counter) -> None:
         seen.add(request_id)
 
 
+def _priced(value) -> bool:
+    # Only retain coverage. Dollar totals belong to the ledger report.
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
+
+
 def _ledger_record(row: dict, seen: set, gaps: Counter) -> dict:
     version = row.get("schema_version")  # None on rows from before schema 3
     _need(version is None or (_count(version) and version >= 1), "schema_version is not a ledger schema")
@@ -298,6 +303,9 @@ def _ledger_record(row: dict, seen: set, gaps: Counter) -> dict:
     record = _record(layer, operation, "observed" if operation != "unknown" else "unknown",
                      (status or 0) >= 400 or row.get("error") not in (None, "not_recorded"),  # as otel.py reads a row
                      _APIS.get(api) if isinstance(api, str) else None)
+    record["priced"] = _priced(row.get("cost"))
+    secondary = row.get("secondary_causes")
+    record["secondary_retry"] = isinstance(secondary, str) and MissCause.RETRY_REPLAY.value in secondary.split(",")
     latency = row.get("latency_ms")
     if not record["failed"] and latency is not None:
         # Some SDK paths write 0.0 when upstream time is unknown. Only positive observations count.
@@ -311,9 +319,8 @@ def _ledger_record(row: dict, seen: set, gaps: Counter) -> dict:
 
 
 def _attributes(holder: dict, what: str) -> dict:
-    """An OTLP attribute list as {key: value}, for string, integer and boolean values. Any other kind (an array,
-    a double, bytes: message text travels in those) is kept as _UNREAD: the key is known to be there, its
-    content is never read."""
+    """Read strings, integers and booleans. Reduce the cost and secondary causes to flags;
+    never keep arrays, doubles or bytes (message text can travel in those)."""
     items = holder.get("attributes", [])
     _need(isinstance(items, list), f"{what} attributes are not a list")
     out = {}
@@ -322,10 +329,20 @@ def _attributes(holder: dict, what: str) -> dict:
         _need(isinstance(key, str) and key not in out, f"{what} attributes are malformed or repeat a key")
         value = item.get("value")
         kind, x = next(iter(value.items())) if isinstance(value, dict) and len(value) == 1 else (None, None)
+        if key == "prefixwise.cost_usd":
+            out[key] = kind == "doubleValue" and _priced(x)
+            continue
+        if key == "prefixwise.cache.secondary_causes":
+            values = x.get("values") if kind == "arrayValue" and isinstance(x, dict) else None
+            out[key] = (isinstance(values, list) and {"stringValue": MissCause.RETRY_REPLAY.value} in values
+                        and all(isinstance(v, dict) and len(v) == 1 and isinstance(v.get("stringValue"), str)
+                                for v in values))
+            continue
         if kind == "intValue" and isinstance(x, str) and re.fullmatch(r"-?[0-9]{1,20}", x):
-            # OTLP JSON writes a 64-bit integer as a string. Require a canonical reply offset.
+            # OTLP JSON writes a 64-bit integer as a string. Require canonical nanoseconds.
             number = int(x)
-            x = number if key != "prefixwise.reply_ns" or str(number) == x else _UNREAD
+            canonical = key in ("prefixwise.reply_ns", "prefixwise.process_cpu_ns")
+            x = number if not canonical or str(number) == x else _UNREAD
         if kind == "boolValue":
             ok = isinstance(x, bool)
         else:
@@ -382,6 +399,12 @@ def _span_record(span: dict, attrs: dict, gaps: Counter) -> dict:
                                                               "STATUS_CODE_ERROR"), "invalid span status")
     _need(_count(span.get("droppedAttributesCount", 0)), "invalid dropped attribute count")
     record = _record(layer, operation, evidence, code in (2, "STATUS_CODE_ERROR") or "error.type" in attrs)
+    record["priced"] = attrs.get("prefixwise.cost_usd", False)
+    record["secondary_retry"] = attrs.get("prefixwise.cache.secondary_causes", False)
+    kind = span.get("kind")
+    if not span.get("parentSpanId") and (kind == "SPAN_KIND_SERVER" or (type(kind) is int and kind == 2)):
+        cpu = attrs.get("prefixwise.process_cpu_ns")
+        record["process_cpu_ns"] = cpu if type(cpu) is int and 0 <= cpu < 2**63 else None
     correct = attrs.get("prefixwise.correct")
     if operation == "embeddings" and not record["failed"] and isinstance(correct, bool):
         record["correct"] = correct
@@ -578,6 +601,10 @@ def review(loaded: dict) -> dict:
     return review_with_usage(loaded)[0]
 
 
+def _left_out(r: dict) -> str | None:
+    return "failed" if r["failed"] else "dropped" if r["dropped"] else "invalid" if r["invalid"] else None
+
+
 def review_with_usage(loaded: dict) -> tuple[dict, dict]:
     """Review and paired usage on the very same model calls. Verdict-only spans need not carry usage."""
     usage = {"measured": 0, "prompt_tokens": None, "cached_tokens": None, "uncached_tokens": None}
@@ -593,7 +620,7 @@ def review_with_usage(loaded: dict) -> tuple[dict, dict]:
     waste: dict[str, dict] = {}
     starts = uncached = unjudged_prompt = total_prompt = total_cached = 0
     for r in records:
-        left_out = "failed" if r["failed"] else "dropped" if r["dropped"] else "invalid" if r["invalid"] else None
+        left_out = _left_out(r)
         if left_out:
             n[left_out] += 1
             continue

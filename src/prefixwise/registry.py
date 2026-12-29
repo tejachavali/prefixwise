@@ -165,9 +165,10 @@ def _measurements(report, verbose):
 
     w = report["workload"]
     if report["source"] == "ledger":
-        yield f"Workload: {w['records']:,} ledger calls."
+        yield f"Workload: {trace._n(w['records'], 'ledger call')}."
     else:
-        yield f"Workload: {w['records']:,} spans, {w['model_calls']:,} model operations (not deduplicated)."
+        yield (f"Workload: {trace._n(w['records'], 'span')}, "
+               f"{trace._n(w['model_calls'], 'model operation')} (not deduplicated).")
     for op, count in sorted(w["operations"].items(), key=lambda item: -item[1]):
         t = report["latency"]["operations"][op]
         timing = "latency unknown"
@@ -178,6 +179,19 @@ def _measurements(report, verbose):
         yield f"  {op}: {count:,}; {timing} ({t['samples']:,} timed)"
         if t["samples"] != count:
             yield f"    Left out: {t['missing']:,} missing, {t['invalid']:,} invalid, {t['failed']:,} failed."
+
+    observed = report["observations"]
+    if grades := observed.get("embedding_grades"):
+        yield (f"Reported correct: {grades['true']:,} of {trace._n(grades['graded'], 'graded embedding span')} "
+               f"({grades['records']:,} total). Spans may repeat; not task success.")
+    if cpu := observed.get("process_cpu_ns"):
+        yield (f"Process CPU: p50 {_ms(cpu['p50'])}, p95 {_ms(cpu['p95'])} "
+               f"({cpu['samples']:,} of {trace._n(cpu['server_roots'], 'server root')}). Can exceed wall time.")
+    if pricing := observed.get("pricing"):
+        yield f"Recorded cost on {pricing['priced']:,} of {trace._n(pricing['eligible'], 'eligible cache-review call')}."
+    if retry := observed.get("retry_replay"):
+        yield (f"Retry/replay flagged on {retry['flagged']:,} of {trace._n(retry['judged'], 'call')} with verdicts. "
+               "Not a count of retry attempts.")
 
     e = report["execution"]
     if not e["parents"]:
@@ -221,16 +235,16 @@ def render(view: str, report: dict, verbose: bool) -> str:
         lines = [f"Registered exports: {len(names)}"] if verbose else []
         return "\n".join(lines + (names or ["No registered exports. Expected <app>/trace.jsonl."]))
     g = report["graph"]
-    lines = [f"{report['app']}: {report['source']} export, {g['records']:,} records (offline)"]
+    lines = [f"{report['app']}: {report['source']} export, {trace._n(g['records'], 'record')} (offline)"]
     if view in ("observe", "diagnose"):
         lines.extend(_measurements(report, verbose))
     if verbose:
         lines.append(trace.render_graph(report))
     n = report["review"]["requests"] if view == "diagnose" else report["requests"]
     if view in ("observe", "diagnose"):
-        lines.append(f"Prompt cache: {n['read']:,} calls reviewed; {n['judged']:,} with verdicts.")
+        lines.append(f"Prompt cache: {trace._n(n['read'], 'call')} reviewed; {n['judged']:,} with verdicts.")
     else:
-        lines.append(f"Model calls reviewed: {n['read']:,}; with verdicts: {n['judged']:,}.")
+        lines.append(f"Calls reviewed for prompt caching: {n['read']:,}; with verdicts: {n['judged']:,}.")
     if view == "describe" and not verbose:
         lines.extend(f"  {node['layer']} / {node['operation']}: {node['count']:,} ({node['evidence']})"
                      for node in g["nodes"])
@@ -239,11 +253,11 @@ def render(view: str, report: dict, verbose: bool) -> str:
     if view == "diagnose":
         lines.append(trace.render_review(report["review"], show_codes=True))
     if view == "doctor":
-        lines += [f"Cache review: {report['status'].upper()}. Paired usage: {report['measured']:,} calls.",
+        lines += [f"Cache review: {report['status'].upper()}. Paired usage: {trace._n(report['measured'], 'call')}.",
                   *report["notes"]]
     if view == "observe":
         u = report["usage"]
-        lines.append(f"Paired usage: {u['measured']:,} of {n['read']:,} reviewed calls.")
+        lines.append(f"Paired usage: {u['measured']:,} of {trace._n(n['read'], 'reviewed call')}.")
         if u["measured"]:
             lines.append(f"On those calls: {u['prompt_tokens']:,} input tokens, {u['cached_tokens']:,} cached, "
                          f"{u['uncached_tokens']:,} uncached.")

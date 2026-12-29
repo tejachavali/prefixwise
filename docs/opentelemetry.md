@@ -242,13 +242,35 @@ In Python, `prefixwise.registry.discover(directory)` returns the list in `discov
 (`describe`, `doctor`, `observe` or `diagnose`). Each includes `app`, `source` and `graph`. `observe` adds
 `requests` and `usage` (`measured`, `prompt_tokens`, `cached_tokens`, `uncached_tokens`); `diagnose` adds
 `review` as in `inspect` and a separate list of execution `findings` (`what`, `next`). Both include
-`workload`, `execution` and `latency`. Catch `prefixwise.trace_file.TraceFileError` for bad inputs.
+`workload`, `execution`, `latency` and [observations](#recorded-observations). Catch `prefixwise.trace_file.TraceFileError` for bad inputs.
 
 For an in-memory export, `loaded = prefixwise.trace_file.load_bytes(raw)` takes `bytes` with the same
 8 MiB and 20,000-record limits. Like `load(path)`, it returns `source`, `records` in file order, a `traces`
 count and `gaps`. A record's `parent` is a zero-based index into `records`, or `None` for a root or an
 unjoined record. Check `gaps` before interpreting links. There are no raw ids, free text or timestamps.
 Pass `loaded` to `prefixwise.trace_file.graph` and `prefixwise.trace_file.review` for the `inspect` views.
+
+### Recorded observations
+
+`observe` and `diagnose` include an `observations` object. A missing entry means no usable evidence,
+not zero. Ambiguous identities, broken parent links or cycles suppress the whole object’s contents.
+None of these observations changes the cache review or selects an experiment.
+
+- `embedding_grades`: `true` counts explicit `prefixwise.correct` boolean grades marked true;
+  `graded` includes false as well. `records` counts all embedding spans, even repeated observations.
+  Grades on failed spans or spans with dropped attributes are excluded. These are reported grades,
+  not independent checks, unique requests or task outcomes.
+- `process_cpu_ns`: set this custom [OTLP attribute](https://github.com/open-telemetry/opentelemetry-proto/blob/main/opentelemetry/proto/common/v1/common.proto)
+  on a root `SERVER` span only. Supply the **difference** in process CPU time across the span, all
+  threads included (`intValue`, 0 through 2⁶³−1 nanoseconds), not a cumulative clock reading. `samples`
+  counts valid measurements on nonfailed roots without dropped attributes, `server_roots` all server
+  roots. `p50`, `p95` and `p99` use the nearest ranks below. Windows may overlap or include unrelated
+  work, so times are not added. CPU time can exceed elapsed time and says nothing about utilization or GPU time.
+- `retry_replay`: `flagged` counts each [verdict](ALGORITHM.md) naming this cause once, whether primary
+  or secondary, out of `judged` cache-review calls. This is not a count of attempts or repeated inputs.
+- `pricing`: `priced` counts nonnegative ledger `cost` or OTLP `prefixwise.cost_usd` (`doubleValue`),
+  including zero, out of `eligible` cache-review calls. Both pricing and retry counts use the same
+  exclusions and innermost calls as `inspect`. No prices are inferred; for amounts see `prefixwise report`.
 
 ### Execution and latency
 

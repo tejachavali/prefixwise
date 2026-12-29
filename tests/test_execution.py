@@ -10,7 +10,8 @@ from prefixwise.trace_file import load_bytes
 
 def _row(start=None, duration=None, reply=None, *, op="embeddings", parent=0, **flags):
     return {"operation": op, "parent": parent, "failed": False, "dropped": False, "duration_ns": duration,
-            "siblings_start_ns": start, "reply_ns": reply, **flags}
+            "siblings_start_ns": start, "reply_ns": reply, "correct": None, "invalid": False,
+            "cause": None, "priced": False, "secondary_retry": False, **flags}
 
 
 def _root(duration=100, **flags):

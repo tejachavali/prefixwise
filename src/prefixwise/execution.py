@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from heapq import heappop, heappush
 
 from . import trace_file
+from .classifier import MissCause
 
 _MODEL = {op for op, layer in trace_file._OPERATIONS.items() if layer == "provider"}
 _OPERATIONS = set(trace_file._OPERATIONS) | {"request", "cache"}
@@ -210,5 +211,34 @@ def analyze(loaded: dict) -> dict:
                      "model_calls": len(operations) if ledger else sum(counts.get(op, 0) for op in _MODEL)},
         "execution": execution,
         "latency": {"unit": "ns", **totals, "operations": timings},
+        "observations": _observations(loaded),
         "findings": _findings(execution),
     }
+
+
+def _observations(loaded: dict) -> dict:
+    """Only explicit measurements. Unreliable links could count the same work more than once."""
+    if any(loaded["gaps"].get(key) for key in _LINK_GAPS):
+        return {}
+    records = loaded["records"]
+    out = {}
+    embeddings = [r for r in records if r["operation"] == "embeddings"]
+    grades = [r["correct"] for r in embeddings if not r["dropped"] and r["correct"] is not None]
+    if grades:
+        out["embedding_grades"] = {"true": sum(grades), "graded": len(grades), "records": len(embeddings)}
+    roots = [r for r in records if "process_cpu_ns" in r]
+    samples = [r["process_cpu_ns"] for r in roots if not r["failed"] and not r["dropped"]
+               and r["process_cpu_ns"] is not None]
+    if samples:
+        out["process_cpu_ns"] = {"server_roots": len(roots), **_distribution(samples)}
+
+    calls, _ = trace_file._model_calls(loaded)
+    eligible = [r for r in calls if not trace_file._left_out(r)]
+    priced = sum(r["priced"] for r in eligible)
+    if priced:
+        out["pricing"] = {"priced": priced, "eligible": len(eligible)}
+    judged = [r for r in eligible if r["cause"] is not None]
+    retries = sum(r["cause"] == MissCause.RETRY_REPLAY.value or r["secondary_retry"] for r in judged)
+    if retries:
+        out["retry_replay"] = {"flagged": retries, "judged": len(judged)}
+    return out

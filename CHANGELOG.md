@@ -15,6 +15,8 @@
 
 **New:**
 
+- **[Recorded observations](docs/opentelemetry.md#recorded-observations).** `observe` and `diagnose` show embedding grades, process CPU measurements on server roots, retry/replay flags and pricing coverage when the export supplies them.
+
 - **[Execution and latency](docs/opentelemetry.md#execution-and-latency).** `observe` and `diagnose` show operations (including embeddings), measured latency by operation and overlap among linked sibling spans. `diagnose` can suggest an experiment even when the cache review abstains. The `inspect` report is unchanged.
 
 - **Optional `prefixwise optimize` command.** Pass arguments to a separately installed provider selected by `PREFIXWISE_OPTIMIZE_PROVIDER`. No provider is bundled. `run --optimize` and `serve --optimize` still apply proven fixes.
