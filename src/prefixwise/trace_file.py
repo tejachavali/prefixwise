@@ -23,10 +23,13 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import stat
 import sys
 from collections import Counter
 
+from . import generation, repeated
 from .classifier import CACHE_NOT_REPORTED, NO_CACHED_COUNT, SHED_UNDER_LOAD, MissCause
 from .findings import CAUSE_PLAIN, ranked
 from .ledger import SCHEMA_VERSION
@@ -70,6 +73,7 @@ GAP_PLAIN = {
     "unknown_operation": "records with nothing read here that says what kind of call they are",
 }
 _UNJOINED = ("missing_identity", "duplicate_id", "cycle", "several_roots")
+_LINK_GAPS = (*_UNJOINED, "missing_parent")
 
 RANKED_TEXT = ("Listed by the tokens the verdicts in this file mark avoidable. The order says what to test first, "
                "not what a fix would save.")
@@ -319,8 +323,8 @@ def _ledger_record(row: dict, seen: set, gaps: Counter) -> dict:
 
 
 def _attributes(holder: dict, what: str) -> dict:
-    """Read strings, integers and booleans. Reduce the cost and secondary causes to flags;
-    never keep arrays, doubles or bytes (message text can travel in those)."""
+    """Read scalars, with doubles restricted to explicit metrics and request settings.
+    Reduce the cost and secondary causes to flags; never keep arrays or bytes."""
     items = holder.get("attributes", [])
     _need(isinstance(items, list), f"{what} attributes are not a list")
     out = {}
@@ -329,6 +333,10 @@ def _attributes(holder: dict, what: str) -> dict:
         _need(isinstance(key, str) and key not in out, f"{what} attributes are malformed or repeat a key")
         value = item.get("value")
         kind, x = next(iter(value.items())) if isinstance(value, dict) and len(value) == 1 else (None, None)
+        if kind == "doubleValue" and (key == generation._CHUNK or key in repeated.DOUBLE_SETTINGS):
+            ok = type(x) in (int, float) and -sys.float_info.max <= x <= sys.float_info.max
+            out[key] = float(x) if ok else _UNREAD
+            continue
         if key == "prefixwise.cost_usd":
             out[key] = kind == "doubleValue" and _priced(x)
             continue
@@ -341,7 +349,9 @@ def _attributes(holder: dict, what: str) -> dict:
         if kind == "intValue" and isinstance(x, str) and re.fullmatch(r"-?[0-9]{1,20}", x):
             # OTLP JSON writes a 64-bit integer as a string. Require canonical nanoseconds.
             number = int(x)
-            canonical = key in ("prefixwise.reply_ns", "prefixwise.process_cpu_ns")
+            canonical = key in ("prefixwise.reply_ns", "prefixwise.process_cpu_ns", "prefixwise.queue_wait_ns",
+                                "prefixwise.first_token_ns", "prefixwise.decode_ns", "gen_ai.usage.output_tokens",
+                                "gen_ai.request.choice.count")
             x = number if not canonical or str(number) == x else _UNREAD
         if kind == "boolValue":
             ok = isinstance(x, bool)
@@ -457,6 +467,23 @@ def _join(records: list[dict], ids: list[tuple], gaps: Counter) -> int:
     return len({trace for trace, _, _ in ids if trace})
 
 
+def _regular(info):
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
+def _read_regular(path, *, dir_fd=None) -> bytes:
+    """Bounded read of a finished snapshot. Callers check the extra byte and name the input on errors."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(fd)
+        if not _regular(before):
+            raise OSError
+        raw = stream.read(MAX_BYTES + 1)
+        if before.st_ctime_ns != os.fstat(fd).st_ctime_ns or len(raw) != min(before.st_size, MAX_BYTES + 1):
+            raise OSError
+    return raw
+
+
 def load(path: str, max_bytes: int = MAX_BYTES, max_records: int = MAX_RECORDS) -> dict:
     """Read one file: {"source": "ledger" or "otlp", "records", "traces", "gaps"}. A record holds its layer and
     operation, its parent's index, verdict, token counts and optional measurements. duration_ns is a span's
@@ -487,6 +514,7 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int) 
     source, line = None, None
     records, ids, clocks, seen, gaps = [], [], [], set(), Counter()
     scope = None
+    groups = repeated.Groups()
 
     try:
         for line, doc in _documents(text):
@@ -516,6 +544,7 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int) 
                 if kind == "ledger":
                     gaps["flat_ledger"] += 1
                     record = _ledger_record(item, seen, gaps)
+                    record.update(generation.read_ledger(item))
                 else:
                     # A second span can carry the same verdict even when both span ids are unique.
                     if "prefixwise.request_id" in attrs:
@@ -525,6 +554,8 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int) 
                                 _hex_id(item["spanId"], 16, "span id") if "spanId" in item else None,
                                 "" if parent_id == "" else _hex_id(parent_id, 16, "parent span id")))
                     record = _span_record(item, attrs, gaps)
+                    record.update(generation.read_span(item, attrs))
+                    record.update(groups.read_span(item, attrs))
                     clocks.append((_span_start(item, record), attrs.get("prefixwise.reply_ns")))
                 if record["operation"] == "unknown":
                     gaps["unknown_operation"] += 1
@@ -605,6 +636,11 @@ def _left_out(r: dict) -> str | None:
     return "failed" if r["failed"] else "dropped" if r["dropped"] else "invalid" if r["invalid"] else None
 
 
+# Exported labels alone do not say whether an engine event confirmed the verdict.
+_PLACEMENT = {MissCause.EVICTED.value: "the verdict reports an eviction",
+              MissCause.ROUTING_MISS.value: "the verdict reports a routing miss"}
+
+
 def review_with_usage(loaded: dict) -> tuple[dict, dict]:
     """Review and paired usage on the very same model calls. Verdict-only spans need not carry usage."""
     usage = {"measured": 0, "prompt_tokens": None, "cached_tokens": None, "uncached_tokens": None}
@@ -643,9 +679,10 @@ def review_with_usage(loaded: dict) -> tuple[dict, dict]:
         if r["cause"] == MissCause.UNKNOWN.value:
             n["undetermined"] += 1
         elif r["avoidable_tokens"]:  # (waste only: _facts)
-            row = waste.setdefault(r["cause"], {"support": REVIEW, "cause": r["cause"],
-                                                "what": CAUSE_PLAIN[r["cause"]], "requests": 0,
-                                                "avoidable_tokens": 0, "fix": FIX_PLAIN.get(r["cause"])})
+            cause = r["cause"]
+            row = waste.setdefault(cause, {"support": REVIEW, "cause": cause, "requests": 0,
+                                           "what": _PLACEMENT.get(cause, CAUSE_PLAIN[cause]),
+                                           "avoidable_tokens": 0, "fix": FIX_PLAIN.get(cause)})
             row["requests"] += 1
             row["avoidable_tokens"] += r["avoidable_tokens"]
         elif r["cause"] in (MissCause.FIRST_WRITE.value, MissCause.MODEL_SWITCH.value):
@@ -658,6 +695,9 @@ def review_with_usage(loaded: dict) -> tuple[dict, dict]:
         out["status"] = REVIEW
         out["findings"] = ranked({"waste": [waste[cause] for cause in sorted(waste)]})
         notes = [RANKED_TEXT, SCOPE_TEXT, *notes]
+        if waste.keys() & _PLACEMENT.keys():
+            notes.append("Routing and eviction labels may be inferred. Check the original ledger report or engine "
+                         "events for confirmation; these labels do not establish memory pressure.")
     elif n["unjudged"]:
         out["status"] = OBSERVE
         out["findings"] = [{"support": OBSERVE, "cause": None, "what": UNCACHED_WHAT, "requests": n["unjudged"],

@@ -2,12 +2,11 @@
 
 import os
 import re
-import stat
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import execution, trace_file as trace
-from .trace_file import TraceFileError
+from . import accelerator, execution, generation, repeated, trace_file as trace
+from .trace_file import TraceFileError, _regular
 
 _APP = re.compile(r"[a-z][a-z0-9-]{0,62}")
 _FILE = "trace.jsonl"
@@ -42,10 +41,6 @@ def _apps(root):
                 raise TraceFileError(f"registry has more than {_MAX_ENTRIES} entries")
             if _APP.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False):
                 yield entry.name
-
-
-def _regular(info):
-    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
 
 
 def _registered(folder):
@@ -115,25 +110,23 @@ def _load(registry, app):
         with _directory(app, root) as folder:
             if not _registered(folder):
                 raise TraceFileError("an app directory must contain only one regular, unlinked trace.jsonl file")
-            fd = os.open(_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-            with os.fdopen(fd, "rb") as stream:
-                before = os.fstat(fd)
-                if not _regular(before):
-                    raise TraceFileError("expected a regular trace.jsonl without links")
-                raw = stream.read(trace.MAX_BYTES + 1)
-                after = os.fstat(fd)
-                if before.st_ctime_ns != after.st_ctime_ns or len(raw) != min(before.st_size, trace.MAX_BYTES + 1):
-                    raise TraceFileError("trace.jsonl changed while being read; register a finished export")
+            try:
+                raw = trace._read_regular(_FILE, dir_fd=folder)
+            except OSError:
+                raise TraceFileError("cannot read trace.jsonl; register a finished regular file without links") from None
     return trace.load_bytes(raw)
 
 
-def app_report(registry: str | os.PathLike, app: str, view: str = "observe") -> dict:
+def app_report(registry: str | os.PathLike, app: str, view: str = "observe", *,
+               gpu_csv: str | os.PathLike | None = None) -> dict:
     """Read one export. Return the same data as describe, doctor, observe or diagnose --json.
 
     TraceFileError for a bad registration or unreadable input. An abstention is a valid result.
     """
     if view not in ("describe", "doctor", "observe", "diagnose"):
         raise ValueError("unknown app view")
+    if gpu_csv is not None and view not in ("observe", "diagnose"):
+        raise TraceFileError("--gpu-csv requires observe or diagnose")
     loaded = _load(registry, app)
     review, usage = trace.review_with_usage(loaded)
     graph = trace.graph(loaded)
@@ -147,6 +140,8 @@ def app_report(registry: str | os.PathLike, app: str, view: str = "observe") -> 
             notes.append("Verdicts mark tokens avoidable. Run diagnose to see the causes and what to test.")
         return dict(report, status=review["status"], notes=notes, measured=usage["measured"])
     measurements = execution.analyze(loaded)
+    if gpu_csv is not None:
+        measurements["accelerator"] = accelerator.summarize(gpu_csv)
     if view == "observe":
         del measurements["findings"]
         return dict(report, usage=usage, **measurements)
@@ -192,6 +187,13 @@ def _measurements(report, verbose):
     if retry := observed.get("retry_replay"):
         yield (f"Retry/replay flagged on {retry['flagged']:,} of {trace._n(retry['judged'], 'call')} with verdicts. "
                "Not a count of retry attempts.")
+
+    if phases := observed.get("generation"):
+        yield from generation.render(phases, verbose)
+    if matches := observed.get("repeated"):
+        yield from repeated.render(matches, verbose)
+    if gpu := report.get("accelerator"):
+        yield from accelerator.render(gpu, verbose)
 
     e = report["execution"]
     if not e["parents"]:

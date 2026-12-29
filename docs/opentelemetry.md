@@ -250,11 +250,22 @@ count and `gaps`. A record's `parent` is a zero-based index into `records`, or `
 unjoined record. Check `gaps` before interpreting links. There are no raw ids, free text or timestamps.
 Pass `loaded` to `prefixwise.trace_file.graph` and `prefixwise.trace_file.review` for the `inspect` views.
 
+For a separate [GPU snapshot](accelerator.md), pass `--gpu-csv gpu.csv` or `gpu_csv="gpu.csv"`
+with `observe` or `diagnose`. Only then does the report include a top-level `accelerator` object.
+Keep this file outside the registry. Samples are not joined to the trace and cannot confirm an
+eviction. Routing and eviction findings repeat verdict labels, which may be inferred; check the
+original ledger report or engine events for confirmation.
+
 ### Recorded observations
 
 `observe` and `diagnose` include an `observations` object. A missing entry means no usable evidence,
 not zero. Ambiguous identities, broken parent links or cycles suppress the whole object’s contents.
-None of these observations changes the cache review or selects an experiment.
+None changes the cache review. `diagnose` can suggest a check based on paired timings or matching inputs.
+
+- [`generation`](generation.md): how long until the first chunk or token, and how long to decode?
+  First bytes, chunks and tokens are not interchangeable. Only compare phases on calls reporting both.
+- [`repeated`](repeated.md): how many marked calls have the same full input and scope? This requires
+  explicit tags from the caller. It does not count shared prefixes or establish that reuse is safe.
 
 - `embedding_grades`: `true` counts explicit `prefixwise.correct` boolean grades marked true;
   `graded` includes false as well. `records` counts all embedding spans, even repeated observations.

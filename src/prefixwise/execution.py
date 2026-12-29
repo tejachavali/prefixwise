@@ -12,12 +12,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from heapq import heappop, heappush
 
-from . import trace_file
+from . import generation, repeated, trace_file
 from .classifier import MissCause
 
 _MODEL = {op for op, layer in trace_file._OPERATIONS.items() if layer == "provider"}
 _OPERATIONS = set(trace_file._OPERATIONS) | {"request", "cache"}
-_LINK_GAPS = (*trace_file._UNJOINED, "missing_parent")
 
 
 def reply_exposure(parent_ns: int, intervals: Sequence[tuple[int, int, int]]) -> tuple[int, int] | None:
@@ -139,7 +138,7 @@ def _execution(loaded: dict, operations: list[str]) -> dict:
             links[row["parent"]].append(i)
     widths = Counter(map(len, links.values()))
     # Gaps are file-level counts. Do not guess which group a missing link affects.
-    reliable = loaded["source"] == "otlp" and not any(loaded["gaps"].get(key) for key in _LINK_GAPS)
+    reliable = loaded["source"] == "otlp" and not any(loaded["gaps"].get(key) for key in trace_file._LINK_GAPS)
     groups = defaultdict(list)
     for parent, indices in links.items():
         if len(indices) < 2:
@@ -156,7 +155,7 @@ def _execution(loaded: dict, operations: list[str]) -> dict:
     }
 
 
-def _findings(execution: dict) -> list[dict]:
+def _findings(execution: dict, observations: dict) -> list[dict]:
     findings = []
     for op, cohort in execution["by_operation"].items():
         n, serial = cohort["comparable_groups"], cohort["serial_groups"]
@@ -182,6 +181,10 @@ def _findings(execution: dict) -> list[dict]:
         else:
             step = "Compare the last child finish with the parent finish; adding child durations counts overlap twice."
         findings.append({"what": what, "next": step})
+    findings.extend(generation.findings(observations.get("generation", {})))
+    if extra := observations.get("repeated", {}).get("additional_calls"):
+        findings.append({"what": f"Matching full inputs: {trace_file._n(extra, 'call')} beyond one per group.",
+                         "next": "Check determinism, freshness, authorization and side effects before considering reuse."})
     return findings
 
 
@@ -206,22 +209,28 @@ def analyze(loaded: dict) -> dict:
     timings = {op: _latency(buckets[op]) for op in counts}
     totals = {key: sum(t[key] for t in timings.values()) for key in ("samples", "failed", "invalid", "missing")}
     execution = _execution(loaded, operations)
+    observations = _observations(loaded)
     return {
         "workload": {"records": len(operations), "failed": totals["failed"], "operations": counts,
                      "model_calls": len(operations) if ledger else sum(counts.get(op, 0) for op in _MODEL)},
         "execution": execution,
         "latency": {"unit": "ns", **totals, "operations": timings},
-        "observations": _observations(loaded),
-        "findings": _findings(execution),
+        "observations": observations,
+        "findings": _findings(execution, observations),
     }
 
 
 def _observations(loaded: dict) -> dict:
     """Only explicit measurements. Unreliable links could count the same work more than once."""
-    if any(loaded["gaps"].get(key) for key in _LINK_GAPS):
+    if any(loaded["gaps"].get(key) for key in trace_file._LINK_GAPS):
         return {}
     records = loaded["records"]
     out = {}
+    calls, _ = trace_file._model_calls(loaded)
+    if phases := generation.summarize(loaded, calls=calls):
+        out["generation"] = phases
+    if matches := repeated.summarize(loaded, calls=calls):
+        out["repeated"] = matches
     embeddings = [r for r in records if r["operation"] == "embeddings"]
     grades = [r["correct"] for r in embeddings if not r["dropped"] and r["correct"] is not None]
     if grades:
@@ -232,7 +241,6 @@ def _observations(loaded: dict) -> dict:
     if samples:
         out["process_cpu_ns"] = {"server_roots": len(roots), **_distribution(samples)}
 
-    calls, _ = trace_file._model_calls(loaded)
     eligible = [r for r in calls if not trace_file._left_out(r)]
     priced = sum(r["priced"] for r in eligible)
     if priced:
