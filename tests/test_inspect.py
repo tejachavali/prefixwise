@@ -361,7 +361,7 @@ def test_two_distinct_spans_can_repeat_one_request_id(tmp_path):
 def test_a_model_call_reported_by_two_spans_is_counted_once_from_the_innermost(tmp_path):
     # an instrumented client (its chat span, then its HTTP span) around the Prefixwise proxy, which joins the trace
     client = chat(2, 1, 5000, 0)
-    inner = chat(4, 3, 5000, **verdict("tool_reserialize", False, 4000))  # no cache-read attribute: none was read
+    inner = chat(4, 3, 5000, 100, **verdict("tool_reserialize", False, 4000))
     report = read(tmp_path, otlp(span(1, gen_ai__operation__name="invoke_agent"), client, span(3, 2), inner))
     r = report["review"]
     assert r["status"] == REVIEW and r["requests"]["read"] == 1 and r["requests"]["unjudged"] == 0
@@ -373,13 +373,36 @@ def test_a_model_call_reported_by_two_spans_is_counted_once_from_the_innermost(t
     assert trace_file.INNERMOST_TEXT not in apart["notes"]
 
 
-def test_a_verdict_only_span_is_reviewed_without_token_counts(tmp_path):
+@pytest.mark.parametrize("changes", [dict(prompt_tokens=None), dict(cached_tokens=None),
+                                     dict(evidence=NO_CACHED_COUNT), dict(evidence=CACHE_NOT_REPORTED),
+                                     dict(cause="model_switch", avoidable_tokens=0)])
+def test_unverifiable_claim_does_not_enter_a_mixed_review(tmp_path, changes):
+    bad = {**waste(0, "history_edit", 700), **changes}
+    good = waste(1, "tool_reserialize", 500)
+    review = read(tmp_path, bad, good)["review"]
+    assert review["requests"]["invalid"] == review["requests"]["judged"] == 1
+    assert [(f["cause"], f["avoidable_tokens"]) for f in review["findings"]] == [("tool_reserialize", 500)]
+
+
+def test_an_outer_measurement_cannot_complete_an_inner_claim(tmp_path):
+    client = chat(1, None, 5000, 0)
+    inner = chat(2, 1, 5000, **verdict("tool_reserialize", False, 4000))
+    r = read(tmp_path, otlp(client, inner))["review"]
+    assert r["status"] == ABSTAIN and r["requests"]["read"] == r["requests"]["invalid"] == 1
+    assert not r["findings"]
+
+
+def test_a_verdict_only_span_cannot_substantiate_positive_avoidable_tokens(tmp_path):
     """PREFIXWISE_OTEL=cause: a `prefixwise.cache` span with the verdict and no gen_ai.* usage."""
     cause_span = span(2, 1, **{"prefixwise__provider": "anthropic", "prefixwise__model": MARK,
                                **verdict("breakpoint_misplaced", False, 2500)})
     r = read(tmp_path, otlp(span(1), cause_span))["review"]
-    assert r["status"] == REVIEW and r["findings"][0]["cause"] == "breakpoint_misplaced"
-    assert r["findings"][0]["avoidable_tokens"] == 2500
+    assert r["status"] == ABSTAIN and not r["findings"]
+    assert r["requests"]["invalid"] == 1 and not r["requests"]["judged"]
+    # The claim still exists in the file. A zero-amount verdict needs no usage to bound it.
+    complete = span(2, 1, **verdict("first_write", True))
+    first = read(tmp_path, otlp(span(1), complete))["review"]
+    assert first["requests"]["judged"] == 1 and first["notes"] == [trace_file.FIRST_TEXT]
 
 
 @pytest.mark.parametrize("mode,group", [("genai", ("provider", "chat", "inferred")),
@@ -439,10 +462,15 @@ def test_the_spans_prefixwise_exports_are_read_back_with_their_verdicts(tmp_path
     assert groups(report) == {group: 4, ("unknown", "unknown", "unknown"): 1}  # the four calls under the app's span
     assert report["graph"]["linked"] == 4 and gaps(report) == {"unknown_operation": 1}
     r = report["review"]
-    assert r["status"] == REVIEW
-    assert r["requests"] == {"read": 4, "judged": 3, "failed": 1, "dropped": 0, "invalid": 0, "no_usage": 0,
+    # Neither emitter provides a cache-read measurement for this claim. In particular, cause mode
+    # stays count-free. Verify the reported amount without treating an absent count as zero.
+    records = trace_file.load(str(path))["records"]
+    claim, = [record for record in records if record["cause"] == "tool_reserialize"]
+    assert claim["avoidable_tokens"] == 3000 and claim["cached_tokens"] is None and claim["invalid"]
+    assert claim["prompt_tokens"] == (3100 if mode == "genai" else None)
+    assert r["status"] == ABSTAIN and not r["findings"]
+    assert r["requests"] == {"read": 4, "judged": 2, "failed": 1, "dropped": 0, "invalid": 1, "no_usage": 0,
                              "zero_usage": 0, "unjudged": 0, "undetermined": 0}
-    assert [(f["cause"], f["requests"], f["avoidable_tokens"]) for f in r["findings"]] == [("tool_reserialize", 1, 3000)]
     assert "made-up-session" not in json.dumps(report) and "gpt-5.6" not in render(report)
 
 
@@ -590,7 +618,7 @@ def test_organization_labels_must_match_on_every_record(tmp_path):
 
 def test_the_command_prints_the_graph_and_the_review_and_an_abstention_exits_zero(tmp_path, capsys):
     path = write(tmp_path, otlp(span(1, gen_ai__operation__name="invoke_agent"),
-                                chat(2, 1, 5000, **verdict("volatile_system", False, 4200)),
+                                chat(2, 1, 5000, 400, **verdict("volatile_system", False, 4200)),
                                 span(3, 1, gen_ai__operation__name="execute_tool"),
                                 chat(4, 1, 5600, 5000, **verdict("none"))))
     assert main(["inspect", path]) == 0

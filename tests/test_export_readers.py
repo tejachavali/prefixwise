@@ -1,5 +1,6 @@
 """Synthetic OpenInference spans and native count validation."""
 
+import base64
 import json
 
 import pytest
@@ -96,3 +97,163 @@ def test_no_guess_from_custom_attributes_or_cache_creation():
     assert row["kind"] == "CHAIN" and row["model"] is row["failed"] is None
     row, = read(span(1, "LLM", attr("llm.token_count.prompt_details.cache_write", 5)))["records"]
     assert row["cache_write_tokens"] == 5 and row["cached_tokens"] is None
+
+
+@pytest.mark.parametrize("code,failed", [(0, None), ("STATUS_CODE_UNSET", None), (1, False),
+                                         ("STATUS_CODE_OK", False), (2, True), ("STATUS_CODE_ERROR", True)])
+def test_only_explicit_status_and_error_type_count(code, failed):
+    row = dict(span(1, "LLM", attr("exception.message", "hidden text")), status={"code": code, "message": "hidden text"})
+    assert read(row)["records"][0]["failed"] is failed
+    row["attributes"].append(attr("error.type", "hidden text"))
+    if failed is False:
+        with pytest.raises(trace.TraceFileError):
+            read(row)
+    else:
+        assert read(row)["records"][0]["failed"] is True
+
+
+@pytest.mark.parametrize("change", [{"status": {"code": True}}, {"status": {"code": 3}},
+                                    {"status": []}, {"droppedAttributesCount": False}])
+def test_invalid_status_and_drop_counts_are_rejected(change):
+    with pytest.raises(trace.TraceFileError):
+        read(dict(span(1, "CHAIN"), **change))
+
+
+@pytest.mark.parametrize("attrs", [[attr("llm.token_count.prompt", {"boolValue": False})],
+                                   [attr("llm.token_count.completion", "123")],
+                                   [attr("llm.token_count.prompt_details.cache_read", -1)],
+                                   [attr("llm.token_count.total", 1), attr("llm.token_count.completion", 2)],
+                                   [attr("llm.token_count.prompt", 2), attr("llm.token_count.prompt_details.cache_read", 3)],
+                                   [attr("llm.token_count.prompt", 2), attr("llm.token_count.completion", 1),
+                                    attr("llm.token_count.total", 4)],
+                                   [attr("llm.model_name", " ")], [attr("openinference.span.kind", "TOOL")]])
+def test_malformed_measurements_do_not_become_evidence(attrs):
+    with pytest.raises(trace.TraceFileError):
+        read(span(1, "LLM", *attrs))
+
+
+def test_order_independent_tool_groups_and_clocks_across_documents():
+    from prefixwise.export_readers import load_bytes
+
+    root = span(1, "CHAIN")
+    tools = [span(i, "TOOL", attr("tool.name", name), parent=1)
+             for i, name in enumerate(("first", "again", "again", "again"), 2)]
+    tools[0]["startTimeUnixNano"] = tools[1]["startTimeUnixNano"]  # a tie is not a link
+    del tools[-1]["startTimeUnixNano"], tools[-1]["endTimeUnixNano"]
+    rows = read(root, *tools)["records"]
+    reverse = load_bytes(raw(*reversed(tools)) + b"\n" + raw(root), format="openinference")["records"]
+    assert [r["tool"] for r in rows] == [r["tool"] for r in reversed(reverse)]
+    assert all(r["parent"] == 4 for r in reverse[:-1])
+    assert reverse[0]["duration_ns"] is reverse[0]["siblings_start_ns"] is None
+    assert rows[1]["tool"] != rows[2]["tool"] == rows[3]["tool"] == rows[4]["tool"]
+    assert read(root, tools[0], tools[0])["gaps"]["duplicate_id"] == 1
+    assert read(tools[0])["gaps"]["missing_parent"] == 1
+
+
+@pytest.mark.parametrize("end", ["0", "75", 1.2, True, None, "not a clock"])
+def test_bad_clock_never_changes_identity_or_failure(end):
+    child = dict(span(2, "EMBEDDING", attr("embedding.model_name", "example-embedding"), parent=1),
+                 endTimeUnixNano=end, status={"code": 2}, droppedAttributesCount=1)
+    row = read(span(1, "AGENT"), child)["records"][1]
+    assert row["model"] == "example-embedding" and row["parent"] == 0 and row["failed"] and row["dropped"]
+    assert row["timing_invalid"] and row["duration_ns"] is row["siblings_start_ns"] is None
+
+
+def test_extra_attributes_do_not_change_an_observation():
+    model = span(1, "LLM", attr("llm.token_count.prompt", 600), attr("llm.token_count.prompt_details.cache_read", 100))
+    clean = read(model)
+    model["attributes"].extend([attr("prefixwise.cache.cause", "system_edit"), attr("prefixwise.cache.legit", 0),
+                                attr("prefixwise.cache.avoidable_tokens", 500), attr("prefixwise.cache.evidence", NO_CACHED_COUNT),
+                                attr("prefixwise.request_id", ""), attr("prefixwise.reply_ns", 99),
+                                attr("llm.token_count.avoidable", 500), attr("cause", "hidden text"),
+                                attr("gen_ai.usage.input_tokens", 2000), attr("prefixwise.provider", {})])
+    assert read(model) == clean
+
+
+def test_reject_mixed_or_ambiguous_tenant_metadata():
+    from prefixwise.export_readers import load_bytes
+
+    with pytest.raises(trace.TraceFileError):
+        read(span(1, "AGENT", attr("tenant.id", "one")), span(2, "LLM", attr("tenant.id", "two"), parent=1))
+    doc = json.loads(raw(span(1, "LLM")))
+    group = doc["resourceSpans"][0]
+    group["resource"] = {"attributes": [attr("tenant.id", "one")]}
+    group["scopeSpans"][0]["scope"] = {"attributes": [attr("tenant.id", "two")]}
+    with pytest.raises(trace.TraceFileError):
+        load_bytes(json.dumps(doc).encode(), format="openinference")
+
+
+def test_explicit_format_limits_and_redacted_parse_errors(monkeypatch):
+    from prefixwise.export_readers import load_bytes
+
+    data = raw(span(1, "LLM"))
+    for bad in (b'{"hidden text":1,"hidden text":2}', b'{"resourceSpans":NaN}', b"\xff", None,
+                raw({"attributes": []}), b'{"cause":1,"cached_tokens":0,"prompt_tokens":1,"avoidable_tokens":0}'):
+        with pytest.raises(trace.TraceFileError) as exc:
+            load_bytes(bad, format="openinference")
+        assert "hidden text" not in str(exc.value)
+    with pytest.raises(trace.TraceFileError):
+        load_bytes(data, format="auto")
+    monkeypatch.setattr(trace, "MAX_RECORDS", 1)
+    with pytest.raises(trace.TraceFileError):
+        read(span(1, "CHAIN"), span(2, "LLM", parent=1))
+    monkeypatch.setattr(trace, "MAX_BYTES", len(data) - 1)
+    with pytest.raises(trace.TraceFileError):
+        load_bytes(data, format="openinference")
+
+
+def batches(encoded):
+    root = span(1, "CHAIN")
+    root["attributes"] = [attr("llm.token_count.prompt", 20), attr("llm.model_name", "hidden text")]
+    model = span(2, "LLM", attr("llm.token_count.prompt", 20), parent=1)
+    if encoded:
+        for row in (root, model):
+            for key in ("traceId", "spanId", "parentSpanId"):
+                if key in row:
+                    row[key] = base64.b64encode(bytes.fromhex(row[key])).decode()
+    return [json.loads(raw(model)), json.loads(raw(root))]
+
+
+def load_batches(docs):
+    from prefixwise.export_readers import load_bytes
+    return load_bytes(json.dumps(docs).encode(), format="openinference")
+
+
+def test_batched_hex_and_protobuf_ids_and_unmarked_wrapper_are_equivalent():
+    from prefixwise.export_readers import load_bytes
+
+    docs = batches(False)
+    lines = b"\n".join(json.dumps(doc).encode() for doc in docs)
+    result = load_batches(batches(True))
+    assert result == load_batches(docs) == load_bytes(lines, format="openinference")
+    model, root = result["records"]
+    assert model["parent"] == 1 and model["siblings_start_ns"] == 1 and model["prompt_tokens"] == 20
+    assert root["kind"] == "UNKNOWN" and root["operation"] == "unknown"
+    assert root["failed"] is root["model"] is root["prompt_tokens"] is None
+    assert result["traces"] == result["gaps"]["unknown_operation"] == 1
+    assert "hidden text" not in json.dumps(result)
+    with pytest.raises(trace.TraceFileError):
+        load_batches(docs[1:])
+    with pytest.raises(trace.TraceFileError):
+        trace.load_bytes(json.dumps(docs).encode())  # native input contract is unchanged
+
+
+@pytest.mark.parametrize("key,bad", [("traceId", "a" * 32), ("spanId", "0000000000000002"),
+                                     ("spanId", "AAAAAAAAAAI"), ("spanId", "AAAAAAAAAAJ="),
+                                     ("spanId", "AAAAAAAAAAA="), ("parentSpanId", "AQ=="),
+                                     ("parentSpanId", "0000000000000001"), ("traceId", False)])
+def test_batch_ids_are_canonical_consistent_and_nonzero(key, bad):
+    docs = batches(True)
+    docs[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0][key] = bad
+    with pytest.raises(trace.TraceFileError):
+        load_batches(docs)
+
+
+def test_batch_limits_and_envelopes(monkeypatch):
+    docs = batches(False)
+    for bad in ([], [docs], [docs[0], {}], [docs[0], batches(True)[1]]):
+        with pytest.raises(trace.TraceFileError):
+            load_batches(bad)
+    monkeypatch.setattr(trace, "MAX_RECORDS", 1)
+    with pytest.raises(trace.TraceFileError):
+        load_batches(docs)

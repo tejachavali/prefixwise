@@ -112,12 +112,14 @@ Links (a span to its direct children, by span id)
   app / invoke_agent -> provider / chat           3
 Layers not seen: sdk, gateway, engine, retrieval. Not seen in this file is not the same as absent.
 
-Cache review: REVIEW
-  1. the same tools were sent in a different order or format (1 request, 3,000 tokens marked avoidable)
-     To test: Send the same tools in the same order, written the same way, on every request.
-  Listed by the tokens the verdicts in this file mark avoidable. The order says what to test first, not what a fix would save.
-  This covers prompt caching. It says nothing about waiting time or whether the tasks came out right.
+Cache review: ABSTAIN
+  There is not enough evidence to rank a cause or rule out avoidable tokens.
+  Left out, a count or verdict is incomplete, malformed or contradictory: 1 request.
 ```
+
+Here a span marks 3,000 tokens avoidable, but omits the cache-read count needed to check that amount.
+The graph still includes the span. To read [OpenInference observations in Python](export-readers.md)
+without importing cache verdicts, use the separate byte reader.
 
 **The calls and how they connect.** Records are grouped by layer (`app`, `sdk`, `gateway`, `provider`, `engine`,
 `retrieval`, or `unknown`) and operation, and each group says how it is known:
@@ -138,7 +140,7 @@ root, rows without a request id, spans whose exporter dropped attributes.
 
 | Status | When | What it says |
 |---|---|---|
-| `review` | The file holds Prefixwise verdicts that mark tokens avoidable: ledger rows, or spans Prefixwise exported in either mode | Each such cause with its requests and tokens, most tokens first, in the report's words for the cause and the fix. The order says what to test first. It is not a saving, and no dollars are shown. |
+| `review` | Ledger rows or spans mark tokens avoidable and include both input and cache-read counts supporting the amounts | Each such cause with its requests and tokens, most tokens first, in the report's words for the cause and the fix. The order says what to test first. It is not a saving, and no dollars are shown. |
 | `observe` | Token counts without a verdict (another instrumentation's GenAI spans), or every request judged and nothing avoidable | Without verdicts: how many input tokens were not read from the cache. No cause and no fix is named, since first writes and new content are uncached too. |
 | `abstain` | Neither | Why: no model call with a verdict or counts, every request the first of its conversation, requests that could not be weighed, or ids that cannot be trusted |
 
@@ -150,6 +152,13 @@ read as zero. If a request id or span identity is missing or repeated, parent li
 than one root, the review abstains, because a call could be counted twice or not at all. On spans,
 `prefixwise.request_id` is optional, but when present must be nonempty and unique across the file. A cause without
 its avoidable-token count is an incomplete verdict, not evidence of zero avoidable tokens.
+
+A positive avoidable amount must fit within input minus cache reads **on the same record**. This checks
+arithmetic, not the stated cause. If either count is missing, the review excludes that claim as `invalid`;
+it does not assume zero reads or borrow a count from another span. This includes `cause` mode, which keeps
+usage private, and GenAI spans with omitted zero reads. Use the ledger export for a review with measured
+counts. An explicit zero avoidable amount needs no such bound, but a `model_switch` marked `legit=false`
+is contradictory even when the amount is zero.
 
 Usage-only requests and requests shed under load were not judged. Their counts can support observation only.
 A zero stored in place of a missing cached count is excluded, as is a zero on a shed row where the file cannot

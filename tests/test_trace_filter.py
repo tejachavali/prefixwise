@@ -119,7 +119,8 @@ def test_failed_and_unclassified_calls_keep_other_verdicts(tmp_path, operation):
     call = span if operation == "cache" else chat
     extra = {"prefixwise__provider": MARK, "prefixwise__model": MARK} if operation == "cache" else {}
     source = write(tmp_path, otlp(
-        span(1), call(2, 1, **extra, prefixwise__cache__cause="tool_reserialize",
+        span(1), call(2, 1, **extra, gen_ai__usage__input_tokens=4000, gen_ai__usage__cache_read__input_tokens=250,
+                      prefixwise__cache__cause="tool_reserialize",
                       prefixwise__cache__avoidable_tokens=3000, prefixwise__cache__legit=False),
         dict(call(3, 1, **extra, error__type=MARK), status={"code": 2, "message": MARK}),
         call(4, 1, **extra, prefixwise__recorded=False), chat(5, 1, prompt=100, cached=40)))
@@ -171,6 +172,8 @@ def test_ledger_reuses_verdict_and_distinguishes_unknown_cache_from_zero(tmp_pat
     [row(1, org=MARK), row(2)], [row(1), row(1)], [otlp(chat(1), chat(1))],
     [otlp(chat(1, prompt=False))], [otlp(chat(1, prompt=9, cached=10))],
     [otlp(chat(1, gen_ai__usage__output_tokens=10**15))],
+    [otlp(span(1, prefixwise__cache__cause="tool_reserialize", prefixwise__cache__avoidable_tokens=3000,
+               prefixwise__cache__legit=False))],
     [otlp(dict(chat(1), status={"code": MARK}))], [otlp(dict(chat(1), startTimeUnixNano=MARK))],
     [row(1), MARK], ['{"' + MARK + '":' + '[' * 3000 + '0' + ']' * 3000 + '}'],
     [row(1), otlp(chat(1))], [otlp(chat(1)), '{"x":1,"x":2}'],

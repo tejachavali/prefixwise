@@ -367,7 +367,7 @@ def _attributes(holder: dict, what: str) -> dict:
     return out
 
 
-def _spans(doc: dict):
+def _spans(doc: dict, *, check_scope: bool = False):
     """(span, its resource's attributes) for every span of one OTLP document."""
     _need(isinstance(doc["resourceSpans"], list), "resourceSpans is not a list")
     for resource_spans in doc["resourceSpans"]:
@@ -380,6 +380,11 @@ def _spans(doc: dict):
         for scope in scopes:
             spans = scope.get("spans", []) if isinstance(scope, dict) else None
             _need(isinstance(spans, list), "scopeSpans holds something that is not a list of spans")
+            if check_scope:
+                metadata = scope.get("scope", {})
+                _need(isinstance(metadata, dict), "invalid instrumentation scope")
+                _need(not _attributes(metadata, "scope").keys() & _ORG_KEYS,
+                      "organization labels must be on the resource or span, not the instrumentation scope")
             for span in spans:
                 _need(isinstance(span, dict), "a span is not an object")
                 yield span, resource
@@ -529,7 +534,7 @@ def load_bytes(raw: bytes, *, show_tool_names: bool = False) -> dict:
 
 
 def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, show_tool_names: bool,
-                *, observe_span=None) -> dict:
+                *, observe_span=None, documents=_documents) -> dict:
     expected = f"inspect reads {_FORMATS}" if path is not None else f"Expected {_FORMATS}"
     scope_hint = "inspect one scope at a time" if path is not None else "use one scope at a time"
     text = _decode(raw, path, max_bytes, expected)
@@ -542,7 +547,7 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
     tools = {}
 
     try:
-        for line, doc in _documents(text, expected):
+        for line, doc in documents(text, expected):
             kind = None
             if isinstance(doc, dict):
                 _need(not ("resourceSpans" in doc and _ROW_KEYS <= doc.keys()),
@@ -553,7 +558,8 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
             _need(kind, f"neither a ledger row nor an OTLP trace document. {expected}")
             _need(source in (None, kind), "the file mixes ledger rows and OTLP trace documents")
             source = kind
-            for item, resource in _spans(doc) if kind == "otlp" else ((doc, None),):
+            items = _spans(doc, check_scope=observe_span is not None) if kind == "otlp" else ((doc, None),)
+            for item, resource in items:
                 _need(len(records) < max_records, f"more than {max_records:,} records: "
                                                   f"export a shorter window{hint}")
                 attrs = item if kind == "ledger" else _attributes(item, "span")
