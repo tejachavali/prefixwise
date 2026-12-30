@@ -15,7 +15,7 @@ route needs one scope (prefixwise.auth.ROUTES). Responses are JSON; errors are
     GET  /api/v1/fixes                         fixes ranked by what they would save
     GET  /api/v1/findings                      the plain-English report, as data
     GET  /api/v1/prices                        the price table behind the dollars
-    POST /api/v1/tasks                         {"task_id", "success"}: record an outcome
+    POST /api/v1/tasks                         task_id, success and optional source: record an outcome
     POST /api/v1/ingest                        {"records": [...]}: turn records from an edge (prefixwise.transport)
     POST /api/v1/copies                        a gateway's copies of its calls, on collect (prefixwise.intake)
     POST /api/v1/explain                       {"previous", "current"}: why would it miss?
@@ -168,13 +168,21 @@ def post(proxy, path: str, body, org: str | None = None) -> tuple[int, dict]:
     if not isinstance(body, dict):
         return 400, _err("body must be a JSON object")
     if sub == "/tasks":
-        task_id, success = body.get("task_id"), body.get("success")
-        if not isinstance(task_id, str) or not task_id or not isinstance(success, bool):
-            return 400, _err('expected {"task_id": "<id>", "success": true|false}')
+        from .ledger import TASK_SOURCES
+
+        if org is not None:
+            return 403, _err("task outcomes require ledger-wide access")
+        task_id, success, source = body.get("task_id"), body.get("success"), body.get("source")
+        if (not isinstance(task_id, str) or not task_id.strip() or not isinstance(success, bool)
+                or body.keys() - {"task_id", "success", "source"}
+                or ("source" in body and source not in TASK_SOURCES)):
+            return 400, _err("expected task_id, boolean success and optional source: test, ticket or human")
         try:
-            proxy.ledger.set_task_outcome(task_id, success)
+            proxy.ledger.set_task_outcome(task_id, success, source=source)
         except ValueError:
             return 409, _err("conflicting task outcome; no change recorded")
+        if source is not None:
+            return 200, {"ok": True, "success": success, "source": source}
         return 200, {"ok": True, "task_id": task_id, "success": success}
     if sub == "/ingest":
         from .records import RecordError

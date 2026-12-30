@@ -204,14 +204,12 @@ def _cost_per_success(cost, successful, priced, requests):
 
 
 def _task_labels(conn) -> str:
-    """One unambiguous label per task, including on ledgers predating source tracking."""
+    """The tasks table, not labels on earlier attempts, holds the current result."""
     columns = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
     source = "source COLLATE BINARY" if "source" in columns else "NULL"
     return f"""SELECT task_id, success, {source} AS source FROM tasks t
                GROUP BY task_id HAVING COUNT(*) = 1 AND typeof(success) = 'integer' AND success IN (0, 1)
-                 AND ({source} IS NULL OR {source} IN {TASK_SOURCES})
-                 AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.task_id = t.task_id
-                                 AND e.task_success != t.success)"""
+                 AND ({source} IS NULL OR {source} IN {TASK_SOURCES})"""
 
 
 def outcome_counts(counts: dict) -> list[dict]:

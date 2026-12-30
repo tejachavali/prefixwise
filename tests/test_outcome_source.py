@@ -150,7 +150,7 @@ def test_legacy_api_writers_report_conflicts_without_a_server():
     handler = proxy.make_handler(app)
     body = {"task_id": MARK, "success": True}
     for status, result in (api.post(app, "/api/v1/tasks", body),
-                           handler._task(SimpleNamespace(_json=lambda *args: args), body)):
+                           handler._task(SimpleNamespace(_org=None, _json=lambda *args: args), body)):
         assert status == 409 and MARK not in json.dumps(result)
     assert metrics.outcomes(led)["tasks_failed"] == 1
 
@@ -200,13 +200,21 @@ def test_explicit_trace_results_only(tmp_path, capsys, source, success, status):
     assert result["outcomes"] == [{"status": status, "source": source or "unknown", "tasks": 1}]
 
 
-def test_conflicting_inline_results_preserve_attempts_not_a_last_writer(tmp_path, capsys):
-    path = str(tmp_path / "work.db")
+def test_task_labels_are_current_even_when_prior_attempts_disagree(tmp_path, capsys):
+    path, snapshot = str(tmp_path / "work.db"), str(tmp_path / "snapshot.jsonl")
     led = Ledger(path)
     for success in (True, False, True):
         add(led, MARK, 1, task_success=success)
+    add(led, MARK + "b", 1, task_success=True)
+    led.set_task_outcome(MARK + "b", False)
+    add(led, MARK + "c", 1)
+    led.set_task_outcome(MARK + "c", True, source="test")
     result = metrics.outcomes(led)
-    assert result["tasks_unresolved"] == 1 and result["requests_all"] == result["priced_cost_usd"] == 3
-    assert result["cost_per_successful_task_usd"] is None
+    report = metrics.summary(led)
+    assert result["tasks_resolved"] == report["tasks_resolved"] == 3
+    assert result["tasks_successful"] == report["tasks_successful"] == 2
+    assert result["requests_all"] == result["priced_cost_usd"] == 5
+    assert result["cost_per_successful_task_usd"] == report["cost_per_successful_task_usd"] == 2.5
     led.close()
-    assert "unknown (unknown)" in run(capsys, "outcomes", "--ledger", path)
+    run(capsys, "export", "--ledger", path, "--with-outcomes", "-o", snapshot)
+    assert json.loads(run(capsys, "inspect", snapshot, "--json"))["outcomes"] == result["outcomes"]

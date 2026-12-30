@@ -20,6 +20,7 @@ import os
 import shlex
 import sys
 import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from . import __version__
@@ -766,11 +767,17 @@ def cmd_task(args) -> int:
         print("prefixwise: supply one --source: test, ticket or human", file=sys.stderr)
         return 2
     source = args.source[0] if args.source else None
+    if args.outcome == "unknown" and (not args.replace or source is not None):
+        print("prefixwise: --unknown requires --replace without --source", file=sys.stderr)
+        return 2
     led = _open_existing_ledger(args)
     try:
-        led.set_task_outcome(args.task_id, args.outcome == "success", source=source)
+        success = None if args.outcome == "unknown" else args.outcome == "success"
+        led.set_task_outcome(args.task_id, success, source=source, replace=args.replace)
     except ValueError:
-        print("prefixwise: conflicting task outcome or source; no change recorded", file=sys.stderr)
+        reason = ("replacement requires a recorded result for a task in one scope" if args.replace else
+                  "conflicting task outcome or source; use --replace to correct it")
+        print(f"prefixwise: {reason}", file=sys.stderr)
         return 2
     except sqlite3.Error:
         print("prefixwise: cannot record task outcome; check --ledger", file=sys.stderr)
@@ -1157,6 +1164,31 @@ def _register_export(args, where, params):
     return 0
 
 
+@contextmanager
+def _private_export(path, ledger_path):
+    """Never open the destination for writing. Publish a finished, private file in its place."""
+    import stat
+    import tempfile
+
+    target = Path(path)
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or os.path.samestat(info, os.stat(ledger_path)):
+            raise OSError("expected an independent regular output file")
+    staged = tempfile.NamedTemporaryFile(mode="w", newline="", dir=target.parent, suffix=".tmp", delete=False)
+    try:
+        with staged:
+            os.fchmod(staged.fileno(), 0o600)
+            yield staged
+        os.replace(staged.name, target)
+    except BaseException:
+        Path(staged.name).unlink(missing_ok=True)
+        raise
+
+
 def cmd_export(args) -> int:
     """Raw ledger rows (facts, never prompt text) as JSONL or CSV, oldest first."""
     import csv
@@ -1188,7 +1220,7 @@ def cmd_export(args) -> int:
         base = baseline_from_ledger(led, since)
         out = args.output or BASELINE_FILE
         try:
-            with open(out, "w") as fh:
+            with _private_export(out, led.path) as fh:
                 json.dump(base, fh, indent=2)
                 fh.write("\n")
         except OSError as exc:
@@ -1211,28 +1243,26 @@ def cmd_export(args) -> int:
         return 2
     if args.register is not None:
         return _register_export(args, where, params)
-    if args.output:  # owner-only, like the ledger itself
-        try:
-            out = os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", newline="")
-        except OSError as exc:
-            print(f"prefixwise: cannot write {args.output}: {exc.strerror or exc}", file=sys.stderr)
-            return 2
-    else:
-        out = sys.stdout
-    with led.reader() as conn:
-        names, cur = _export_rows(conn, where, params, with_outcomes=args.with_outcomes)
-        writer = csv.writer(out) if args.format == "csv" else None
-        if writer:
-            writer.writerow(names)
-        n = 0
-        for row in cur:
-            n += 1
+    output = _private_export(args.output, led.path) if args.output else nullcontext(sys.stdout)
+    try:
+        with output as out, led.reader() as conn:
+            names, cur = _export_rows(conn, where, params, with_outcomes=args.with_outcomes)
+            writer = csv.writer(out) if args.format == "csv" else None
             if writer:
-                writer.writerow(row)
-            else:
-                out.write(_json_line(names, row))
+                writer.writerow(names)
+            n = 0
+            for row in cur:
+                n += 1
+                if writer:
+                    writer.writerow(row)
+                else:
+                    out.write(_json_line(names, row))
+    except OSError as exc:
+        if not args.output:
+            raise  # preserve normal handling of a closed stdout pipe
+        print(f"prefixwise: cannot write {args.output}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
     if args.output:
-        out.close()
         print(f"wrote {n} rows to {args.output}", file=sys.stderr)
     return 0
 
@@ -1416,15 +1446,14 @@ def _import_gateway(log_path: str, ledger_path: str, args, since: float | None) 
     if since is not None:
         led = Ledger(ledger_path)
         conn = led.conn  # before the lock: it commits what other Ledgers on the file have queued
-        with led._lock:
+        with led._lock, conn:
             out = (before, since)
             gone = [r[0] for r in conn.execute("SELECT DISTINCT task_id FROM entries WHERE id > ? AND "
                                                "recorded_at < ? AND task_id IS NOT NULL", out)]
-            conn.execute("DELETE FROM entries WHERE id > ? AND recorded_at < ?", out)
+            led._delete_entries_locked("id > ? AND recorded_at < ?", out)
             for task in gone:  # a task only the dropped requests named goes with them
                 conn.execute("DELETE FROM tasks WHERE task_id = ? AND NOT EXISTS "
                              "(SELECT 1 FROM entries WHERE task_id = ?)", (task, task))
-            conn.commit()
     bare = record_usage_only(usage, ledger_path, prices=prices)
     entries = in_window
     if bad:
@@ -1766,6 +1795,9 @@ def build_parser() -> argparse.ArgumentParser:
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--success", dest="outcome", action="store_const", const="success", help="the task succeeded")
     g.add_argument("--failure", dest="outcome", action="store_const", const="failure", help="the task failed")
+    g.add_argument("--unknown", dest="outcome", action="store_const", const="unknown",
+                   help="reopen the task (requires --replace, without --source)")
+    p.add_argument("--replace", action="store_true", help="correct an existing result, saving the old label locally")
     p.add_argument("--source", action="append", metavar="{test,ticket,human}",
                    help="category that supplied the result; never a name or ticket number")
     ledger_opt(p)

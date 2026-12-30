@@ -149,11 +149,14 @@ It returns only aggregates, also available as `prefixwise.metrics.outcomes(ledge
 
 `outcomes` and `inspect` show counts by `status` and `source` (the `outcomes` array in JSON), not
 identifiers. Missing status is `unknown`. Old results retain their success or failure with source `unknown`.
-Two unsourced labels still allow a retry to replace the first result. You can add a source to an agreeing
-label. Once either label has a source, conflicting writes are refused, not corrections (HTTP 409 on the
-task endpoints). Use the same version for all writers: old writers don't check sources. `outcomes` reads
-without migrating the file. Opening it for writing adds a nullable `tasks.source` column; the request
-schema is unchanged. Python: `led.set_task_outcome(task_id, True, source="test")`.
+The ledger's current task label determines `report`, `outcomes` and `export --with-outcomes`. A different
+result on a previous attempt does not override it. Two unsourced labels still allow a retry to replace
+the first result. You can add a source to an agreeing label. Conflicting writes involving a source are
+refused unless you [correct the result locally](#correct-or-reopen-a-task). Use the same version for all
+writers: old writers don't check sources. `outcomes` reads without migrating the file. Opening it for
+writing adds a nullable `tasks.source` column and a `task_history` table; the request schema is unchanged.
+Python: `led.set_task_outcome(task_id, True, source="test")`. On request rows, `task_success` accepts
+booleans or integer 0 and 1, as written by SQLite and JSONL.
 
 **Keep the export private:** unlike the reports, the file contains IDs. `--with-outcomes` takes a JSONL
 snapshot with current `task_success` (1, 0 or null) and `task_source` on each selected call. Add
@@ -163,7 +166,29 @@ nonempty task ID in that file; it can't detect missing calls or labels outside t
 contradictory labels and IDs spanning teams or projects give an unknown result and source; as before,
 `inspect` refuses files mixing organizations. A mixed-scope ID also appears as unknown in the ledger's
 source breakdown, even if the coverage counts include its label. Neither HTTP nor tool status is a task
-outcome. OTLP spans don't carry these ledger labels.
+outcome. OTLP spans don't carry these ledger labels. JSONL, CSV and baseline file exports write a
+fresh owner-only file (0600) and replace the destination only after writing succeeds. Use a trusted
+directory; links and special files are refused. Standard output redirection is up to the shell.
+
+### Correct or reopen a task
+
+Continuing the example above, correct the failed task, then reopen it if the work needs another review:
+
+```sh
+prefixwise task fix-2 --replace --success --source ticket --ledger "$work/work.db"
+prefixwise task fix-2 --replace --unknown --ledger "$work/work.db"
+prefixwise outcomes --ledger "$work/work.db"  # one resolved, one unknown
+```
+
+A correction needs a current result and requests in a single scope. Supply the new source explicitly;
+omitting it clears the old one. `--unknown` takes no source and removes the current result. Record the
+next result normally. In Python pass `replace=True` and use `None` as the result to reopen.
+
+Each changed `--replace` saves the prior result, source and recording time in the same transaction.
+`led.task_outcome_history(task_id)` returns these prior labels oldest first, not a log of ordinary retries.
+History is **private ledger data**: it is keyed by task ID locally, never included in HTTP responses or
+exports, and unavailable for a task spanning multiple scopes. Pruning the last request in a scope removes
+history and clears source attribution for that ID so a different owner cannot inherit it.
 
 ## Interfaces
 

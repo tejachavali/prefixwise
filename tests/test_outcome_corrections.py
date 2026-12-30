@@ -1,0 +1,228 @@
+"""Synthetic ledger upgrades, explicit task corrections and private snapshots."""
+
+import json
+import multiprocessing
+import sqlite3
+import stat
+from types import SimpleNamespace
+
+import pytest
+
+from prefixwise import api, auth, cli, ledger, metrics, proxy
+from prefixwise.ledger import Ledger
+from test_inspect import MARK
+from test_outcome_source import run
+from test_outcomes import add
+
+
+def _open_old_ledgers(paths, ready, results):
+    errors = []
+    for path in paths:
+        ready.wait(timeout=30)
+        try:
+            Ledger(path).close()
+        except sqlite3.Error as exc:
+            errors.append(str(exc))
+    results.put(errors)
+
+
+def test_concurrent_processes_upgrade_once(tmp_path):
+    paths = [str(tmp_path / f"old-{i}.db") for i in range(5)]
+    for path in paths:
+        Ledger(path).close()
+        with sqlite3.connect(path) as conn:
+            conn.execute("DROP TABLE IF EXISTS task_history")
+            conn.execute("DROP TABLE tasks")
+            conn.execute("CREATE TABLE tasks (task_id TEXT PRIMARY KEY, success INTEGER NOT NULL, recorded_at REAL)")
+            conn.execute("INSERT INTO tasks VALUES ('example', 1, 123)")
+        conn.close()
+    ctx = multiprocessing.get_context("spawn")
+    ready, results = ctx.Barrier(8), ctx.Queue()
+    workers = [ctx.Process(target=_open_old_ledgers, args=(paths, ready, results)) for _ in range(8)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=45)
+        assert worker.exitcode == 0
+    assert [error for _ in workers for error in results.get(timeout=5)] == []
+    for path in paths:
+        with sqlite3.connect(path) as conn:
+            assert conn.execute("SELECT success, recorded_at, source FROM tasks").fetchall() == [(1, 123, None)]
+
+
+def test_upgrade_inside_existing_write_transaction(tmp_path, monkeypatch):
+    path = str(tmp_path / "old.db")
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE tasks (task_id TEXT PRIMARY KEY, success INTEGER NOT NULL, recorded_at REAL)")
+
+    def already_writing(conn, path):
+        conn.execute("UPDATE entries SET cost = cost WHERE 0")
+        assert conn.in_transaction
+        return 0
+
+    monkeypatch.setattr(ledger, "_scrub_claude_code_ids", already_writing)
+    led = Ledger(path)
+    assert not led.conn.in_transaction
+    led.set_task_outcome(MARK, True, source="test")
+    led.close()
+
+
+def test_replace_reopen_and_resolve_again(tmp_path, capsys):
+    path, snapshot = str(tmp_path / "work.db"), str(tmp_path / "private.jsonl")
+    led = Ledger(path)
+    add(led, MARK, 1, task_success=False)
+    led.set_task_outcome(MARK, False, source="ticket")
+    original = led.conn.execute("SELECT recorded_at FROM tasks").fetchone()[0]
+    led.close()
+    args = ["task", MARK, "--ledger", path]
+    run(capsys, *args, "--failure", "--source", "ticket")  # idempotent, not a correction
+    run(capsys, *args, "--success", "--source", "human", code=2)
+    run(capsys, *args, "--replace", "--success", "--source", "human")
+    run(capsys, *args, "--replace", "--success", "--source", "human")
+    led = Ledger(path)
+    assert led.task_outcome_history(MARK) == [{"success": False, "source": "ticket", "recorded_at": original}]
+    corrected = led.conn.execute("SELECT recorded_at FROM tasks").fetchone()[0]
+    assert metrics.outcomes(led)["tasks_successful"] == 1
+    led.close()
+    run(capsys, *args, "--unknown", code=2)
+    run(capsys, *args, "--replace", "--unknown", "--source", "test", code=2)
+    run(capsys, *args, "--replace", "--unknown")
+    led = Ledger(path)
+    assert led.task_outcome_history(MARK)[1:] == [{"success": True, "source": "human", "recorded_at": corrected}]
+    assert metrics.summary(led)["tasks_resolved"] == 0
+    result = metrics.outcomes(led)
+    assert result["tasks_unresolved"] == 1 and not result["tasks_successful"]
+    led.close()
+    run(capsys, "export", "--ledger", path, "--with-outcomes", "-o", snapshot)
+    assert json.loads(run(capsys, "inspect", snapshot, "--json"))["outcomes"] == [
+        {"status": "unknown", "source": "unknown", "tasks": 1}]
+    run(capsys, *args, "--success", "--source", "test")
+    led = Ledger(path)
+    assert metrics.outcomes(led)["tasks_successful"] == 1 and len(led.task_outcome_history(MARK)) == 2
+    assert led.prune(0) == 1 and led.task_outcome_history(MARK) == []
+    led.close()
+
+
+def test_replacement_is_atomic_and_rejects_missing_or_ambiguous_tasks():
+    led = Ledger()
+    add(led, MARK, 1, team="a")
+    with pytest.raises(ValueError):
+        led.set_task_outcome(MARK, False, replace=True)
+    led.set_task_outcome(MARK, True, source="human")
+    led.conn.execute("CREATE TRIGGER refuse BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT, 'refused'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        led.set_task_outcome(MARK, False, replace=True)
+    assert led.task_outcome_history(MARK) == [] and metrics.outcomes(led)["tasks_successful"] == 1
+    led.conn.execute("DROP TRIGGER refuse")
+    led.set_task_outcome(MARK, False, replace=True)
+    assert metrics.outcomes(led)["outcomes"] == [{"status": "failure", "source": "unknown", "tasks": 1}]
+    add(led, MARK, 2, team="b")
+    with pytest.raises(ValueError):
+        led.set_task_outcome(MARK, True, replace=True)
+    with pytest.raises(ValueError):
+        led.task_outcome_history(MARK)
+    assert metrics.outcomes(led)["outcomes"] == [{"status": "unknown", "source": "unknown", "tasks": 1}]
+
+
+def test_embedded_zero_and_one_are_ledger_values_not_truthiness():
+    led = Ledger()
+    for i, flag in enumerate((0, 1, False, True)):
+        add(led, str(i), 1, task_success=flag)
+    for invalid in (0.0, 1.0, "0", "1", 2, -1, []):
+        with pytest.raises(ValueError):
+            add(led, MARK, 1, task_success=invalid)
+    result = metrics.outcomes(led)
+    assert result["tasks_successful"] == result["tasks_failed"] == 2 and result["requests_all"] == 4
+
+
+@pytest.mark.parametrize("route", ["/api/v1/tasks", "/tasks"])
+def test_http_source_validation_without_a_server(route):
+    led = Ledger()
+    add(led, MARK, 1)
+    app = SimpleNamespace(ledger=led)
+    handler = proxy.make_handler(app)
+    rule = auth.route_for("POST", route)
+    assert (rule.scope, rule.org) == ("ingest", "refuse")
+
+    def post(org=None, **changes):
+        body = {"task_id": MARK, "success": True, **changes}
+        if route == "/tasks":
+            return handler._task(SimpleNamespace(_org=org, _json=lambda *args: args), body)
+        return api.post(app, route, body, org=org)
+
+    assert post(org=MARK, source="test")[0] == 403
+    for invalid in ({"source": MARK}, {"source": []}, {"source": None}, {"success": 1}, {"replace": True}):
+        status, payload = post(**invalid)
+        assert status == 400 and MARK not in json.dumps(payload)
+    assert metrics.outcomes(led)["tasks_unresolved"] == 1
+    assert post(source="test") == (200, {"ok": True, "success": True, "source": "test"})
+    assert metrics.outcomes(led)["outcomes"] == [{"status": "success", "source": "test", "tasks": 1}]
+    assert post(source="human")[0] == 409
+    assert post(success=False, replace=True)[0] == 400
+    assert metrics.outcomes(led)["tasks_successful"] == 1
+
+
+@pytest.mark.parametrize("flags", [[], ["--format", "csv"], ["--with-outcomes"], ["--baseline"]])
+def test_overwrite_is_private_and_never_follows_a_link(tmp_path, capsys, flags):
+    path, output, link = str(tmp_path / "work.db"), tmp_path / "output", tmp_path / "link"
+    led = Ledger(path)
+    add(led, MARK, 1)
+    led.close()
+    args = ["export", "--ledger", path, *flags, "-o"]
+    output.write_text("old")
+    output.chmod(0o644)
+    run(capsys, *args, str(output))
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+    assert output.read_text() != "old"
+    output.write_text("keep")
+    link.symlink_to(output)
+    run(capsys, *args, str(link), code=2)
+    assert link.is_symlink() and output.read_text() == "keep"
+
+
+def test_failed_export_leaves_previous_file_intact(tmp_path, capsys, monkeypatch):
+    path, output = str(tmp_path / "work.db"), tmp_path / "private.jsonl"
+    led = Ledger(path)
+    add(led, MARK, 1)
+    led.close()
+    output.write_text("keep")
+
+    def failed_write(*args):
+        assert output.read_text() == "keep"
+        (staged,) = tmp_path.glob("*.tmp")
+        assert stat.S_IMODE(staged.stat().st_mode) == 0o600
+        raise OSError("write failed")
+
+    monkeypatch.setattr(cli, "_json_line", failed_write)
+    run(capsys, "export", "--ledger", path, "--with-outcomes", "-o", str(output), code=2)
+    assert output.read_text() == "keep" and not list(tmp_path.glob("*.tmp"))
+
+
+def test_retention_never_exposes_another_owners_history_or_source():
+    import time
+
+    led = Ledger()
+    for task in ("shared", "kept", "reopened"):
+        add(led, task, 1, at=1, org="first")
+        led.set_task_outcome(task, False, source="human")
+        led.set_task_outcome(task, True, source="test", replace=True)
+    led.set_task_outcome("reopened", None, replace=True)
+    add(led, "shared", 2, at=time.time(), org="second")
+    add(led, "kept", 2, at=time.time(), org="first")
+    assert led.prune(60) == 3
+    assert led.task_outcome_history("shared") == []
+    assert len(led.task_outcome_history("kept")) == 1
+    assert led.conn.execute("SELECT task_id FROM task_history").fetchall() == [("kept",)]
+    assert led.conn.execute("SELECT source FROM tasks WHERE task_id = 'shared'").fetchone() == (None,)
+    assert led.conn.execute("SELECT source FROM tasks WHERE task_id = 'kept'").fetchone() == ("test",)
+
+
+def test_history_refuses_a_corrupt_source_without_echoing_it():
+    led = Ledger()
+    add(led, MARK, 1)
+    led.set_task_outcome(MARK, True, source="test")
+    led.set_task_outcome(MARK, False, replace=True)
+    led.conn.execute("UPDATE task_history SET source = ?", (MARK,))
+    with pytest.raises(ValueError) as err:
+        led.task_outcome_history(MARK)
+    assert MARK not in str(err.value)

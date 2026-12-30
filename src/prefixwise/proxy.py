@@ -32,8 +32,8 @@ forwarding), or the client's own x-session-id (forwarded unchanged: routers
 route on it). Prefixwise sends no x-session-id of its own. Client auth
 headers are passed through; PREFIXWISE_API_KEY, if set, overrides them. stream=true is relayed as SSE unchanged; its verdict is recorded when
 the stream ends and served at GET /requests/<X-Prefixwise-Request-Id>.
-Task outcomes: POST /tasks {"task_id": ..., "success": bool}; requests
-join a task via X-Prefixwise-Task-Id or a task_id body field.
+Task outcomes: POST /tasks with task_id, boolean success and optional source;
+requests join a task via X-Prefixwise-Task-Id or a task_id body field.
 
 Engine join (v2): the proxy sets X-Request-Id and session_id on
 forwarded requests. vLLM >= v0.30.0 (Sep 22, 2026) stamps session_id
@@ -3944,15 +3944,12 @@ def make_handler(proxy: PrefixwiseProxy):
             return extra
 
         def _task(self, body: dict):
-            task_id, success = body.get("task_id"), body.get("success")
-            if not isinstance(task_id, str) or not task_id or not isinstance(success, bool):
-                return self._json(400, _error(400, 'expected {"task_id": "<id>", "success": true|false}'))
-            task_id = _storable(task_id)  # as a request's row stores it
-            try:
-                proxy.ledger.set_task_outcome(task_id, success)
-            except ValueError:
-                return self._json(409, _error(409, "conflicting task outcome; no change recorded"))
-            return self._json(200, {"ok": True, "task_id": task_id, "success": success})
+            if isinstance(body, dict) and isinstance(body.get("task_id"), str):
+                body = dict(body, task_id=_storable(body["task_id"]))  # as a request's row stores it
+            status, result = api.post(proxy, api.PREFIX + "/tasks", body, org=self._org)
+            if status != 200:
+                result = _error(status, result["error"]["message"])
+            return self._json(status, result)
 
         def _stream(self, provider: str, body: dict, api: str = "chat", google: dict | None = None,
                     azure: dict | None = None, gemini: dict | None = None):

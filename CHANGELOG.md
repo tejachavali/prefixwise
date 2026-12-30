@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- [Task outcomes by source](docs/DATA.md#task-outcome-coverage) (#459). `task` accepts an optional `--source test|ticket|human`. `outcomes` and `inspect` count results without showing IDs. Use `export --with-outcomes -o FILE` for a private snapshot. Writes that conflict with a sourced label are refused.
+- [Task outcomes by source](docs/DATA.md#task-outcome-coverage) (#459). `task` and both HTTP task endpoints accept a source (`test`, `ticket` or `human`). `outcomes` and `inspect` count results without showing IDs. Use `export --with-outcomes -o FILE` for a private snapshot. Conflicts involving a sourced label require an explicit local `task --replace`, which saves the previous result. `--replace --unknown` reopens the task.
 
 - [Diagnose a slow agent run offline](README.md#diagnose-a-slow-agent-run-offline-unreleased). `diagnose PATH` (or `diagnose --file PATH`) reads a trace directly without a registry. It reports failed-call occupancy, consecutive tool calls and concentrated output in OTLP exports, even without cache verdicts. Tool names are hidden unless you request `--show-tool-names`. Timing labels use readable units; JSON keeps nanoseconds.
 
