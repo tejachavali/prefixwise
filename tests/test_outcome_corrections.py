@@ -151,20 +151,21 @@ def test_http_source_validation_without_a_server(route):
         return api.post(app, route, body, org=org)
 
     assert post(org=MARK, source="test")[0] == 403
-    for invalid in ({"source": MARK}, {"source": []}, {"source": None}, {"success": 1}, {"replace": True}):
-        status, payload = post(**invalid)
+    for invalid in ({"source": MARK}, {"source": []}, {"source": None}, {"success": 1}):
+        status, payload = post(extra=MARK, **invalid)
         assert status == 400 and MARK not in json.dumps(payload)
     assert metrics.outcomes(led)["tasks_unresolved"] == 1
-    assert post(source="test") == (200, {"ok": True, "success": True, "source": "test"})
+    assert post(extra={"data": MARK}, replace=True) == (200, {"ok": True, "task_id": MARK, "success": True})
+    assert post(extra=MARK, source="test") == (200, {"ok": True, "success": True, "source": "test"})
     assert metrics.outcomes(led)["outcomes"] == [{"status": "success", "source": "test", "tasks": 1}]
     assert post(source="human")[0] == 409
-    assert post(success=False, replace=True)[0] == 400
-    assert metrics.outcomes(led)["tasks_successful"] == 1
+    assert post(success=False, replace=True)[0] == 409  # ignored, never an HTTP correction
+    assert metrics.outcomes(led)["tasks_successful"] == 1 and led.task_outcome_history(MARK) == []
 
 
 @pytest.mark.parametrize("flags", [[], ["--format", "csv"], ["--with-outcomes"], ["--baseline"]])
-def test_overwrite_is_private_and_never_follows_a_link(tmp_path, capsys, flags):
-    path, output, link = str(tmp_path / "work.db"), tmp_path / "output", tmp_path / "link"
+def test_overwrite_is_private(tmp_path, capsys, flags):
+    path, output = str(tmp_path / "work.db"), tmp_path / "output"
     led = Ledger(path)
     add(led, MARK, 1)
     led.close()
@@ -174,10 +175,6 @@ def test_overwrite_is_private_and_never_follows_a_link(tmp_path, capsys, flags):
     run(capsys, *args, str(output))
     assert stat.S_IMODE(output.stat().st_mode) == 0o600
     assert output.read_text() != "old"
-    output.write_text("keep")
-    link.symlink_to(output)
-    run(capsys, *args, str(link), code=2)
-    assert link.is_symlink() and output.read_text() == "keep"
 
 
 def test_failed_export_leaves_previous_file_intact(tmp_path, capsys, monkeypatch):

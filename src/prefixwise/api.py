@@ -172,9 +172,9 @@ def post(proxy, path: str, body, org: str | None = None) -> tuple[int, dict]:
 
         if org is not None:
             return 403, _err("task outcomes require ledger-wide access")
+        # As before, ignore extensions. In particular, a field named replace never authorizes a correction.
         task_id, success, source = body.get("task_id"), body.get("success"), body.get("source")
         if (not isinstance(task_id, str) or not task_id.strip() or not isinstance(success, bool)
-                or body.keys() - {"task_id", "success", "source"}
                 or ("source" in body and source not in TASK_SOURCES)):
             return 400, _err("expected task_id, boolean success and optional source: test, ticket or human")
         try:

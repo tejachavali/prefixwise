@@ -166,9 +166,14 @@ nonempty task ID in that file; it can't detect missing calls or labels outside t
 contradictory labels and IDs spanning teams or projects give an unknown result and source; as before,
 `inspect` refuses files mixing organizations. A mixed-scope ID also appears as unknown in the ledger's
 source breakdown, even if the coverage counts include its label. Neither HTTP nor tool status is a task
-outcome. OTLP spans don't carry these ledger labels. JSONL, CSV and baseline file exports write a
-fresh owner-only file (0600) and replace the destination only after writing succeeds. Use a trusted
-directory; links and special files are refused. Standard output redirection is up to the shell.
+outcome. OTLP spans don't carry these ledger labels.
+
+For JSONL, CSV and baseline exports, choose a trusted output directory. Ordinary files are published
+atomically with owner-only permissions (0600). A symlink to an existing regular file you own, or a file
+with multiple hard links, keeps its identity. After staging the export, Prefixwise sets that file to 0600
+and copies the data in place. All names for it see the new data; that last copy is not atomic. Dangling
+links, special files, the ledger and its sidecars are refused. `-o /dev/stdout` writes to the caller's
+stream, including a pipe, without changing permissions. Protect any shell redirection yourself.
 
 ### Correct or reopen a task
 

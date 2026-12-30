@@ -20,7 +20,7 @@ import os
 import shlex
 import sys
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import __version__
@@ -1164,29 +1164,80 @@ def _register_export(args, where, params):
     return 0
 
 
+def _check_export_destination(ledger_path, name, info):
+    """Protect reserved paths even before SQLite creates them, and existing files under other names."""
+    for base in {os.path.abspath(ledger_path), os.path.realpath(ledger_path)}:
+        for suffix in ("", "-wal", "-shm", "-journal", ".lock"):
+            protected = base + suffix
+            if name == protected:
+                raise OSError("output would overwrite the ledger or a sidecar")
+            try:
+                if info is not None and os.path.samestat(info, os.stat(protected)):
+                    raise OSError("output aliases the ledger or a sidecar")
+            except FileNotFoundError:
+                pass
+
+
 @contextmanager
 def _private_export(path, ledger_path):
-    """Never open the destination for writing. Publish a finished, private file in its place."""
+    """Stage private exports, keeping an explicitly requested stream or linked file intact."""
+    import shutil
     import stat
     import tempfile
 
+    if path is None or Path(path) == Path("/dev/stdout"):
+        _check_export_destination(ledger_path, None, os.fstat(1))
+        yield sys.stdout  # the caller owns this descriptor and any redirection permissions
+        return
     target = Path(path)
-    try:
-        info = target.lstat()
-    except FileNotFoundError:
-        pass
+    # On Linux realpath(/dev/fd/N) can look like a regular file. Never truncate or
+    # chmod a device or descriptor, including one reached through a chain of links.
+    resolved = target
+    for _ in range(40):
+        resolved = Path(os.path.realpath(resolved.parent)) / resolved.name
+        if str(resolved).startswith(("/dev/", "/proc/")):
+            raise OSError("use /dev/stdout for stream output")
+        if not resolved.is_symlink():
+            break
+        resolved = resolved.parent / os.readlink(resolved)
     else:
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or os.path.samestat(info, os.stat(ledger_path)):
-            raise OSError("expected an independent regular output file")
+        raise OSError("too many links in export path")
+    try:
+        original = target.lstat()
+    except FileNotFoundError:
+        original = None
+    info = target.stat() if original else None  # a dangling link is not a new file
+    _check_export_destination(ledger_path, str(resolved), info)
+    if info is not None:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise OSError("expected an owned regular output file")
+        if stat.S_ISLNK(original.st_mode) or info.st_nlink > 1:
+            # Renaming over a link would break it. Pin the chosen inode without truncating,
+            # then copy only after a complete export and an identity check.
+            fd = os.open(resolved, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "w", newline="") as dest, tempfile.TemporaryFile(mode="w+", newline="") as staged:
+                yield staged
+                staged.seek(0)
+                if not os.path.samestat(info, os.fstat(fd)) or not os.path.samestat(info, target.stat()):
+                    raise OSError("linked output changed during export")
+                os.fchmod(fd, 0o600)
+                os.ftruncate(fd, 0)
+                shutil.copyfileobj(staged, dest)
+            return
     staged = tempfile.NamedTemporaryFile(mode="w", newline="", dir=target.parent, suffix=".tmp", delete=False)
     try:
         with staged:
             os.fchmod(staged.fileno(), 0o600)
             yield staged
-        os.replace(staged.name, target)
-    except BaseException:
+        if original is None:
+            os.link(staged.name, target)  # publish without overwriting a name that just appeared
+        else:
+            current = target.lstat()
+            if current.st_nlink != 1 or not os.path.samestat(original, current):
+                raise OSError("output changed during export")
+            os.replace(staged.name, target)
+    finally:
         Path(staged.name).unlink(missing_ok=True)
-        raise
 
 
 def cmd_export(args) -> int:
@@ -1243,9 +1294,8 @@ def cmd_export(args) -> int:
         return 2
     if args.register is not None:
         return _register_export(args, where, params)
-    output = _private_export(args.output, led.path) if args.output else nullcontext(sys.stdout)
     try:
-        with output as out, led.reader() as conn:
+        with _private_export(args.output, led.path) as out, led.reader() as conn:
             names, cur = _export_rows(conn, where, params, with_outcomes=args.with_outcomes)
             writer = csv.writer(out) if args.format == "csv" else None
             if writer:
@@ -1257,10 +1307,10 @@ def cmd_export(args) -> int:
                     writer.writerow(row)
                 else:
                     out.write(_json_line(names, row))
+    except BrokenPipeError:
+        raise  # preserve normal handling of a closed stdout pipe
     except OSError as exc:
-        if not args.output:
-            raise  # preserve normal handling of a closed stdout pipe
-        print(f"prefixwise: cannot write {args.output}: {exc.strerror or exc}", file=sys.stderr)
+        print(f"prefixwise: cannot write {args.output or 'stdout'}: {exc.strerror or exc}", file=sys.stderr)
         return 2
     if args.output:
         print(f"wrote {n} rows to {args.output}", file=sys.stderr)

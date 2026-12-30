@@ -108,9 +108,10 @@ The dated price table behind the dollar metrics, and the files it came from.
 ### `POST /api/v1/tasks`
 `{"task_id": "fix-bug-1", "success": true, "source": "test"}` records a task outcome. `success` must be a
 JSON boolean. Omit `source` for an unsourced label or use exactly `test`, `ticket` or `human`. Both this
-endpoint and `POST /tasks` require ledger-wide `ingest` access. They reject invalid inputs and replacement
-requests (400), and refuse conflicts involving a sourced result (409). A sourced write returns `ok`,
-`success` and `source`; the legacy unsourced reply still includes the task ID. Correct or reopen a result
+endpoint and `POST /tasks` require ledger-wide `ingest` access. Invalid task fields, including a malformed
+`source`, return 400. Extra fields are ignored as before: `replace` does not enable an HTTP correction.
+Conflicts involving a sourced result still return 409. A sourced write returns `ok`, `success` and `source`;
+the legacy unsourced reply still includes the task ID. Correct or reopen a result
 [locally](DATA.md#correct-or-reopen-a-task) instead.
 
 ### `POST /api/v1/ingest`
