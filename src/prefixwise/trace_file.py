@@ -100,8 +100,8 @@ LEFT_OUT = {
 }
 UNCACHED_WHAT = "input tokens not read from the cache, on model calls without a verdict"
 
-_EXPECTED = ("inspect reads a Prefixwise ledger as JSON Lines (prefixwise export, or a --sink file) or "
-             "OpenTelemetry traces as OTLP JSON")
+_FORMATS = ("a Prefixwise ledger as JSON Lines (prefixwise export, or a --sink file) or "
+            "OpenTelemetry traces as OTLP JSON")
 
 
 class TraceFileError(ValueError):
@@ -129,7 +129,7 @@ def _read(path: str, max_bytes: int) -> bytes:
         raise TraceFileError(f"cannot read {path}: {exc.strerror or exc}") from None
 
 
-def _decode(raw: bytes, path: str | None, max_bytes: int) -> str:
+def _decode(raw: bytes, path: str | None, max_bytes: int, expected: str) -> str:
     if len(raw) > max_bytes:
         if path is None:
             raise TraceFileError(f"input is larger than {max_bytes:,} bytes. Export a shorter window.")
@@ -144,9 +144,9 @@ def _decode(raw: bytes, path: str | None, max_bytes: int) -> str:
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
-        raise TraceFileError(f"{path} is not UTF-8 text. {_EXPECTED}.") from None
+        raise TraceFileError(f"{path} is not UTF-8 text. {expected}.") from None
     if not text.strip():
-        raise TraceFileError(f"{path} is empty. {_EXPECTED}.")
+        raise TraceFileError(f"{path} is empty. {expected}.")
     return text
 
 
@@ -167,7 +167,7 @@ def _parse(text: str):
     return json.loads(text, object_pairs_hook=_pairs, parse_float=_finite, parse_constant=_finite)
 
 
-def _documents(text: str):
+def _documents(text: str, expected: str):
     """(line number, document) for each JSON document in the file: (None, it) when the file is one JSON value,
     else one per non-empty line."""
     try:
@@ -191,7 +191,7 @@ def _documents(text: str):
         except _Bad as exc:
             raise _Bad(f"line {number}: {exc}") from None
         except (ValueError, RecursionError):
-            raise _Bad(f"line {number} is not valid JSON. {_EXPECTED}") from None
+            raise _Bad(f"line {number} is not valid JSON. {expected}") from None
         yield number, doc
 
 
@@ -524,7 +524,9 @@ def load_bytes(raw: bytes, *, show_tool_names: bool = False) -> dict:
 
 
 def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, show_tool_names: bool) -> dict:
-    text = _decode(raw, path, max_bytes)
+    expected = f"inspect reads {_FORMATS}" if path is not None else f"Expected {_FORMATS}"
+    scope_hint = "inspect one scope at a time" if path is not None else "use one scope at a time"
+    text = _decode(raw, path, max_bytes, expected)
     hint = ", or raise --max-records" if path is not None else ""
     path = path or "input"
     source, line = None, None
@@ -534,13 +536,13 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
     tools = {}
 
     try:
-        for line, doc in _documents(text):
+        for line, doc in _documents(text, expected):
             kind = None
             if isinstance(doc, dict):
                 _need(not ("resourceSpans" in doc and _ROW_KEYS <= doc.keys()),
                       "one document looks like both a ledger row and an OTLP trace")
                 kind = "otlp" if "resourceSpans" in doc else "ledger" if _ROW_KEYS <= doc.keys() else None
-            _need(kind, f"neither a ledger row nor an OTLP trace document. {_EXPECTED}")
+            _need(kind, f"neither a ledger row nor an OTLP trace document. {expected}")
             _need(source in (None, kind), "the file mixes ledger rows and OTLP trace documents")
             source = kind
             for item, resource in _spans(doc) if kind == "otlp" else ((doc, None),):
@@ -556,7 +558,7 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
                     _need(inherited is None or inherited == value, f"conflicting organization labels ({key})")
                     if value is not None:
                         current[key] = value
-                _need(scope is None or current == scope, "organization labels differ: inspect one scope at a time")
+                _need(scope is None or current == scope, f"organization labels differ: {scope_hint}")
                 scope = current
                 if kind == "ledger":
                     gaps["flat_ledger"] += 1

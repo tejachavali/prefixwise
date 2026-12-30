@@ -139,6 +139,8 @@ def diagnose_file(path: str | os.PathLike, *, gpu_csv: str | os.PathLike | None 
     """Diagnose one finished export without registering it or disclosing its path."""
     try:
         raw = trace._read_regular(path)
+    except FileNotFoundError:
+        raise TraceFileError("trace file not found; check the path") from None
     except (AttributeError, OSError, ValueError):
         raise TraceFileError("expected a finished regular trace file without links") from None
     loaded = trace.load_bytes(raw, show_tool_names=show_tool_names)
