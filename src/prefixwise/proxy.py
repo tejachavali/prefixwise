@@ -3948,7 +3948,10 @@ def make_handler(proxy: PrefixwiseProxy):
             if not isinstance(task_id, str) or not task_id or not isinstance(success, bool):
                 return self._json(400, _error(400, 'expected {"task_id": "<id>", "success": true|false}'))
             task_id = _storable(task_id)  # as a request's row stores it
-            proxy.ledger.set_task_outcome(task_id, success)
+            try:
+                proxy.ledger.set_task_outcome(task_id, success)
+            except ValueError:
+                return self._json(409, _error(409, "conflicting task outcome; no change recorded"))
             return self._json(200, {"ok": True, "task_id": task_id, "success": success})
 
         def _stream(self, provider: str, body: dict, api: str = "chat", google: dict | None = None,

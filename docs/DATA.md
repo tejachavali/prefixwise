@@ -98,15 +98,32 @@ task, api, status, error, divergence, waited_on, team, org, project, edge, day/h
 
 ## Task outcome coverage
 
-Use the original SQLite ledger, not an export of requests. Give every call for one unit of work the same
+Use the original SQLite ledger to check cost and coverage. Give every call for one unit of work the same
 `X-Prefixwise-Task-Id`, unique across the ledger. Record whether the work met **your** acceptance criterion
 (for example, whether a fix passed its tests). A model grade, successful HTTP response or cache hit is not
-that outcome. For two IDs already in the ledger:
+that outcome. Optionally say where it came from: `test` (an explicit test result), `ticket` (a ticket
+status) or `human` (a person's assessment). These are categories, not names, links or ticket numbers.
+
+Try it offline with two made-up tasks and three calls, including a retry:
 
 ```sh
-prefixwise task fix-1 --success --ledger work.db
-prefixwise task fix-2 --failure --ledger work.db
-prefixwise outcomes --ledger work.db --json
+work=$(mktemp -d)
+python - "$work/work.db" <<'PY'
+import sys
+from prefixwise.ledger import Ledger, LedgerEntry
+led = Ledger(sys.argv[1])
+for i, (task, cost) in enumerate([("fix-1", 0.10), ("fix-1", 0.20), ("fix-2", 0.20)]):
+    led.record(LedgerEntry(session_id="sample", agent_id="demo", provider="example", model="demo",
+                           cause="none", prompt_tokens=10, cached_tokens=0, avoidable_tokens=0,
+                           avoidable_cost=0, task_id=task, cost=cost, api="chat", request_id=f"call-{i}"))
+led.close()
+PY
+prefixwise task fix-1 --success --source test --ledger "$work/work.db"
+prefixwise outcomes --ledger "$work/work.db"  # the other task is still unknown
+prefixwise task fix-2 --failure --source human --ledger "$work/work.db"
+prefixwise outcomes --ledger "$work/work.db" --json
+prefixwise export --ledger "$work/work.db" --with-outcomes -o "$work/private.jsonl"
+prefixwise inspect "$work/private.jsonl"
 ```
 
 If those tasks account for all calls and cost $0.30 and $0.20 respectively, the estimate is **$0.50 per
@@ -115,7 +132,7 @@ It returns only aggregates, also available as `prefixwise.metrics.outcomes(ledge
 
 - `tasks_total` counts distinct nonempty IDs with selected requests, once across sessions and providers.
   `tasks_resolved` = `tasks_successful` + `tasks_failed`; the rest are `tasks_unresolved`. These count **current
-  ledger labels**, not independently verified results. Re-recording replaces a label. An outcome without a
+  ledger labels**, not independently verified results. An outcome without a
   selected request does not count. IDs spanning different (org, team, project) tuples, including missing
   labels, count once in `tasks_mixed_scope`: their actual business outcomes are indeterminate. Reuse within
   one tuple cannot be detected.
@@ -129,6 +146,24 @@ It returns only aggregates, also available as `prefixwise.metrics.outcomes(ledge
 - `cost_per_successful_task_usd` divides that sum by `tasks_successful` only with an empty `blockers` list.
   Otherwise it is `null`: look for unresolved, cut or mixed-scope IDs, unassigned, failed or unpriced calls,
   `no_success` or `cost_overflow`. Even complete coverage cannot detect missing or pruned requests.
+
+`outcomes` and `inspect` show counts by `status` and `source` (the `outcomes` array in JSON), not
+identifiers. Missing status is `unknown`. Old results retain their success or failure with source `unknown`.
+Two unsourced labels still allow a retry to replace the first result. You can add a source to an agreeing
+label. Once either label has a source, conflicting writes are refused, not corrections (HTTP 409 on the
+task endpoints). Use the same version for all writers: old writers don't check sources. `outcomes` reads
+without migrating the file. Opening it for writing adds a nullable `tasks.source` column; the request
+schema is unchanged. Python: `led.set_task_outcome(task_id, True, source="test")`.
+
+**Keep the export private:** unlike the reports, the file contains IDs. `--with-outcomes` takes a JSONL
+snapshot with current `task_success` (1, 0 or null) and `task_source` on each selected call. Add
+`--where task=fix-1` to inspect just one task. Without this option, raw exports and live sinks contain only the
+outcome, if any, recorded on the call itself. Later labels don't update old files. `inspect` groups by
+nonempty task ID in that file; it can't detect missing calls or labels outside the file. Malformed or
+contradictory labels and IDs spanning teams or projects give an unknown result and source; as before,
+`inspect` refuses files mixing organizations. A mixed-scope ID also appears as unknown in the ledger's
+source breakdown, even if the coverage counts include its label. Neither HTTP nor tool status is a task
+outcome. OTLP spans don't carry these ledger labels.
 
 ## Interfaces
 

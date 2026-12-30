@@ -713,19 +713,20 @@ def _until(r: dict) -> str:
 
 
 def cmd_outcomes(args) -> int:
+    import sqlite3
+
     from . import api, metrics
     from .findings import _small
 
     try:
         since = api._time(args.since, "--since")
         until = api._time(args.until, "--until")
-        led = _open_existing_ledger(args)
-        try:
-            r = metrics.outcomes(led, since, until)
-        finally:
-            led.close()
-    except (api.ApiError, ValueError) as exc:
-        print(f"prefixwise: {exc}", file=sys.stderr)
+        r = metrics.outcomes(_ledger_path(args), since, until)
+    except (OSError, sqlite3.Error):
+        print("prefixwise: cannot read task outcomes; check --ledger", file=sys.stderr)
+        return 2
+    except (ValueError, OverflowError):
+        print("prefixwise: invalid --since or --until; use an increasing, finite time range", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(r, indent=2, allow_nan=False))
@@ -734,6 +735,8 @@ def cmd_outcomes(args) -> int:
     print(f"Current task outcomes for requests {scope}")
     print(f"Task labels: {r['tasks_resolved']} of {r['tasks_total']} resolved "
           f"({r['tasks_successful']} successful, {r['tasks_failed']} failed), {r['tasks_unresolved']} unresolved")
+    if r["outcomes"]:
+        print(metrics.render_outcomes(r["outcomes"]))
     if r["tasks_cut"]:
         print(f"Tasks with requests outside the window: {r['tasks_cut']}")
     if r["tasks_mixed_scope"]:
@@ -755,9 +758,26 @@ def cmd_outcomes(args) -> int:
 
 
 def cmd_task(args) -> int:
-    led = _open_existing_ledger(args)  # an outcome is for a task the ledger holds: never make a ledger for it
-    led.set_task_outcome(args.task_id, args.outcome == "success")
-    print(f"task {args.task_id}: {args.outcome}")
+    import sqlite3
+
+    from .ledger import TASK_SOURCES
+
+    if args.source is not None and (len(args.source) != 1 or args.source[0] not in TASK_SOURCES):
+        print("prefixwise: supply one --source: test, ticket or human", file=sys.stderr)
+        return 2
+    source = args.source[0] if args.source else None
+    led = _open_existing_ledger(args)
+    try:
+        led.set_task_outcome(args.task_id, args.outcome == "success", source=source)
+    except ValueError:
+        print("prefixwise: conflicting task outcome or source; no change recorded", file=sys.stderr)
+        return 2
+    except sqlite3.Error:
+        print("prefixwise: cannot record task outcome; check --ledger", file=sys.stderr)
+        return 2
+    finally:
+        led.close()
+    print(f"Task: {args.outcome}" + (f" (source: {source})" if source else ""))
     return 0
 
 
@@ -1086,8 +1106,22 @@ def _emit_check(rep, args) -> int:
     return rep.exit_code
 
 
-def _export_rows(conn, where, params):
-    cur = conn.execute(f"SELECT * FROM entries{where} ORDER BY id", params)
+def _export_rows(conn, where, params, *, with_outcomes=False):
+    if with_outcomes:
+        from . import ledger, metrics
+
+        # A separate snapshot, not a change to request rows, the default export or a live sink.
+        columns = ", ".join(f"e.{key}" for key in ledger._COLUMNS if key != "task_success")
+        cur = conn.execute(f"""SELECT e.id, {columns}, e.recorded_at, t.success AS task_success, t.source AS task_source
+                               FROM (SELECT * FROM entries{where}) e
+                               LEFT JOIN ({metrics._task_labels(conn)}) t ON t.task_id = e.task_id
+                                   AND t.task_id NOT IN (
+                                       SELECT task_id FROM (SELECT DISTINCT task_id, org, team, project
+                                                            FROM entries WHERE task_id IS NOT NULL)
+                                       GROUP BY task_id HAVING COUNT(*) > 1)
+                               ORDER BY e.id""", params)
+    else:
+        cur = conn.execute(f"SELECT * FROM entries{where} ORDER BY id", params)
     return [d[0] for d in cur.description], cur
 
 
@@ -1129,6 +1163,9 @@ def cmd_export(args) -> int:
 
     from . import api, metrics
 
+    if args.with_outcomes and (not args.output or args.baseline or args.format != "jsonl" or args.register is not None):
+        print("prefixwise: --with-outcomes requires JSONL -o FILE without --baseline or --register", file=sys.stderr)
+        return 2
     if args.register is not None:
         if not args.ledger or args.baseline or args.format != "jsonl" or args.output is not None:
             print("prefixwise: --register requires explicit --ledger and JSONL without --baseline or -o", file=sys.stderr)
@@ -1169,7 +1206,7 @@ def cmd_export(args) -> int:
         filters = dict(f.split("=", 1) for f in args.where)
         where, params = metrics._where(filters, since, None)
     except (ValueError, api.ApiError, OverflowError) as exc:
-        message = "invalid --since or --where filter" if args.register is not None else exc
+        message = "invalid --since or --where filter" if args.register is not None or args.with_outcomes else exc
         print(f"prefixwise: {message}", file=sys.stderr)
         return 2
     if args.register is not None:
@@ -1183,7 +1220,7 @@ def cmd_export(args) -> int:
     else:
         out = sys.stdout
     with led.reader() as conn:
-        names, cur = _export_rows(conn, where, params)
+        names, cur = _export_rows(conn, where, params, with_outcomes=args.with_outcomes)
         writer = csv.writer(out) if args.format == "csv" else None
         if writer:
             writer.writerow(names)
@@ -1729,6 +1766,8 @@ def build_parser() -> argparse.ArgumentParser:
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--success", dest="outcome", action="store_const", const="success", help="the task succeeded")
     g.add_argument("--failure", dest="outcome", action="store_const", const="failure", help="the task failed")
+    p.add_argument("--source", action="append", metavar="{test,ticket,human}",
+                   help="category that supplied the result; never a name or ticket number")
     ledger_opt(p)
     p.set_defaults(func=cmd_task)
 
@@ -1800,6 +1839,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("export", help="raw ledger rows as JSONL or CSV (facts, never prompt text)")
+    p.add_argument("--with-outcomes", action="store_true", help="include current task outcomes and sources for "
+                   "inspect (private JSONL -o FILE; includes IDs)")
     p.add_argument("--baseline", action="store_true",
                    help=f"instead: write ./{BASELINE_FILE} for `prefixwise check` (per model: turns per month, "
                         "eligible turns per month, mean reusable prefix tokens; counts only, no ids or text)")

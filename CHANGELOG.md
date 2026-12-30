@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Task outcomes by source](docs/DATA.md#task-outcome-coverage) (#459). `task` accepts an optional `--source test|ticket|human`. `outcomes` and `inspect` count results without showing IDs. Use `export --with-outcomes -o FILE` for a private snapshot. Writes that conflict with a sourced label are refused.
+
 - [Diagnose a slow agent run offline](README.md#diagnose-a-slow-agent-run-offline-unreleased). `diagnose PATH` (or `diagnose --file PATH`) reads a trace directly without a registry. It reports failed-call occupancy, consecutive tool calls and concentrated output in OTLP exports, even without cache verdicts. Tool names are hidden unless you request `--show-tool-names`. Timing labels use readable units; JSON keeps nanoseconds.
 
 - `outcomes` withholds cost per successful task on an overflowing total, including when SQLite returns NULL instead of infinity. The resolved-subset query also withholds non-finite results.

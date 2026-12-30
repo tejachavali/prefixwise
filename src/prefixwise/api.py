@@ -171,7 +171,10 @@ def post(proxy, path: str, body, org: str | None = None) -> tuple[int, dict]:
         task_id, success = body.get("task_id"), body.get("success")
         if not isinstance(task_id, str) or not task_id or not isinstance(success, bool):
             return 400, _err('expected {"task_id": "<id>", "success": true|false}')
-        proxy.ledger.set_task_outcome(task_id, success)
+        try:
+            proxy.ledger.set_task_outcome(task_id, success)
+        except ValueError:
+            return 409, _err("conflicting task outcome; no change recorded")
         return 200, {"ok": True, "task_id": task_id, "success": success}
     if sub == "/ingest":
         from .records import RecordError

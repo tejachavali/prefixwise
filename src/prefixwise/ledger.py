@@ -35,6 +35,7 @@ from collections import deque
 from dataclasses import astuple, dataclass, fields
 
 SCHEMA_VERSION = 16
+TASK_SOURCES = ("test", "ticket", "human")
 # Seconds the ledger's writer thread waits for another row before it ends (the next row starts it
 # again); the most rows one commit takes; and the most rows queued: past it, `record` commits the
 # queue itself (a disk that stalls slows the caller down, as before the writer, rather than fill memory).
@@ -589,9 +590,11 @@ class Ledger:
             scrubbed = _scrub_claude_code_ids(self._conn, path)
             self._conn.execute(
                 """CREATE TABLE IF NOT EXISTS tasks (
-                    task_id TEXT PRIMARY KEY, success INTEGER NOT NULL, recorded_at REAL
+                    task_id TEXT PRIMARY KEY, success INTEGER NOT NULL, recorded_at REAL, source TEXT
                 )"""
             )
+            if not any(r[1] == "source" for r in self._conn.execute("PRAGMA table_info(tasks)")):
+                self._conn.execute("ALTER TABLE tasks ADD COLUMN source TEXT")
             self._conn.commit()
             if scrubbed:
                 _purge_freed_pages(self._conn, path, scrubbed)
@@ -650,6 +653,8 @@ class Ledger:
         WRITE_QUEUE queued rows it commits the queue itself (`throttle()`) before returning; a caller
         that holds a lock of its own passes throttle=False and calls `throttle()` once it has let go,
         so the commit and the sinks never run under that lock."""
+        if entry.task_success is not None and not isinstance(entry.task_success, bool):
+            raise ValueError("task_success must be a boolean or None")
         at = time.time() if at is None else at
         with self._queue_cv:
             self._queue.append((entry, at))
@@ -832,21 +837,26 @@ class Ledger:
                 self._conn.execute("VACUUM")
             return n
 
-    def _set_task_outcome_locked(self, task_id: str, success: bool) -> None:
-        import time
+    def _set_task_outcome_locked(self, task_id: str, success: bool, source: str | None = None) -> bool:
+        # Check and write atomically across processes. Only two unsourced labels retain the
+        # original retry semantics. A matching legacy label can acquire a source, not lose it.
+        return self._conn.execute(
+            """INSERT INTO tasks (task_id, success, recorded_at, source) VALUES (?,?,?,?)
+               ON CONFLICT(task_id) DO UPDATE SET success=excluded.success, recorded_at=excluded.recorded_at,
+                   source=COALESCE(tasks.source, excluded.source)
+               WHERE (tasks.source IS NULL AND excluded.source IS NULL)
+                  OR (tasks.success = excluded.success AND (tasks.source IS NULL OR excluded.source IS NULL
+                                                           OR tasks.source = excluded.source))""",
+            (task_id, int(success), time.time(), source)).rowcount == 1
 
-        self._conn.execute(
-            """INSERT INTO tasks (task_id, success, recorded_at) VALUES (?,?,?)
-               ON CONFLICT(task_id) DO UPDATE SET success=excluded.success,
-                                                 recorded_at=excluded.recorded_at""",
-            (task_id, int(success), time.time()))
-
-    def set_task_outcome(self, task_id: str, success: bool) -> None:
-        """Resolve a task. Re-recording an outcome overwrites it."""
+    def set_task_outcome(self, task_id: str, success: bool, *, source: str | None = None) -> None:
+        """Resolve a task. A sourced result cannot be replaced by a conflicting label."""
+        if not isinstance(success, bool) or (source is not None and source not in TASK_SOURCES):
+            raise ValueError("expected a boolean outcome and an optional test, ticket or human source")
         self._before_read()
-        with self._lock:
-            self._set_task_outcome_locked(task_id, success)
-            self._conn.commit()
+        with self._lock, self._conn:
+            if not self._set_task_outcome_locked(task_id, success, source):
+                raise ValueError("conflicting task outcome or source; no change recorded")
 
     def task_counts(self) -> dict:
         """Resolved and successful tasks. Defined in prefixwise.metrics."""
