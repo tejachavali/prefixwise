@@ -351,6 +351,61 @@ every row, oldest first, for spreadsheets, notebooks or a warehouse.
 
 For tools that read a Prefixwise ledger or reuse its price table, without its private helpers.
 
+### Reconcile a bill by customer, feature and team (Python v1)
+
+`prefixwise.allocation.reconcile` compares a bill you supply with recorded request costs. It runs locally on an
+open `Ledger`; it does not fetch a bill or change the metrics API. Use a bill covering **all providers and requests
+for one org** in the same interval. For example, a paid failure followed by a retry:
+
+```python
+import json
+from prefixwise import Ledger
+from prefixwise.allocation import reconcile
+from prefixwise.ledger import LedgerEntry
+
+ledger = Ledger()  # in memory
+for request, cost, error in [("first", 0.10, "upstream_dropped"), ("retry", 0.20, None)]:
+    ledger.record(LedgerEntry(session_id="example", agent_id="agent", provider="example", model="example",
+                              cause="none", prompt_tokens=100, cached_tokens=0, avoidable_tokens=0,
+                              avoidable_cost=None, task_id="job", request_id=request, error=error,
+                              org="store", team="support", cost=cost), at=10)
+
+bill = {"org": "store", "since": 10, "until": 20, "currency": "USD", "total": "0.30"}
+assignments = [{"org": "store", "request_id": request, "customer": "shop", "feature": "search"}
+               for request in ("first", "retry")]
+r = reconcile(ledger, org="store", ledger_currency="USD", bill=bill, assignments=assignments)
+assert r["status"] == "match" and r["bill_minus_cost"] == "0"
+assert r["by_customer"]["customer_1"]["total_cost"] == "0.3"
+print(json.dumps(r["observed"]))
+# {"requests": 2, "requests_priced": 2, "requests_unpriced": 0, "priced_cost": "0.3", "total_cost": "0.3"}
+ledger.close()
+```
+
+**Inputs.** `Bill` and `Assignment` are JSON objects with the keys above. `since` is inclusive, `until` exclusive
+(Unix seconds, `recorded_at`). Use a plain nonnegative decimal string for `total`, not a float. Declare the
+ledger unit explicitly: `LedgerEntry.cost` is USD, not cents or avoidable cost. Both currencies must be `USD`;
+the org must be a nonempty [owner label](#auth) and match the bill and assignments. A missing or duplicate
+request ID in the selection, invalid bill, duplicate assignment or assignment outside the selection raises
+`ValueError`. Omit `assignments` or individual rows when labels are unknown; use `null` for one missing dimension.
+The ledger supplies `team`. Customer and feature aren't inferred from session, agent or project names.
+
+**Report JSON.** `schema_version` is `1`. `currency`, `since`, `until` and `bill_total` describe the comparison.
+`observed` and every group in `by_customer`, `by_feature` and `by_team` have the five fields printed above.
+Each breakdown partitions the same spend; don't add the three together. Within each dimension, distinct labels
+get numbered aliases in ledger insertion order, e.g. `team_1`. These are local to the report, not stable IDs.
+Missing or blank labels appear under `unassigned`. Neither the original labels nor request IDs are returned.
+
+- Every distinct request counts once, including priced errors and retries. Task IDs and outcomes don't change spend.
+- `priced_cost` sums only usable prices, or is `null` if none. Missing, negative, nonnumeric or nonfinite costs count
+  as unpriced. An empty selection or any unpriced request leaves `total_cost` unknown (`null`) for the affected
+  totals. The report then has `status: "unknown"` and `bill_minus_cost: null`, even if the subtotal equals the bill.
+- Otherwise `bill_minus_cost` is the signed difference (positive when the bill is larger); `status` is `"match"`
+  for exactly zero or `"mismatch"` otherwise. Money is returned as decimal strings. Sums use the round-trip decimal
+  spelling of each stored SQLite number with no cent rounding. They cannot recover precision lost before storage.
+  A match compares recorded amounts only; it cannot establish complete capture or account for taxes or credits.
+
+### Other Python helpers
+
 **One price rate.** `PriceTable.load().rate(model, kind, prompt_tokens=0, lifetime=None)` gives the USD per 1M
 tokens `model` is billed for one kind of token, by the rules a request's cost uses: an endpoint's or zone's premium
 (`us.anthropic.claude-sonnet-5-5` is 1.1x the global rate), the long-prompt tier when `prompt_tokens`, the whole
