@@ -234,6 +234,11 @@ def _facts(record: dict, cause, legit, prompt, cached, avoidable, detail, eviden
         record["cause"] = None
         if avoidable or legit is not None:
             ok = False
+    # Only measured counts can bound a positive claim. Check after excluding placeholder zeros.
+    if avoidable and (prompt is None or record["cached_tokens"] is None):
+        ok = False
+    if cause == MissCause.MODEL_SWITCH.value and record["legit"] is False:
+        ok = False
     record["invalid"] = not ok
 
 
@@ -523,7 +528,8 @@ def load_bytes(raw: bytes, *, show_tool_names: bool = False) -> dict:
     return _load_bytes(raw, None, MAX_BYTES, MAX_RECORDS, show_tool_names)
 
 
-def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, show_tool_names: bool) -> dict:
+def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, show_tool_names: bool,
+                *, observe_span=None) -> dict:
     expected = f"inspect reads {_FORMATS}" if path is not None else f"Expected {_FORMATS}"
     scope_hint = "inspect one scope at a time" if path is not None else "use one scope at a time"
     text = _decode(raw, path, max_bytes, expected)
@@ -542,6 +548,8 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
                 _need(not ("resourceSpans" in doc and _ROW_KEYS <= doc.keys()),
                       "one document looks like both a ledger row and an OTLP trace")
                 kind = "otlp" if "resourceSpans" in doc else "ledger" if _ROW_KEYS <= doc.keys() else None
+            if observe_span is not None:
+                _need(kind == "otlp", "expected OTLP JSON")
             _need(kind, f"neither a ledger row nor an OTLP trace document. {expected}")
             _need(source in (None, kind), "the file mixes ledger rows and OTLP trace documents")
             source = kind
@@ -566,18 +574,22 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
                     record.update(generation.read_ledger(item))
                 else:
                     # A second span can carry the same verdict even when both span ids are unique.
-                    if "prefixwise.request_id" in attrs:
+                    if observe_span is None and "prefixwise.request_id" in attrs:
                         _request_id(attrs["prefixwise.request_id"], seen, gaps)
                     parent_id = item.get("parentSpanId", "")
                     ids.append((_hex_id(item["traceId"], 32, "trace id") if "traceId" in item else None,
                                 _hex_id(item["spanId"], 16, "span id") if "spanId" in item else None,
                                 "" if parent_id == "" else _hex_id(parent_id, 16, "parent span id")))
-                    record = _span_record(item, attrs, gaps)
-                    if record["operation"] == "execute_tool":
-                        _tool_label(record, attrs.get("gen_ai.tool.name"), tools, show_tool_names)
-                    record.update(generation.read_span(item, attrs))
-                    record.update(groups.read_span(item, attrs))
-                    clocks.append((_span_start(item, record), attrs.get("prefixwise.reply_ns")))
+                    if observe_span is not None:
+                        record = observe_span(item, attrs, gaps)
+                        clocks.append((_span_start(item, record), None))
+                    else:
+                        record = _span_record(item, attrs, gaps)
+                        if record["operation"] == "execute_tool":
+                            _tool_label(record, attrs.get("gen_ai.tool.name"), tools, show_tool_names)
+                        record.update(generation.read_span(item, attrs))
+                        record.update(groups.read_span(item, attrs))
+                        clocks.append((_span_start(item, record), attrs.get("prefixwise.reply_ns")))
                 if record["operation"] == "unknown":
                     gaps["unknown_operation"] += 1
                 records.append(record)
