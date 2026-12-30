@@ -175,6 +175,7 @@ ROUTE_CASES = [
     ("GET", "/api/v1/fixes", None, "read"),
     ("GET", "/api/v1/findings", None, "read"),
     ("GET", "/api/v1/apps", None, "read"),
+    ("GET", "/api/v1/apps/sample/observe", None, "read"),
     ("GET", "/api/v1/prices", None, "read"),
     ("POST", "/api/v1/explain", {"previous": TURN, "current": TURN}, "read"),
     ("POST", "/api/v1/check/scenario", {"name": "x"}, "admin"),

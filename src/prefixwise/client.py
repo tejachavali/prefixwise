@@ -59,3 +59,10 @@ class Client:
     def discover(self) -> dict:
         """List names registered by the server operator; does not read trace contents."""
         return self._request("/apps")
+
+    def observe(self, app: str) -> dict:
+        """Read one registered export's measurements, as in observe --json."""
+        from . import registry
+
+        registry._check_app(app, "app")
+        return self._request(f"/apps/{app}/observe")
