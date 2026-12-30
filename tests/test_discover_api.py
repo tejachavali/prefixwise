@@ -1,11 +1,13 @@
 """HTTP discovery and the CLI must describe exactly the same operator-owned registry."""
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
 
 from prefixwise.cli import main
-from test_auth import PLUGIN, TOKENS, Server, acme, admin, plugin_env, scoped_keys
+from test_auth import (PLUGIN, TOKENS, Server, acme, admin, key, plugin_env, run_briefly, scoped_keys,
+                       until, write_keys)
 
 
 APPS = '/api/v1/apps'
@@ -65,6 +67,75 @@ def test_registry_requires_auth_and_rejects_org_bound_keys(tmp_path, monkeypatch
         assert acme(server, 'GET', APPS)[0] == 403
         status, payload, _ = admin(server, 'GET', APPS)
         assert status == 503 and missing.name not in str(payload)
+    finally:
+        server.stop()
+
+
+@pytest.mark.parametrize('options, message', [
+    ([], '--registry'),
+    (['--allow-unauthenticated'], '--registry'),
+    (['--keys-file', 'missing.json'], '--keys-file'),
+    (['--auth-plugin', 'fake_authenticator:broken'], '--auth-plugin'),
+])
+def test_rejected_registry_start_creates_no_ledger_or_lock(tmp_path, options, message):
+    code, output = run_briefly(tmp_path, 'serve', '--mock', '--port', '0', '--registry', '.', *options)
+    assert code != 0 and message in output
+    assert not list(tmp_path.iterdir())
+
+
+def test_registry_refusal_preserves_a_legacy_ledger(tmp_path):
+    from prefixwise.proxy import serve
+    path = tmp_path / 'old.db'
+    db = sqlite3.connect(path)
+    db.execute('''CREATE TABLE entries (id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT, agent_id TEXT, provider TEXT, model TEXT, cause TEXT, legit INTEGER,
+        prompt_tokens INTEGER, cached_tokens INTEGER, avoidable_tokens INTEGER,
+        avoidable_cost REAL, task_success INTEGER, native_reason TEXT, classifier_version TEXT)''')
+    db.execute("INSERT INTO entries (session_id, cause, prompt_tokens) VALUES ('sample', 'none', 10)")
+    db.commit()
+    db.close()
+    before = path.read_bytes()
+    with pytest.raises(SystemExit, match='--registry'):
+        serve(port=0, registry=str(tmp_path), ledger_path=str(path), mock=True, allow_unauthenticated=True)
+    assert path.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_registry_requires_auth_before_engine_detection(tmp_path, monkeypatch):
+    from prefixwise import cli
+    monkeypatch.setattr(cli, '_detect_engine', lambda *a, **kw: pytest.fail('unexpected engine probe'))
+    with pytest.raises(SystemExit, match='--registry'):
+        main(['serve', '--registry', str(tmp_path), '--upstream', 'http://127.0.0.1:1', '--port', '0'])
+
+
+def test_registry_key_file_refresh(tmp_path):
+    root = tmp_path / 'exports'
+    root.mkdir()
+    keys = scoped_keys(tmp_path)
+    server = Server(tmp_path, '--registry', str(root), env={'PREFIXWISE_KEYS_FILE': str(keys)})
+    try:
+        assert server.request('GET', APPS, token=TOKENS['read'])[0] == 200
+        write_keys(keys, [key('replacement', 'pwk_test-new', ['read'])])
+        assert until(lambda: server.request('GET', APPS, token='pwk_test-new')[0] == 200)
+        assert server.request('GET', APPS, token=TOKENS['read'])[0] == 401
+    finally:
+        server.stop()
+
+
+def test_registry_plugin_loaded_once_and_legacy_token_still_works(tmp_path):
+    root = tmp_path / 'exports'
+    root.mkdir()
+    (tmp_path / 'once.py').write_text('''from fake_authenticator import from_env
+
+def create():
+    with open('loaded', 'x'):
+        return from_env()
+''')
+    server = Server(tmp_path, '--registry', str(root), '--auth-plugin', 'once:create',
+                    env=plugin_env(PREFIXWISE_AUTH_TOKEN='local-test'))
+    try:
+        assert admin(server, 'GET', APPS)[:2] == (200, {'apps': []})
+        assert server.request('GET', APPS, token='local-test')[:2] == (200, {'apps': []})
     finally:
         server.stop()
 

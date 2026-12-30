@@ -4113,6 +4113,33 @@ def _auth_summary(chain, keys_file: str | None, unix_socket: str | None) -> str:
     return f"none: the socket file's permissions ({unix_socket})" if unix_socket else "none"
 
 
+def _server_auth(keys_file: str | None, auth_plugins: list[str] | None, auth_token: str | None = None,
+                 *, require_registry_auth: bool = False) -> auth.Chain:
+    """Load the server's authenticators once, before any registry-enabled startup touches the ledger."""
+    plugins = []
+    for name in auth_plugins or ():
+        try:
+            plugins.append(auth.load_plugin(name))
+        except auth.PluginError as exc:
+            raise SystemExit(f"prefixwise: --auth-plugin {name}: could not load it ({exc})") from None
+    keys_file = keys_file or os.environ.get("PREFIXWISE_KEYS_FILE") or None
+    keys = None
+    if keys_file:
+        from .keyfile import KeyFile, KeyFileError
+        try:
+            keys = KeyFile(keys_file)
+        except KeyFileError as exc:
+            raise SystemExit(f"prefixwise: --keys-file: {exc}") from None
+        warning = keys.mode_warning()
+        if warning:
+            print(f"prefixwise: {warning}", file=sys.stderr, flush=True)
+    chain = auth.Chain(plugins=plugins, keys=keys)
+    chain.set_legacy(auth_token or os.environ.get("PREFIXWISE_AUTH_TOKEN") or None)
+    if require_registry_auth and not chain.configured:
+        raise SystemExit("prefixwise: --registry requires --keys-file, --auth-plugin or PREFIXWISE_AUTH_TOKEN")
+    return chain
+
+
 def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None = None,
           upstream_url: str | None = None, mock: bool | None = None, quiet: bool = False,
           fixes: str | list[str] | None = None, auth_token: str | None = None,
@@ -4123,7 +4150,7 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
           sinks: list[str] | None = None, intake_workers: int | str = 1, keys_file: str | None = None,
           auth_plugins: list[str] | None = None, tls_cert: str | None = None, tls_key: str | None = None,
           tls_client_ca: str | None = None, unix_socket: str | None = None, unix_socket_mode: int = 0o600,
-          registry: str | None = None):
+          registry: str | None = None, _registry_auth: auth.Chain | None = None):
     """Run the proxy until interrupted. Settings fall back to PREFIXWISE_* env vars.
     collect_only: `prefixwise collect`, a collector with no upstream; with log_url it also reads the
     record log's partitions (log_partitions: '0-7'; default all). ready: called with the bound port
@@ -4132,6 +4159,9 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
     $PREFIXWISE_KEYS_FILE) and auth_token ($PREFIXWISE_AUTH_TOKEN), tried in that order. tls_cert / tls_key serve
     TLS; tls_client_ca also requires client certificates. unix_socket: listen there (mode unix_socket_mode)
     instead of on host:port."""
+    # The CLI must perform this same check before its engine probe. Direct callers enter here.
+    if registry is not None and (_registry_auth is None or not _registry_auth.configured):
+        _registry_auth = _server_auth(keys_file, auth_plugins, auth_token, require_registry_auth=True)
     hmac_key = os.environ.get("PREFIXWISE_HMAC_KEY")
     ledger_path = ledger_path or os.environ.get("PREFIXWISE_LEDGER_PATH", ":memory:")
     # mock stays None when not asked for, so the proxy's own default applies: mock when no upstream is set.
@@ -4164,25 +4194,9 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
         # Prefixwise is the application here: it sets up the exporter
         from .otel import install_provider
         otel_where = install_provider()
-    plugins = []
-    for name in auth_plugins or ():
-        try:
-            plugins.append(auth.load_plugin(name))
-        except auth.PluginError as exc:
-            raise SystemExit(f"prefixwise: --auth-plugin {name}: could not load it ({exc})") from None
-    keys_file = keys_file or os.environ.get("PREFIXWISE_KEYS_FILE") or None
-    keys = None
-    if keys_file:
-        from .keyfile import KeyFile, KeyFileError
-        try:
-            keys = KeyFile(keys_file)
-        except KeyFileError as exc:
-            raise SystemExit(f"prefixwise: --keys-file: {exc}") from None
-        warning = keys.mode_warning()
-        if warning:
-            print(f"prefixwise: {warning}", file=sys.stderr, flush=True)
-    proxy.auth = auth.Chain(plugins=plugins, keys=keys)
-    proxy.auth_token = auth_token or os.environ.get("PREFIXWISE_AUTH_TOKEN") or None
+    proxy.auth = _registry_auth or _server_auth(keys_file, auth_plugins, auth_token)
+    keys = proxy.auth.keys
+    keys_file = keys.path if keys is not None else None
     if (tls_key or tls_client_ca) and not tls_cert:
         raise SystemExit("prefixwise: --tls-key and --tls-client-ca need --tls-cert")
     if unix_socket and tls_cert:
@@ -4190,8 +4204,6 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
     if not 0 <= unix_socket_mode <= 0o777:
         raise SystemExit(f"prefixwise: --unix-socket-mode {unix_socket_mode:o} is not a file mode (0 to 777)")
     authed = proxy.auth.configured
-    if registry is not None and not authed:
-        raise SystemExit("prefixwise: --registry requires --keys-file, --auth-plugin or PREFIXWISE_AUTH_TOKEN")
     exposed = not unix_socket and not _is_loopback(host)
     if exposed and collect_only and not authed and not allow_unauthenticated:
         # Anyone who can reach the port could write rows into the fleet's ledger.

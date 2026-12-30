@@ -143,8 +143,12 @@ def _listen_local(proxy, port: int):
 
 
 def cmd_serve(args) -> int:
-    from .proxy import serve
+    from .proxy import _server_auth, serve
 
+    server_options = _auth_args(args)
+    if getattr(args, "registry", None) is not None:
+        # A rejected registry must not contact the upstream, even to detect its engine.
+        server_options["_registry_auth"] = _server_auth(args.keys_file, args.auth_plugin, require_registry_auth=True)
     _pass_headers(args)
 
     ledger = args.ledger or os.environ.get("PREFIXWISE_LEDGER_PATH") or DEFAULT_LEDGER
@@ -172,7 +176,7 @@ def cmd_serve(args) -> int:
               fixes=_fixes(args), allow_unauthenticated=args.allow_unauthenticated,
               prices=args.prices, engine=engine, kv_events=kv_events,
               full_attention=args.full_attention, otel=args.otel, collector_url=args.collector, sinks=args.sink,
-              **_auth_args(args))
+              **server_options)
     except (ValueError, OSError, OverflowError) as exc:  # unknown --fix, --engine, --otel, --sink; a bad port
         sys.exit(f"prefixwise: {_listen_error(exc, args.host, args.port)}")
     return 0

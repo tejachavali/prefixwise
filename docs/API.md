@@ -54,7 +54,9 @@ When finished, stop the example server in its original shell with `kill "$server
 The directory is selected only at startup via `serve --registry DIR`. The offline CLI's
 `PREFIXWISE_REGISTRY` does **not** expose it. Use a dedicated directory with non-sensitive app names.
 An unbound `read` or `admin` credential is required; an org-bound key cannot list a shared registry.
-`--allow-unauthenticated` does not override this requirement. No query parameters are accepted (400).
+If no authenticator is configured, or a key file or plugin fails to load, `serve --registry` stops
+before probing the upstream or opening the ledger. `--allow-unauthenticated` does not override this
+requirement. No query parameters are accepted (400).
 Disabled registries return 404; inaccessible or over-limit registries (more than 256 entries) return 503.
 The Python client takes a server origin, uses HTTPS except on loopback and follows no redirects. HTTP
 errors raise `prefixwise.client.ClientError` with `.status`. Network errors propagate to the caller.
