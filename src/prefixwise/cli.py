@@ -1492,6 +1492,19 @@ def cmd_inspect(args) -> int:
     return 0
 
 
+def cmd_filter_trace(args) -> int:
+    from . import trace_filter
+    from .trace_file import TraceFileError
+
+    try:
+        trace_filter.register(args.path, args.registry, args.app)
+    except TraceFileError as exc:
+        print(f"prefixwise: {exc}", file=sys.stderr)
+        return 2
+    print("Saved a structural copy. Timing and call patterns remain; it is not anonymous.")
+    return 0
+
+
 def _registry_root(args):
     from . import registry
 
@@ -1888,6 +1901,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-records", type=int, metavar="N", help="refuse a file with more rows or spans (default 20000)")
     p.set_defaults(func=cmd_inspect)
 
+    p = sub.add_parser("filter-trace", help="save a structural copy of a trace in a local registry",
+                       allow_abbrev=False, description="Keep call structure, relative timing, status and counts. "
+                       "Drop text and names, replace ids. The result is not anonymous. Nothing is sent.")
+    p.add_argument("path", metavar="PATH", help="finished OTLP JSON or ledger JSON Lines export")
+    p.add_argument("--registry", required=True, metavar="DIR", help="existing local registry you control")
+    p.add_argument("--app", required=True, metavar="NEW", help="new name for DIR/NEW/trace.jsonl")
+    p.set_defaults(func=cmd_filter_trace)
+
     for name, help_text in (
         ("discover", "list named exports in a local registry"),
         ("describe", "show the source, layers and operations in a named export"),
@@ -1922,7 +1943,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 # The order `prefixwise --help` lists the commands in: what a new user reaches for first, the
 # collector (for a fleet) last. A command missing from here keeps its place after these.
-COMMAND_ORDER = ("demo", "run", "import", "serve", "report", "fixes", "check", "explain", "inspect",
+COMMAND_ORDER = ("demo", "run", "import", "serve", "report", "fixes", "check", "explain", "inspect", "filter-trace",
                  "discover", "describe", "doctor", "observe", "diagnose", "optimize", "prices", "request",
                  "export", "task", "outcomes", "prune", "collect", "keys")
 

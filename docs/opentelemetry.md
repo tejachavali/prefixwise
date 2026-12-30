@@ -192,6 +192,57 @@ The report says `file` instead of the path (`"app": "file"` in `--json`). `PREFI
 use `--app` and `--registry` only for named exports. In Python, `prefixwise.registry.diagnose_file(path)`
 returns the same dict as `--json`.
 
+## Save a structural copy
+
+For a **single scope** of OTLP JSON or Prefixwise ledger JSON Lines, filter the export in memory before
+saving it. `filter_bytes` returns new bytes in the same format or raises `TraceFileError` without quoting
+input values. It does not open files, send data or retain a copy for later use.
+
+```python
+from prefixwise.trace_filter import filter_bytes
+
+structural_export = filter_bytes(export_bytes)  # save only the result, not export_bytes
+```
+
+For a file you already have, `prefixwise filter-trace PATH --registry DIR --app NEW` registers only the
+finished structural copy. Both options are required. The source file remains unchanged. This does not
+change proxy, collector, `export --register` or upstream storage behavior. Try the synthetic example:
+
+```sh
+work=$(mktemp -d)
+mkdir -m 700 "$work/registry"
+python examples/agent_trace.py > "$work/source.jsonl"
+prefixwise filter-trace "$work/source.jsonl" --registry "$work/registry" --app sample
+prefixwise diagnose --registry "$work/registry" --app sample
+```
+
+The six failed tool calls still occupy 180 of 399 seconds. Their name is gone, even with `--show-tool-names`.
+
+- OTLP keeps local trace, span and parent links, recognized operations, failure status, dropped-attribute
+  counts, durations, relative start and valid reply offsets, recognized token counts and normalized cache
+  verdicts. A `PREFIXWISE_OTEL=cause` call without a verdict keeps an empty `prefixwise.provider`
+  attribute to mark the call type, not a provider name or an invented verdict. Each trace starts at
+  **1 ns**, not wall time. Tools are numbered within each trace.
+- Ledger rows keep local request numbers, known edge and API categories, status, failure, positive measured
+  latency, token counts and normalized verdicts. Missing counts stay absent or `null`; measured zeroes stay zero.
+- Both formats omit personal labels, original identifiers, names, models, hashes, messages, tool arguments
+  and results, events and other unlisted fields. This loses provider-only labels, exact-input comparisons,
+  prices, secondary causes, embedding grades, CPU and generation timings. Do not merge, replay or re-ingest
+  the copy. **Not anonymous:** counts, timing and call patterns can identify a run or encode sensitive values.
+- The [reader limits](#reading-a-trace-file-prefixwise-inspect) apply to input and output (8 MiB and 20,000
+  records each). Inconsistent scope labels, ambiguous identities, contradictory verdicts, invalid
+  core counts and malformed span clocks are refused. Unlabelled tenant boundaries cannot be detected.
+  Use trusted local directories and a new non-sensitive name. The [registry rules](#named-exports) apply:
+  private app directory (0700), owner-only file (0600), no replacement. Protect the copy too.
+
+**What survives diagnosis?** In the [paired synthetic tests](../tests/test_trace_filter.py), `diagnose`
+reported failures in 4/4 failure cases before and after, and made no alerts on eight healthy cases,
+including four permitted repeat calls. The failed record positions also matched. `diagnose` did not flag
+wrong amounts in either view. A separate test-only check found 4/4 wrong amounts from the original tool
+arguments and had to abstain on all four copies. A matching-input finding also disappeared when its hashes
+were removed. Ledger cache reviews matched on both a planted miss and a healthy row; pricing and generation
+measurements disappeared. These are constructed examples, not estimates of accuracy or privacy.
+
 ## Named exports
 
 To review the same workload more than once, give its export a name. An app here is **one saved file**,

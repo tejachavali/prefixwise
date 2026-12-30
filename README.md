@@ -41,6 +41,8 @@ All six tool calls failed. They occupied 180 of the run's 399 seconds (45.1%). T
 
 Already have a trace? Run `prefixwise diagnose --file PATH` on [OTLP JSON or a Prefixwise ledger export](docs/opentelemetry.md#diagnose-a-trace-file). No registry or renaming needed. Tool names stay hidden unless you add `--show-tool-names`.
 
+Need a local copy without names, original ids or text? [Filter the export in memory or use `prefixwise filter-trace`](docs/opentelemetry.md#save-a-structural-copy). The copy retains timing and call patterns and is not anonymous.
+
 ### Start from what you have
 
 | You have | Run |

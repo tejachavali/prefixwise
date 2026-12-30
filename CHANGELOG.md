@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [`prefixwise filter-trace` and `trace_filter.filter_bytes`](docs/opentelemetry.md#save-a-structural-copy) build a structural copy of an OTLP or ledger export before saving. The copy omits original names, ids and text but is not anonymous.
+
 - [Observe a registered export](docs/API.md#get-apiv1appsappobserve) with `Client.observe(app)` or HTTP. Both return the measurements from `observe --json` without recommendations.
 
 - [List registered exports](docs/API.md#get-apiv1apps) from Python or HTTP. `serve --registry DIR` is opt-in and requires authentication.
