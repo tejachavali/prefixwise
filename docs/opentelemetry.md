@@ -130,7 +130,7 @@ Cache review: REVIEW
 
 A link is a span's direct parent, found by trace id and span id, in any order and across batches. Nothing is
 joined by time, name, model or session. A ledger row has no parent link, so a ledger shows calls and not how they
-connect. A layer that is "not seen" is one this file does not show; today no file shows `engine`. Under "Gaps" it
+connect. A layer that is "not seen" is one this file does not show; `inspect` does not assign `engine`. Under "Gaps" it
 lists what the file cannot show: parents that are not in the file, repeated ids, loops, a trace with more than one
 root, rows without a request id, spans whose exporter dropped attributes.
 
@@ -182,6 +182,47 @@ with a `count`), `layers_seen`, `layers_not_seen` and `gaps`. `review` has `stat
 read, how many had a verdict, and how many were left out, by why), `findings` and `notes`. Each finding carries
 `support` (`review` or `observe`), so a consumer can tell a cause Prefixwise named from a bare count. From Python:
 `prefixwise.trace_file.inspect_file(path)` returns the same dict and raises `TraceFileError` for a file it refuses.
+
+## Application map (Python v1)
+
+Use `application_map(raw: bytes) -> ApplicationMap` to see individual spans and their direct parents rather
+than `inspect`'s grouped graph. Supply one trusted, single-scope OTLP JSON or JSON Lines export in memory.
+The same organization checks and default limits as `inspect` apply; invalid input, including a ledger, raises
+`prefixwise.trace_file.TraceFileError`. No files, services or devices are queried.
+
+```python
+import json
+from prefixwise.application_map import application_map
+
+call = {"traceId": "1" * 32, "spanId": "2" * 16, "attributes": [
+    {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
+    {"key": "gen_ai.request.max_tokens", "value": {"intValue": "512"}},
+]}
+export = {"resourceSpans": [{"scopeSpans": [{"spans": [call]}]}]}
+result = application_map(json.dumps(export).encode())
+assert result["nodes"][0]["max_tokens"] == 512
+assert result["layers"]["model"] == ["span 1"]
+assert result["layers"]["engine"] is None  # unknown, not evidence of no engine
+```
+
+The JSON result has `version: "v1"`, `nodes`, `layers` and `gaps`. `null` means unknown or not applicable.
+
+- `nodes` has one entry per span in export order, including failures and disconnected spans. `alias` and
+  `parent` are local span aliases; a null parent means root **or** unjoined. `gaps` counts `inspect`'s gaps
+  by code, including missing parents, duplicate IDs and dropped attributes. Links are not network routes,
+  and nested spans can describe the same call. `duration_ns` is elapsed span time from valid clocks.
+- `operation` is a recognized `gen_ai.operation.name`. `layers` indexes span aliases by `model` (chat,
+  generate_content, text_completion, embeddings), `tool` (execute_tool), `retrieval`, `provider`, `gateway`,
+  `engine` and `accelerator`. A span can occur in several lists. `provider` uses only known API names such as
+  `openai` from `gen_ai.provider.name` or legacy `gen_ai.system`; conflicting values are unknown. This does
+  not identify the serving backend.
+- To identify infrastructure, your instrumentation can set a **span** string attribute `prefixwise.layer`
+  to exactly `gateway`, `engine` or `accelerator`. This optional map convention is not an automatic detection
+  or an attribute emitted by the standard Prefixwise exporter. Names, endpoints and metrics never establish it.
+- `model` and `tool` are aliases for equal request model and tool names within this result only. On generation
+  spans `max_tokens` reads `gen_ai.request.max_tokens` (positive 32-bit signed integer, canonical decimal or
+  JSON integer in `intValue`); `stream` reads only an explicit `gen_ai.request.stream` boolean. These are
+  request settings, not output counts or evidence that an option took effect.
 
 ## Diagnose a trace file
 
