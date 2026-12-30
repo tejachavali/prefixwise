@@ -6,6 +6,7 @@ route needs one scope (prefixwise.auth.ROUTES). Responses are JSON; errors are
 {"error": {"message": ...}} with a 4xx or 5xx.
 
     GET  /api/v1/apps                          names registered with this server (opt-in)
+    GET  /api/v1/apps/{app}/observe            measurements for one registered export
     GET  /api/v1/metrics                       the catalog: metrics, dimensions, filters
     GET  /api/v1/summary                       every metric, whole ledger or a window
     GET  /api/v1/breakdown?by=cause            metrics per group
@@ -98,7 +99,25 @@ def _apps(proxy, sub, query, org):
             return 200, {"apps": registry.discover(proxy.registry)}
         except registry.TraceFileError:
             return 503, _err("trace registry unavailable")
+    parts = sub.split("/")
+    if len(parts) == 4 and parts[3] == "observe":
+        return _named_app(proxy.registry, parts[2], "observe")
     return 404, _err("unknown trace endpoint")
+
+
+def _named_app(root, app, view):
+    from . import registry
+
+    try:
+        registry._check_app(app, "app")
+    except registry.TraceFileError:
+        return 400, _err("invalid app name")
+    try:
+        return 200, registry.app_report(root, app, view)
+    except registry.AppNotFound:
+        return 404, _err("app not registered")
+    except registry.TraceFileError:
+        return 422, _err("cannot read registered trace")
 
 
 def get(proxy, path: str, query: str, org: str | None = None) -> tuple[int, dict]:
@@ -116,6 +135,7 @@ def get(proxy, path: str, query: str, org: str | None = None) -> tuple[int, dict
             endpoints = [PREFIX + e for e in ENDPOINTS]
             if proxy.registry is not None and proxy.auth.configured and org is None:
                 endpoints.append(APPS)
+                endpoints.append(APPS + "/<app>/observe")
             return 200, {"version": VERSION, "endpoints": endpoints}
         if sub == "/metrics":
             return 200, {"version": VERSION, "metrics": metrics.catalog(),

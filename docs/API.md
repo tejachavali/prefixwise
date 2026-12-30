@@ -62,6 +62,38 @@ The Python client takes a server origin, uses HTTPS except on loopback and follo
 errors raise `prefixwise.client.ClientError` with `.status`. Network errors propagate to the caller.
 See [OpenAPI for trace exports](openapi/traces.json) for the machine-readable contract.
 
+### `GET /api/v1/apps/{app}/observe`
+
+Read measurements for one [named export](opentelemetry.md#named-exports) in the server's registry.
+Use the same unbound `read` or `admin` credential as for discovery. The report is the JSON object from
+`prefixwise observe --app NAME --json`, not a query against the running proxy's ledger. This works
+on an edge with a remote collector too. It gives no diagnostic findings or recommendations.
+
+For example, use a private source checkout as the test directory in the discovery example above.
+With that server running, publish a finished synthetic OTLP export under a new name:
+
+```sh
+mkdir -m 700 traces/checkout &&
+  python examples/agent_trace.py > traces/checkout/.pending &&
+  mv traces/checkout/.pending traces/checkout/trace.jsonl
+prefixwise observe --registry traces --app checkout --json
+curl -H "X-Prefixwise-Token: $PREFIXWISE_AUTH_TOKEN" http://127.0.0.1:8080/api/v1/apps/checkout/observe
+```
+
+```python
+report = client.observe("checkout")
+print(report["workload"]["records"], report["workload"]["failed"])  # 9 6
+```
+
+`app`, `source` and `graph` describe the export. `workload`, `execution`, `latency` (nanoseconds)
+and `observations` summarize recorded operations. `requests.read` counts calls considered for cache
+review, `requests.judged` those with verdicts. `usage.measured` counts calls with paired input and
+cached token counts. When none qualify, the three token totals are `null`, not zero.
+
+Use a single name matching `[a-z][a-z0-9-]{0,62}`. Invalid names and query parameters return 400.
+There is no file path or GPU CSV option. A disabled registry or missing app returns 404. An unreadable,
+incomplete or malformed export returns 422. Discovery checks the layout, not the contents.
+
 ### `GET /api/v1/metrics`
 The catalog: every metric's `name`, `unit`, `kind` (sum, ratio, percentile, task) and
 `description`, plus the `dimensions` you can group by and the `filters` you can apply.
@@ -224,6 +256,7 @@ to the provider may not hold a backslash (raw or `%5C`), an encoded slash (`%2F`
 | `GET /api/v1/fixes` | read | refuse |
 | `GET /api/v1/findings` | read | refuse |
 | `GET /api/v1/apps` | read | refuse |
+| `GET /api/v1/apps/{id}/observe` | read | refuse |
 | `GET /api/v1/*` | read | refuse |
 | `POST /api/v1/explain` | read | none |
 | `POST /api/v1/ingest` | ingest | bind |
