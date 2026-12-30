@@ -1,13 +1,14 @@
 # Prefixwise API (v1)
 
-`prefixwise serve` serves the API next to the proxy, under `/api/v1`. Every number comes from
-`prefixwise.metrics`, the same definitions `prefixwise report` uses, so the CLI and the API
-cannot disagree. Why it is built this way: [DATA.md](DATA.md).
+`prefixwise serve` serves the API next to the proxy, under `/api/v1`. Ledger metrics share the
+same definitions as `prefixwise report`; registered exports use the same readers as the offline
+CLI. See [DATA.md](DATA.md).
 
 - **Auth:** with a key file, an auth plugin or `PREFIXWISE_AUTH_TOKEN` configured, send a key in
-  `X-Prefixwise-Token` (or `Authorization: Bearer`). Each route needs one scope. Without any of them, the API is
-  open to whoever can reach the port (localhost by default). See [Auth](#auth).
-- **Errors:** a 4xx with `{"error": {"message": "..."}}`. Unknown metrics, dimensions and
+  `X-Prefixwise-Token` (or `Authorization: Bearer`). Without authentication the API is normally open
+  to anyone who can reach the port (localhost by default). Trace export routes require authentication
+  even on localhost. See [Auth](#auth).
+- **Errors:** 4xx or 5xx with `{"error": {"message": "..."}}`. Unknown metrics, dimensions and
   filters are 400s that name the valid ones.
 - **Privacy:** no endpoint returns prompt text or block hashes; rows hold counts, causes,
   timings and your own labels.
@@ -23,6 +24,43 @@ cannot disagree. Why it is built this way: [DATA.md](DATA.md).
 | `cause`, `session`, `agent`, `model`, `provider`, `task`, `api`, `status`, `error`, `detail`, `team`, `org`, `project`, `edge` | equality filters |
 
 ## Endpoints
+
+### `GET /api/v1/apps`
+
+List the server's registered trace exports, just like `prefixwise discover --json`. Names are sorted.
+A name means a single regular `trace.jsonl` is registered, **not** that its contents were validated.
+This does not scan your machine, run an application or read the ledger.
+
+```sh
+# In a private test directory, using the same exported token in both terminals:
+export PREFIXWISE_AUTH_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+mkdir -p traces
+prefixwise serve --mock --registry traces &
+server=$!  # wait for the startup banner, then use the same shell:
+curl -H "X-Prefixwise-Token: $PREFIXWISE_AUTH_TOKEN" http://127.0.0.1:8080/api/v1/apps
+# {"apps": []}
+```
+
+```python
+import os
+from prefixwise.client import Client
+
+client = Client("http://127.0.0.1:8080", token=os.environ["PREFIXWISE_AUTH_TOKEN"])
+print(client.discover()["apps"])
+```
+
+When finished, stop the example server in its original shell with `kill "$server"`.
+
+The directory is selected only at startup via `serve --registry DIR`. The offline CLI's
+`PREFIXWISE_REGISTRY` does **not** expose it. Use a dedicated directory with non-sensitive app names.
+An unbound `read` or `admin` credential is required; an org-bound key cannot list a shared registry.
+If no authenticator is configured, or a key file or plugin fails to load, `serve --registry` stops
+before probing the upstream or opening the ledger. `--allow-unauthenticated` does not override this
+requirement. No query parameters are accepted (400).
+Disabled registries return 404; inaccessible or over-limit registries (more than 256 entries) return 503.
+The Python client takes a server origin, uses HTTPS except on loopback and follows no redirects. HTTP
+errors raise `prefixwise.client.ClientError` with `.status`. Network errors propagate to the caller.
+See [OpenAPI for trace exports](openapi/traces.json) for the machine-readable contract.
 
 ### `GET /api/v1/metrics`
 The catalog: every metric's `name`, `unit`, `kind` (sum, ratio, percentile, task) and
@@ -185,6 +223,7 @@ to the provider may not hold a backslash (raw or `%5C`), an encoded slash (`%2F`
 | `GET /api/v1/sessions/{id}/turns` | read | filter |
 | `GET /api/v1/fixes` | read | refuse |
 | `GET /api/v1/findings` | read | refuse |
+| `GET /api/v1/apps` | read | refuse |
 | `GET /api/v1/*` | read | refuse |
 | `POST /api/v1/explain` | read | none |
 | `POST /api/v1/ingest` | ingest | bind |

@@ -143,8 +143,12 @@ def _listen_local(proxy, port: int):
 
 
 def cmd_serve(args) -> int:
-    from .proxy import serve
+    from .proxy import _server_auth, serve
 
+    server_options = _auth_args(args)
+    if getattr(args, "registry", None) is not None:
+        # A rejected registry must not contact the upstream, even to detect its engine.
+        server_options["_registry_auth"] = _server_auth(args.keys_file, args.auth_plugin, require_registry_auth=True)
     _pass_headers(args)
 
     ledger = args.ledger or os.environ.get("PREFIXWISE_LEDGER_PATH") or DEFAULT_LEDGER
@@ -167,12 +171,12 @@ def cmd_serve(args) -> int:
     for line in lines:
         print(line, file=sys.stderr, flush=True)
     try:
-        serve(host=args.host, port=args.port, ledger_path=ledger,
+        serve(host=args.host, port=args.port, ledger_path=ledger, registry=getattr(args, "registry", None),
               upstream_url=args.upstream, mock=True if args.mock else None,
               fixes=_fixes(args), allow_unauthenticated=args.allow_unauthenticated,
               prices=args.prices, engine=engine, kv_events=kv_events,
               full_attention=args.full_attention, otel=args.otel, collector_url=args.collector, sinks=args.sink,
-              **_auth_args(args))
+              **server_options)
     except (ValueError, OSError, OverflowError) as exc:  # unknown --fix, --engine, --otel, --sink; a bad port
         sys.exit(f"prefixwise: {_listen_error(exc, args.host, args.port)}")
     return 0
@@ -1591,6 +1595,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_collect)
 
     p = sub.add_parser("serve", help="run the proxy")
+    p.add_argument("--registry", metavar="DIR", help="expose named trace exports to authenticated, "
+                   "unbound readers of this server (off by default)")
     p.add_argument("--host", default=os.environ.get("PREFIXWISE_HOST", "127.0.0.1"),
                    help="address to listen on (default: $PREFIXWISE_HOST or 127.0.0.1). Beyond localhost, set "
                         "--keys-file or PREFIXWISE_AUTH_TOKEN: without one, anyone who can reach the port can use the "

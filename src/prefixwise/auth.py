@@ -217,6 +217,7 @@ ROUTES: tuple[tuple[str, str, str | None, str], ...] = (
     ("GET", API + "/sessions/{id}/turns", "read", "filter"),
     ("GET", API + "/fixes", "read", "refuse"),
     ("GET", API + "/findings", "read", "refuse"),
+    ("GET", API + "/apps", "read", "refuse"),
     ("GET", API + "/*", "read", "refuse"),
     ("POST", API + "/explain", "read", "none"),
     ("POST", API + "/ingest", "ingest", "bind"),
