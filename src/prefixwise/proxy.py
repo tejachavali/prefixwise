@@ -1013,7 +1013,8 @@ class PrefixwiseProxy:
                  upstreams: dict[str, str] | None = None, full_attention: bool | None = None,
                  otel: bool | str | None = None, collector_url: str | None = None,
                  collector_token: str | None = None, azure_deployments: str | None = None,
-                 collector: Collector | None = None):
+                 collector: Collector | None = None, registry: str | None = None):
+        self.registry = registry
         # The control plane (prefixwise.collector): classification, pricing, the ledger and all
         # conversation state. In this process the edge below calls it directly; with a collector
         # elsewhere (PREFIXWISE_COLLECTOR), records are sent to it and this process keeps no ledger.
@@ -3768,16 +3769,19 @@ def make_handler(proxy: PrefixwiseProxy):
                 ev = proxy.engine_events
                 return self._json(200, {"engine": proxy.engine,
                                         "kv_events": ev.snapshot() if ev else None})
-            if path.startswith(api.PREFIX + "/") or path == api.PREFIX or path == "/ledger" \
-                    or path.startswith("/requests/"):
+            apps = path == api.APPS or path.startswith(api.APPS + "/")
+            is_api = path.startswith(api.PREFIX + "/") or path == api.PREFIX
+            if not apps and (is_api or path == "/ledger" or path.startswith("/requests/")):
                 if self._no_ledger_here():
                     return
-            if path.startswith(api.PREFIX + "/") or path == api.PREFIX:
+            if is_api:
+                headers = {"Cache-Control": "no-store"} if apps else None
                 try:
-                    return self._json(*api.get(proxy, path, query, org=self._org))
+                    return self._json(*api.get(proxy, path, query, org=self._org), headers)
                 except Exception as exc:  # never drop the connection; never echo internals
-                    print(f"prefixwise: internal error on {path}: {type(exc).__name__}", file=sys.stderr)
-                    return self._json(500, _error(500, "internal error in the Prefixwise API"))
+                    route_name = api.APPS if apps else path
+                    print(f"prefixwise: internal error on {route_name}: {type(exc).__name__}", file=sys.stderr)
+                    return self._json(500, _error(500, "internal error in the Prefixwise API"), headers)
             if path == "/ledger":
                 return self._json(200, json.loads(proxy.ledger.to_json()))
             if path.startswith("/requests/"):
@@ -4118,7 +4122,8 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
           ready=None, log_url: str | None = None, log_partitions: str | None = None,
           sinks: list[str] | None = None, intake_workers: int | str = 1, keys_file: str | None = None,
           auth_plugins: list[str] | None = None, tls_cert: str | None = None, tls_key: str | None = None,
-          tls_client_ca: str | None = None, unix_socket: str | None = None, unix_socket_mode: int = 0o600):
+          tls_client_ca: str | None = None, unix_socket: str | None = None, unix_socket_mode: int = 0o600,
+          registry: str | None = None):
     """Run the proxy until interrupted. Settings fall back to PREFIXWISE_* env vars.
     collect_only: `prefixwise collect`, a collector with no upstream; with log_url it also reads the
     record log's partitions (log_partitions: '0-7'; default all). ready: called with the bound port
@@ -4130,7 +4135,7 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
     hmac_key = os.environ.get("PREFIXWISE_HMAC_KEY")
     ledger_path = ledger_path or os.environ.get("PREFIXWISE_LEDGER_PATH", ":memory:")
     # mock stays None when not asked for, so the proxy's own default applies: mock when no upstream is set.
-    proxy = PrefixwiseProxy(ledger_path=ledger_path, upstream_url=upstream_url,
+    proxy = PrefixwiseProxy(ledger_path=ledger_path, upstream_url=upstream_url, registry=registry,
                             mock=True if collect_only else mock,
                             hmac_key=hmac_key.encode() if hmac_key else None, fixes=fixes,
                             prices=prices, engine=engine, kv_events=kv_events, full_attention=full_attention,
@@ -4185,6 +4190,8 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
     if not 0 <= unix_socket_mode <= 0o777:
         raise SystemExit(f"prefixwise: --unix-socket-mode {unix_socket_mode:o} is not a file mode (0 to 777)")
     authed = proxy.auth.configured
+    if registry is not None and not authed:
+        raise SystemExit("prefixwise: --registry requires --keys-file, --auth-plugin or PREFIXWISE_AUTH_TOKEN")
     exposed = not unix_socket and not _is_loopback(host)
     if exposed and collect_only and not authed and not allow_unauthenticated:
         # Anyone who can reach the port could write rows into the fleet's ledger.

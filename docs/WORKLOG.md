@@ -308,3 +308,5 @@ Then a soft launch to a few people who run agents (Omni's founder is a candidate
 - **2026-12-30 (one-off diagnosis check):** The named and direct reports matched except for the `file` label. An offline wheel on macOS reproduced the synthetic agent findings and rejected malformed files and FIFOs without printing their paths.
 - **2026-12-30 (trace file errors):** Distinguish a missing file from a refused file in `diagnose`. Check that malformed inputs get format guidance without naming a different command or printing the path or contents.
 - **2026-12-30 (trace file error checks):** The seven regression cases now pass for missing files, malformed exports and mixed scopes. `inspect` keeps its own guidance.
+
+- **2026-12-30 (registered exports API, #463):** Compare authenticated discovery with CLI JSON for empty, malformed and valid registrations. Do not expose a registry implicitly or read trace contents to list it.

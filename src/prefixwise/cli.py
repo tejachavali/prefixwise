@@ -167,7 +167,7 @@ def cmd_serve(args) -> int:
     for line in lines:
         print(line, file=sys.stderr, flush=True)
     try:
-        serve(host=args.host, port=args.port, ledger_path=ledger,
+        serve(host=args.host, port=args.port, ledger_path=ledger, registry=getattr(args, "registry", None),
               upstream_url=args.upstream, mock=True if args.mock else None,
               fixes=_fixes(args), allow_unauthenticated=args.allow_unauthenticated,
               prices=args.prices, engine=engine, kv_events=kv_events,
@@ -1591,6 +1591,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_collect)
 
     p = sub.add_parser("serve", help="run the proxy")
+    p.add_argument("--registry", metavar="DIR", help="expose named trace exports to authenticated, "
+                   "unbound readers of this server (off by default)")
     p.add_argument("--host", default=os.environ.get("PREFIXWISE_HOST", "127.0.0.1"),
                    help="address to listen on (default: $PREFIXWISE_HOST or 127.0.0.1). Beyond localhost, set "
                         "--keys-file or PREFIXWISE_AUTH_TOKEN: without one, anyone who can reach the port can use the "
