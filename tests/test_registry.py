@@ -76,6 +76,33 @@ def test_diagnose_requires_one_source(capsys):
     assert "--registry" in err and MARK not in err
 
 
+@pytest.mark.parametrize("options", [[], ["--file"]])
+def test_diagnose_missing_file(tmp_path, capsys, options):
+    assert main(["diagnose", *options, str(tmp_path / MARK), "--json"]) == 2
+    out, err = capsys.readouterr()
+    assert not out and "file not found" in err and MARK not in err and str(tmp_path) not in err
+
+
+@pytest.mark.parametrize("raw", [b"", b"\xff", MARK.encode(), b"{}"])
+def test_diagnose_format_errors_are_not_inspect_errors(tmp_path, capsys, raw):
+    path = register(tmp_path, row())
+    path.write_bytes(raw)
+    for args in ([str(path)], ["--app", "sample", "--registry", str(tmp_path)]):
+        assert main(["diagnose", *args, "--json"]) == 2
+        out, err = capsys.readouterr()
+        assert not out and "inspect" not in err and MARK not in err and str(tmp_path) not in err
+        assert "JSON Lines" in err and "OTLP JSON" in err
+    assert main(["inspect", str(path)]) == 2
+    assert "inspect reads" in capsys.readouterr().err
+
+
+def test_diagnose_scope_error(tmp_path, capsys):
+    path = write(tmp_path, row(org=MARK), row(1, org="other"))
+    assert main(["diagnose", "--file", path]) == 2
+    out, err = capsys.readouterr()
+    assert not out and "organization labels differ" in err and "inspect" not in err and MARK not in err
+
+
 def test_diagnose_file_refuses_unsafe_inputs_without_echoing_them(tmp_path, capsys):
     target = register(tmp_path, row())
     path = tmp_path / MARK
@@ -84,8 +111,8 @@ def test_diagnose_file_refuses_unsafe_inputs_without_echoing_them(tmp_path, caps
         assert main(["diagnose", "--file", str(path), "--json"]) == 2
         out, err = capsys.readouterr()
         assert not out and err and MARK not in err and str(tmp_path) not in err
+        assert "file not found" not in err
 
-    refused()  # missing
     for create in (lambda: path.symlink_to(target), lambda: os.link(target, path), lambda: os.mkfifo(path)):
         create()
         refused()
