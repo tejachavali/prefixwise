@@ -133,8 +133,9 @@ pip install --no-deps --force-reinstall --require-hashes --only-binary=:all: -r 
 file, so they also run when 0.19.0 writes to it:
 
 - **`0.19.0 task` on a result that has a source.** 0.19.0 doesn't ask for `--replace`, so its new
-  result is accepted. If that result differs, the old one moves to `task_history` with its source, and
-  the new one has source `unknown`. A failure recorded by 0.19.0 never shows as `failure (test)`.
+  result is accepted. If that result differs, the new one has source `unknown`. The old one moves to
+  `task_history` with its source, if the task still has requests in the ledger. A failure recorded by
+  0.19.0 never shows as `failure (test)`.
 - **`0.19.0 prune`.** When an owner's last request for a task ID is deleted, that ID's history and
   source go too. A different `(org, team, project)` that reuses the ID later doesn't see them.
 

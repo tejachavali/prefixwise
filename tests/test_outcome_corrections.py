@@ -195,7 +195,22 @@ def test_failed_export_leaves_previous_file_intact(tmp_path, capsys, monkeypatch
     assert output.read_text() == "keep" and not list(tmp_path.glob("*.tmp"))
 
 
-def test_retention_never_exposes_another_owners_history_or_source():
+# What prefixwise 0.19.0 runs. It knows neither tasks.source nor task_history, and may still write this file.
+def _outcome_0_19_0(conn, task, success):
+    conn.execute("""INSERT INTO tasks (task_id, success, recorded_at) VALUES (?,?,?)
+                    ON CONFLICT(task_id) DO UPDATE SET success=excluded.success,
+                                                      recorded_at=excluded.recorded_at""", (task, success, 5))
+
+
+def _prune_0_19_0(conn, cutoff):
+    n = conn.execute("DELETE FROM entries WHERE recorded_at < ?", (cutoff,)).rowcount
+    conn.execute("DELETE FROM tasks WHERE task_id NOT IN (SELECT task_id FROM entries WHERE task_id IS NOT NULL)")
+    return n
+
+
+@pytest.mark.parametrize("prune", [lambda led: led.prune(60), lambda led: _prune_0_19_0(led.conn, 60)],
+                         ids=["this version", "0.19.0"])
+def test_retention_never_exposes_another_owners_history_or_source(prune):
     import time
 
     led = Ledger()
@@ -206,7 +221,7 @@ def test_retention_never_exposes_another_owners_history_or_source():
     led.set_task_outcome("reopened", None, replace=True)
     add(led, "shared", 2, at=time.time(), org="second")
     add(led, "kept", 2, at=time.time(), org="first")
-    assert led.prune(60) == 3
+    assert prune(led) == 3
     assert led.task_outcome_history("shared") == []
     assert len(led.task_outcome_history("kept")) == 1
     assert led.conn.execute("SELECT task_id FROM task_history").fetchall() == [("kept",)]
@@ -223,18 +238,6 @@ def test_history_refuses_a_corrupt_source_without_echoing_it():
     with pytest.raises(ValueError) as err:
         led.task_outcome_history(MARK)
     assert MARK not in str(err.value)
-
-
-# What prefixwise 0.19.0 runs. It knows neither tasks.source nor task_history, and may still write this file.
-def _outcome_0_19_0(conn, task, success):
-    conn.execute("""INSERT INTO tasks (task_id, success, recorded_at) VALUES (?,?,?)
-                    ON CONFLICT(task_id) DO UPDATE SET success=excluded.success,
-                                                      recorded_at=excluded.recorded_at""", (task, success, 5))
-
-
-def _prune_0_19_0(conn, cutoff):
-    conn.execute("DELETE FROM entries WHERE recorded_at < ?", (cutoff,))
-    conn.execute("DELETE FROM tasks WHERE task_id NOT IN (SELECT task_id FROM entries WHERE task_id IS NOT NULL)")
 
 
 def test_an_older_writer_cannot_put_its_result_under_a_recorded_source():
@@ -265,22 +268,30 @@ def test_a_correction_from_the_same_source_keeps_it_and_is_archived_once():
     assert metrics.outcomes(led)["outcomes"] == [{"status": "failure", "source": "test", "tasks": 1}]
 
 
-def test_pruning_with_an_older_version_never_exposes_another_owners_history_or_source():
+def test_an_older_writer_leaves_no_history_for_a_task_without_requests():
     led = Ledger()
-    for task in ("gone", "reopened", "shared", "kept"):
-        add(led, task, 1, at=1, org="first")
-        led.set_task_outcome(task, False, source="human")
-        led.set_task_outcome(task, True, source="test", replace=True)
-    led.set_task_outcome("reopened", None, replace=True)
-    add(led, "shared", 2, at=100, org="second")
-    add(led, "kept", 2, at=100, org="first")
+    add(led, MARK, 1, at=1, org="first")
+    assert led.prune(60) == 1
+    led.set_task_outcome(MARK, True, source="test")  # late: its requests have already expired
+    _outcome_0_19_0(led.conn, MARK, 0)
     _prune_0_19_0(led.conn, 60)
-    add(led, "gone", 1, at=100, org="second")
-    add(led, "reopened", 1, at=100, org="second")
-    assert [led.task_outcome_history(task) for task in ("gone", "reopened", "shared")] == [[], [], []]
-    assert len(led.task_outcome_history("kept")) == 1
-    assert led.conn.execute("SELECT task_id, source FROM tasks ORDER BY task_id").fetchall() == [
-        ("kept", "test"), ("shared", None)]
+    add(led, MARK, 1, at=100, org="second")
+    assert led.task_outcome_history(MARK) == []
+
+
+def test_pruning_one_owner_of_a_large_shared_task_does_work_in_proportion():
+    def steps(rows):
+        led = Ledger()
+        for org, at in (("second", 100), ("first", 1)):  # the rows that stay come first, as after an import
+            for _ in range(rows):
+                add(led, MARK, 1, at=at, org=org)
+        led.flush()
+        count = [0]
+        led.conn.set_progress_handler(lambda: count.__setitem__(0, count[0] + 1), 100)
+        _prune_0_19_0(led.conn, 60)
+        return count[0]
+
+    assert steps(600) < 3 * steps(300)  # about 2 if the work follows the rows, 4 if it follows their square
 
 
 def test_a_current_ledger_gains_the_guards_once_then_opens_beside_a_busy_writer(tmp_path):

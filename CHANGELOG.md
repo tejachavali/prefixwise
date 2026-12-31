@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- [Task outcomes by source](docs/DATA.md#task-outcome-coverage) (#459). `task` and both HTTP task endpoints accept a source (`test`, `ticket` or `human`). `outcomes` and `inspect` count results without showing IDs. Use `export --with-outcomes -o FILE` for a private snapshot. Conflicts involving a sourced label require an explicit local `task --replace`, which saves the previous result. `--replace --unknown` reopens the task. If 0.19.0 or older later writes the same ledger, a sourced result it changes is archived and shown without a source, and its `prune` removes correction history too.
+- [Task outcomes by source](docs/DATA.md#task-outcome-coverage) (#459). `task` and both HTTP task endpoints accept a source (`test`, `ticket` or `human`). `outcomes` and `inspect` count results without showing IDs. Use `export --with-outcomes -o FILE` for a private snapshot. Conflicts involving a sourced label require an explicit local `task --replace`, which saves the previous result. `--replace --unknown` reopens the task. If 0.19.0 or older later writes the same ledger, a sourced result it changes is archived and shown without a source, and its `prune` clears a task's history and source when it deletes an owner's last request for it.
 
 - [`prefixwise filter-trace` and `trace_filter.filter_bytes`](docs/opentelemetry.md#save-a-structural-copy) build a structural copy of an OTLP or ledger export before saving. The copy omits original names, ids and text but is not anonymous.
 
