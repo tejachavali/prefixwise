@@ -1,0 +1,701 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Prefixwise trace exports",
+    "version": "v1"
+  },
+  "security": [
+    {
+      "prefixwiseToken": []
+    },
+    {
+      "bearer": []
+    }
+  ],
+  "paths": {
+    "/api/v1/apps": {
+      "get": {
+        "operationId": "discover",
+        "summary": "List registered exports without reading their contents",
+        "description": "Requires an explicitly configured server registry and an unbound read or admin credential. No query parameters.",
+        "responses": {
+          "200": {
+            "description": "Names in ascending order, including an empty list when nothing is registered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "apps"
+                  ],
+                  "properties": {
+                    "apps": {
+                      "type": "array",
+                      "uniqueItems": true,
+                      "maxItems": 256,
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9-]{0,62}$"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "apps": [
+                    "billing",
+                    "returns"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unexpected query parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient scope or org-bound credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No registry configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Registry unavailable or over its entry limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{app}/observe": {
+      "get": {
+        "operationId": "observe",
+        "summary": "Read measurements for one registered export",
+        "description": "Same report as observe --json, without recommendations. Requires a configured registry and an unbound read or admin credential. No query parameters or file paths.",
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,62}$"
+            },
+            "example": "checkout"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recorded measurements, including when usage or timing is unknown",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "Invalid app name or unexpected query parameters"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "Insufficient scope or org-bound credential"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "No registry configured or no such app"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error",
+            "description": "Unreadable registration or invalid trace"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "prefixwiseToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Prefixwise-Token"
+      },
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Request refused or unavailable",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "message"
+            ],
+            "properties": {
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "ObservationReport": {
+        "type": "object",
+        "required": [
+          "app",
+          "source",
+          "graph",
+          "requests",
+          "usage",
+          "workload",
+          "execution",
+          "latency",
+          "observations"
+        ],
+        "properties": {
+          "app": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,62}$"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "ledger",
+              "otlp"
+            ]
+          },
+          "graph": {
+            "$ref": "#/components/schemas/TraceGraph"
+          },
+          "requests": {
+            "type": "object",
+            "description": "Cache review coverage and reasons for exclusion",
+            "required": [
+              "read",
+              "judged",
+              "failed",
+              "dropped",
+              "invalid",
+              "no_usage",
+              "zero_usage",
+              "unjudged",
+              "undetermined"
+            ],
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "usage": {
+            "type": "object",
+            "description": "Paired token totals are null when no call was measured.",
+            "required": [
+              "measured",
+              "prompt_tokens",
+              "cached_tokens",
+              "uncached_tokens"
+            ],
+            "properties": {
+              "measured": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "prompt_tokens": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "cached_tokens": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "uncached_tokens": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          },
+          "workload": {
+            "type": "object",
+            "required": [
+              "records",
+              "failed",
+              "operations",
+              "model_calls"
+            ],
+            "properties": {
+              "records": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
+              },
+              "model_calls": {
+                "type": "integer"
+              },
+              "operations": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "execution": {
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SiblingGroups"
+              }
+            ],
+            "required": [
+              "linked_children",
+              "parents",
+              "widths",
+              "by_operation"
+            ],
+            "properties": {
+              "linked_children": {
+                "type": "integer"
+              },
+              "parents": {
+                "type": "integer"
+              },
+              "widths": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "width",
+                    "parents"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "by_operation": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/SiblingGroups"
+                }
+              }
+            }
+          },
+          "latency": {
+            "type": "object",
+            "required": [
+              "unit",
+              "samples",
+              "failed",
+              "invalid",
+              "missing",
+              "operations"
+            ],
+            "properties": {
+              "unit": {
+                "const": "ns"
+              },
+              "samples": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
+              },
+              "invalid": {
+                "type": "integer"
+              },
+              "missing": {
+                "type": "integer"
+              },
+              "operations": {
+                "type": "object",
+                "additionalProperties": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Timing"
+                    }
+                  ],
+                  "required": [
+                    "failed",
+                    "invalid",
+                    "missing"
+                  ]
+                }
+              }
+            }
+          },
+          "observations": {
+            "type": "object",
+            "description": "Only measurements supported by the export; may be empty.",
+            "properties": {
+              "generation": {
+                "type": "object",
+                "required": [
+                  "calls",
+                  "excluded",
+                  "unit",
+                  "metrics",
+                  "paired"
+                ],
+                "properties": {
+                  "calls": {
+                    "type": "integer"
+                  },
+                  "excluded": {
+                    "type": "integer"
+                  },
+                  "unit": {
+                    "const": "ns"
+                  },
+                  "metrics": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "$ref": "#/components/schemas/Timing"
+                    }
+                  },
+                  "paired": {
+                    "type": "object",
+                    "required": [
+                      "first_token_longer",
+                      "decode_longer",
+                      "equal"
+                    ],
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              },
+              "repeated": {
+                "type": "object",
+                "required": [
+                  "marked_calls",
+                  "repeated_groups",
+                  "additional_calls"
+                ],
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              },
+              "process_cpu_ns": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/Timing"
+                  }
+                ],
+                "required": [
+                  "server_roots"
+                ]
+              },
+              "embedding_grades": {
+                "type": "object",
+                "required": [
+                  "true",
+                  "graded",
+                  "records"
+                ],
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              },
+              "pricing": {
+                "type": "object",
+                "required": [
+                  "priced",
+                  "eligible"
+                ],
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              },
+              "retry_replay": {
+                "type": "object",
+                "required": [
+                  "flagged",
+                  "judged"
+                ],
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "TraceGraph": {
+        "type": "object",
+        "required": [
+          "records",
+          "traces",
+          "linked",
+          "nodes",
+          "edges",
+          "layers_seen",
+          "layers_not_seen",
+          "gaps"
+        ],
+        "properties": {
+          "records": {
+            "type": "integer"
+          },
+          "traces": {
+            "type": "integer"
+          },
+          "linked": {
+            "type": "integer"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "layer",
+                "operation",
+                "evidence",
+                "count"
+              ],
+              "properties": {
+                "layer": {
+                  "type": "string"
+                },
+                "operation": {
+                  "type": "string"
+                },
+                "evidence": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "edges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "from",
+                "to",
+                "count"
+              ],
+              "additionalProperties": {
+                "type": "integer"
+              }
+            }
+          },
+          "layers_seen": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "layers_not_seen": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "gap",
+                "count",
+                "what"
+              ],
+              "properties": {
+                "gap": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                },
+                "what": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Timing": {
+        "type": "object",
+        "description": "Nanoseconds; percentiles are null without samples.",
+        "required": [
+          "samples",
+          "p50",
+          "p95",
+          "p99"
+        ],
+        "properties": {
+          "samples": {
+            "type": "integer"
+          },
+          "p50": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "p95": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "p99": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": {
+          "type": "integer"
+        }
+      },
+      "SiblingGroups": {
+        "type": "object",
+        "required": [
+          "sibling_groups",
+          "comparable_groups",
+          "unknown_groups",
+          "serial_groups",
+          "overlap_groups",
+          "mixed_groups",
+          "simultaneous_start_groups",
+          "peak_siblings",
+          "union_ns",
+          "reply_exposure"
+        ],
+        "properties": {
+          "sibling_groups": {
+            "type": "integer"
+          },
+          "comparable_groups": {
+            "type": "integer"
+          },
+          "unknown_groups": {
+            "type": "integer"
+          },
+          "serial_groups": {
+            "type": "integer"
+          },
+          "overlap_groups": {
+            "type": "integer"
+          },
+          "mixed_groups": {
+            "type": "integer"
+          },
+          "simultaneous_start_groups": {
+            "type": "integer"
+          },
+          "peak_siblings": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "union_ns": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Timing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reply_exposure": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "groups",
+              "requests",
+              "overlap_ns",
+              "reply_ns"
+            ],
+            "additionalProperties": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    }
+  }
+}

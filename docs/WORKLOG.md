@@ -308,6 +308,11 @@ Then a soft launch to a few people who run agents (Omni's founder is a candidate
 - **2026-12-30 (one-off diagnosis check):** The named and direct reports matched except for the `file` label. An offline wheel on macOS reproduced the synthetic agent findings and rejected malformed files and FIFOs without printing their paths.
 - **2026-12-30 (trace file errors):** Distinguish a missing file from a refused file in `diagnose`. Check that malformed inputs get format guidance without naming a different command or printing the path or contents.
 - **2026-12-30 (trace file error checks):** The seven regression cases now pass for missing files, malformed exports and mixed scopes. `inspect` keeps its own guidance.
+
+- **2026-12-30 (registered exports API, #463):** Compare authenticated discovery with CLI JSON for empty, malformed and valid registrations. Do not expose a registry implicitly or read trace contents to list it.
+- **2026-12-30 (observe API, #464):** Compare `Client.observe` and authenticated HTTP with `observe --json` on synthetic ledger and OTLP exports. Check missing versus measured usage, refusal of org-bound reads, malformed registrations and operation without a local ledger.
+- **2026-12-30 (observe API checks):** The two reports matched the CLI, including measured zero versus unknown cached tokens. An edge with a remote collector returned the registered report while refusing a local ledger query. The focused observe, discovery, registry, API and route checks passed.
+
 - **2026-12-30 (task outcomes, #459):** Show a recorded result and its source without identifying the task or its reviewer. Check that missing or contradictory evidence stays unknown, and that retries, scope and costs still count.
 - **2026-12-30 (task outcomes, #459):** Verified the offline example in `docs/DATA.md`: three calls, two tasks, one success, $0.50 per success. `tests/test_outcome_source.py` covers legacy labels, write conflicts, malformed and mixed-scope traces, and ID-free reports.
 - **2026-12-30 (correcting task outcomes, #459):** Compare the current task label with earlier calls, open an old ledger from eight processes, and check explicit corrections, reopening, HTTP sources and private export replacement.

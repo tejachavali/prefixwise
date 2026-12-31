@@ -1,13 +1,14 @@
 # Prefixwise API (v1)
 
-`prefixwise serve` serves the API next to the proxy, under `/api/v1`. Every number comes from
-`prefixwise.metrics`, the same definitions `prefixwise report` uses, so the CLI and the API
-cannot disagree. Why it is built this way: [DATA.md](DATA.md).
+`prefixwise serve` serves the API next to the proxy, under `/api/v1`. Ledger metrics share the
+same definitions as `prefixwise report`; registered exports use the same readers as the offline
+CLI. See [DATA.md](DATA.md).
 
 - **Auth:** with a key file, an auth plugin or `PREFIXWISE_AUTH_TOKEN` configured, send a key in
-  `X-Prefixwise-Token` (or `Authorization: Bearer`). Each route needs one scope. Without any of them, the API is
-  open to whoever can reach the port (localhost by default). See [Auth](#auth).
-- **Errors:** a 4xx with `{"error": {"message": "..."}}`. Unknown metrics, dimensions and
+  `X-Prefixwise-Token` (or `Authorization: Bearer`). Without authentication the API is normally open
+  to anyone who can reach the port (localhost by default). Trace export routes require authentication
+  even on localhost. See [Auth](#auth).
+- **Errors:** 4xx or 5xx with `{"error": {"message": "..."}}`. Unknown metrics, dimensions and
   filters are 400s that name the valid ones.
 - **Privacy:** no endpoint returns prompt text or block hashes; rows hold counts, causes,
   timings and your own labels.
@@ -23,6 +24,75 @@ cannot disagree. Why it is built this way: [DATA.md](DATA.md).
 | `cause`, `session`, `agent`, `model`, `provider`, `task`, `api`, `status`, `error`, `detail`, `team`, `org`, `project`, `edge` | equality filters |
 
 ## Endpoints
+
+### `GET /api/v1/apps`
+
+List the server's registered trace exports, just like `prefixwise discover --json`. Names are sorted.
+A name means a single regular `trace.jsonl` is registered, **not** that its contents were validated.
+This does not scan your machine, run an application or read the ledger.
+
+```sh
+# In a private test directory, using the same exported token in both terminals:
+export PREFIXWISE_AUTH_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+mkdir -p traces
+prefixwise serve --mock --registry traces &
+server=$!  # wait for the startup banner, then use the same shell:
+curl -H "X-Prefixwise-Token: $PREFIXWISE_AUTH_TOKEN" http://127.0.0.1:8080/api/v1/apps
+# {"apps": []}
+```
+
+```python
+import os
+from prefixwise.client import Client
+
+client = Client("http://127.0.0.1:8080", token=os.environ["PREFIXWISE_AUTH_TOKEN"])
+print(client.discover()["apps"])
+```
+
+When finished, stop the example server in its original shell with `kill "$server"`.
+
+The directory is selected only at startup via `serve --registry DIR`. The offline CLI's
+`PREFIXWISE_REGISTRY` does **not** expose it. Use a dedicated directory with non-sensitive app names.
+An unbound `read` or `admin` credential is required; an org-bound key cannot list a shared registry.
+If no authenticator is configured, or a key file or plugin fails to load, `serve --registry` stops
+before probing the upstream or opening the ledger. `--allow-unauthenticated` does not override this
+requirement. No query parameters are accepted (400).
+Disabled registries return 404; inaccessible or over-limit registries (more than 256 entries) return 503.
+The Python client takes a server origin, uses HTTPS except on loopback and follows no redirects. HTTP
+errors raise `prefixwise.client.ClientError` with `.status`. Network errors propagate to the caller.
+See [OpenAPI for trace exports](openapi/traces.json) for the machine-readable contract.
+
+### `GET /api/v1/apps/{app}/observe`
+
+Read measurements for one [named export](opentelemetry.md#named-exports) in the server's registry.
+Use the same unbound `read` or `admin` credential as for discovery. The report is the JSON object from
+`prefixwise observe --app NAME --json`, not a query against the running proxy's ledger. This works
+on an edge with a remote collector too. It gives no diagnostic findings or recommendations.
+
+For example, use a private source checkout as the test directory in the discovery example above.
+With that server running, publish a finished synthetic OTLP export under a new name:
+
+```sh
+mkdir -m 700 traces/checkout &&
+  python examples/agent_trace.py > traces/checkout/.pending &&
+  mv traces/checkout/.pending traces/checkout/trace.jsonl
+prefixwise observe --registry traces --app checkout --json
+curl -H "X-Prefixwise-Token: $PREFIXWISE_AUTH_TOKEN" http://127.0.0.1:8080/api/v1/apps/checkout/observe
+```
+
+```python
+report = client.observe("checkout")
+print(report["workload"]["records"], report["workload"]["failed"])  # 9 6
+```
+
+`app`, `source` and `graph` describe the export. `workload`, `execution`, `latency` (nanoseconds)
+and `observations` summarize recorded operations. `requests.read` counts calls considered for cache
+review, `requests.judged` those with verdicts. `usage.measured` counts calls with paired input and
+cached token counts. When none qualify, the three token totals are `null`, not zero.
+
+Use a single name matching `[a-z][a-z0-9-]{0,62}`. Invalid names and query parameters return 400.
+There is no file path or GPU CSV option. A disabled registry or missing app returns 404. An unreadable,
+incomplete or malformed export returns 422. Discovery checks the layout, not the contents.
 
 ### `GET /api/v1/metrics`
 The catalog: every metric's `name`, `unit`, `kind` (sum, ratio, percentile, task) and
@@ -191,6 +261,8 @@ to the provider may not hold a backslash (raw or `%5C`), an encoded slash (`%2F`
 | `GET /api/v1/sessions/{id}/turns` | read | filter |
 | `GET /api/v1/fixes` | read | refuse |
 | `GET /api/v1/findings` | read | refuse |
+| `GET /api/v1/apps` | read | refuse |
+| `GET /api/v1/apps/{id}/observe` | read | refuse |
 | `GET /api/v1/*` | read | refuse |
 | `POST /api/v1/explain` | read | none |
 | `POST /api/v1/ingest` | ingest | bind |
@@ -284,6 +356,61 @@ every row, oldest first, for spreadsheets, notebooks or a warehouse.
 ## Python helpers
 
 For tools that read a Prefixwise ledger or reuse its price table, without its private helpers.
+
+### Reconcile a bill by customer, feature and team (Python v1)
+
+`prefixwise.allocation.reconcile` compares a bill you supply with recorded request costs. It runs locally on an
+open `Ledger`; it does not fetch a bill or change the metrics API. Use a bill covering **all providers and requests
+for one org** in the same interval. For example, a paid failure followed by a retry:
+
+```python
+import json
+from prefixwise import Ledger
+from prefixwise.allocation import reconcile
+from prefixwise.ledger import LedgerEntry
+
+ledger = Ledger()  # in memory
+for request, cost, error in [("first", 0.10, "upstream_dropped"), ("retry", 0.20, None)]:
+    ledger.record(LedgerEntry(session_id="example", agent_id="agent", provider="example", model="example",
+                              cause="none", prompt_tokens=100, cached_tokens=0, avoidable_tokens=0,
+                              avoidable_cost=None, task_id="job", request_id=request, error=error,
+                              org="store", team="support", cost=cost), at=10)
+
+bill = {"org": "store", "since": 10, "until": 20, "currency": "USD", "total": "0.30"}
+assignments = [{"org": "store", "request_id": request, "customer": "shop", "feature": "search"}
+               for request in ("first", "retry")]
+r = reconcile(ledger, org="store", ledger_currency="USD", bill=bill, assignments=assignments)
+assert r["status"] == "match" and r["bill_minus_cost"] == "0"
+assert r["by_customer"]["customer_1"]["total_cost"] == "0.3"
+print(json.dumps(r["observed"]))
+# {"requests": 2, "requests_priced": 2, "requests_unpriced": 0, "priced_cost": "0.3", "total_cost": "0.3"}
+ledger.close()
+```
+
+**Inputs.** `Bill` and `Assignment` are JSON objects with the keys above. `since` is inclusive, `until` exclusive
+(Unix seconds, `recorded_at`). Use a plain nonnegative decimal string for `total`, not a float. Declare the
+ledger unit explicitly: `LedgerEntry.cost` is USD, not cents or avoidable cost. Both currencies must be `USD`;
+the org must be a nonempty [owner label](#auth) and match the bill and assignments. A missing or duplicate
+request ID in the selection, invalid bill, duplicate assignment or assignment outside the selection raises
+`ValueError`. Omit `assignments` or individual rows when labels are unknown; use `null` for one missing dimension.
+The ledger supplies `team`. Customer and feature aren't inferred from session, agent or project names.
+
+**Report JSON.** `schema_version` is `1`. `currency`, `since`, `until` and `bill_total` describe the comparison.
+`observed` and every group in `by_customer`, `by_feature` and `by_team` have the five fields printed above.
+Each breakdown partitions the same spend; don't add the three together. Within each dimension, distinct labels
+get numbered aliases in ledger insertion order, e.g. `team_1`. These are local to the report, not stable IDs.
+Missing or blank labels appear under `unassigned`. Neither the original labels nor request IDs are returned.
+
+- Every distinct request counts once, including priced errors and retries. Task IDs and outcomes don't change spend.
+- `priced_cost` sums only usable prices, or is `null` if none. Missing, negative, nonnumeric or nonfinite costs count
+  as unpriced. An empty selection or any unpriced request leaves `total_cost` unknown (`null`) for the affected
+  totals. The report then has `status: "unknown"` and `bill_minus_cost: null`, even if the subtotal equals the bill.
+- Otherwise `bill_minus_cost` is the signed difference (positive when the bill is larger); `status` is `"match"`
+  for exactly zero or `"mismatch"` otherwise. Money is returned as decimal strings. Sums use the round-trip decimal
+  spelling of each stored SQLite number with no cent rounding. They cannot recover precision lost before storage.
+  A match compares recorded amounts only; it cannot establish complete capture or account for taxes or credits.
+
+### Other Python helpers
 
 **One price rate.** `PriceTable.load().rate(model, kind, prompt_tokens=0, lifetime=None)` gives the USD per 1M
 tokens `model` is billed for one kind of token, by the rules a request's cost uses: an endpoint's or zone's premium

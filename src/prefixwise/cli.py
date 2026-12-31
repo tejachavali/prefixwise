@@ -144,8 +144,12 @@ def _listen_local(proxy, port: int):
 
 
 def cmd_serve(args) -> int:
-    from .proxy import serve
+    from .proxy import _server_auth, serve
 
+    server_options = _auth_args(args)
+    if getattr(args, "registry", None) is not None:
+        # A rejected registry must not contact the upstream, even to detect its engine.
+        server_options["_registry_auth"] = _server_auth(args.keys_file, args.auth_plugin, require_registry_auth=True)
     _pass_headers(args)
 
     ledger = args.ledger or os.environ.get("PREFIXWISE_LEDGER_PATH") or DEFAULT_LEDGER
@@ -168,12 +172,12 @@ def cmd_serve(args) -> int:
     for line in lines:
         print(line, file=sys.stderr, flush=True)
     try:
-        serve(host=args.host, port=args.port, ledger_path=ledger,
+        serve(host=args.host, port=args.port, ledger_path=ledger, registry=getattr(args, "registry", None),
               upstream_url=args.upstream, mock=True if args.mock else None,
               fixes=_fixes(args), allow_unauthenticated=args.allow_unauthenticated,
               prices=args.prices, engine=engine, kv_events=kv_events,
               full_attention=args.full_attention, otel=args.otel, collector_url=args.collector, sinks=args.sink,
-              **_auth_args(args))
+              **server_options)
     except (ValueError, OSError, OverflowError) as exc:  # unknown --fix, --engine, --otel, --sink; a bad port
         sys.exit(f"prefixwise: {_listen_error(exc, args.host, args.port)}")
     return 0
@@ -1604,6 +1608,19 @@ def cmd_inspect(args) -> int:
     return 0
 
 
+def cmd_filter_trace(args) -> int:
+    from . import trace_filter
+    from .trace_file import TraceFileError
+
+    try:
+        trace_filter.register(args.path, args.registry, args.app)
+    except TraceFileError as exc:
+        print(f"prefixwise: {exc}", file=sys.stderr)
+        return 2
+    print("Saved a structural copy. Timing and call patterns remain; it is not anonymous.")
+    return 0
+
+
 def _registry_root(args):
     from . import registry
 
@@ -1707,6 +1724,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_collect)
 
     p = sub.add_parser("serve", help="run the proxy")
+    p.add_argument("--registry", metavar="DIR", help="expose named trace exports to authenticated, "
+                   "unbound readers of this server (off by default)")
     p.add_argument("--host", default=os.environ.get("PREFIXWISE_HOST", "127.0.0.1"),
                    help="address to listen on (default: $PREFIXWISE_HOST or 127.0.0.1). Beyond localhost, set "
                         "--keys-file or PREFIXWISE_AUTH_TOKEN: without one, anyone who can reach the port can use the "
@@ -2005,6 +2024,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-records", type=int, metavar="N", help="refuse a file with more rows or spans (default 20000)")
     p.set_defaults(func=cmd_inspect)
 
+    p = sub.add_parser("filter-trace", help="save a structural copy of a trace in a local registry",
+                       allow_abbrev=False, description="Keep call structure, relative timing, status and counts. "
+                       "Drop text and names, replace ids. The result is not anonymous. Nothing is sent.")
+    p.add_argument("path", metavar="PATH", help="finished OTLP JSON or ledger JSON Lines export")
+    p.add_argument("--registry", required=True, metavar="DIR", help="existing local registry you control")
+    p.add_argument("--app", required=True, metavar="NEW", help="new name for DIR/NEW/trace.jsonl")
+    p.set_defaults(func=cmd_filter_trace)
+
     for name, help_text in (
         ("discover", "list named exports in a local registry"),
         ("describe", "show the source, layers and operations in a named export"),
@@ -2039,7 +2066,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 # The order `prefixwise --help` lists the commands in: what a new user reaches for first, the
 # collector (for a fleet) last. A command missing from here keeps its place after these.
-COMMAND_ORDER = ("demo", "run", "import", "serve", "report", "fixes", "check", "explain", "inspect",
+COMMAND_ORDER = ("demo", "run", "import", "serve", "report", "fixes", "check", "explain", "inspect", "filter-trace",
                  "discover", "describe", "doctor", "observe", "diagnose", "optimize", "prices", "request",
                  "export", "task", "outcomes", "prune", "collect", "keys")
 

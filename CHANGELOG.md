@@ -4,6 +4,12 @@
 
 - [Task outcomes by source](docs/DATA.md#task-outcome-coverage) (#459). `task` and both HTTP task endpoints accept a source (`test`, `ticket` or `human`). `outcomes` and `inspect` count results without showing IDs. Use `export --with-outcomes -o FILE` for a private snapshot. Conflicts involving a sourced label require an explicit local `task --replace`, which saves the previous result. `--replace --unknown` reopens the task.
 
+- [`prefixwise filter-trace` and `trace_filter.filter_bytes`](docs/opentelemetry.md#save-a-structural-copy) build a structural copy of an OTLP or ledger export before saving. The copy omits original names, ids and text but is not anonymous.
+
+- [Observe a registered export](docs/API.md#get-apiv1appsappobserve) with `Client.observe(app)` or HTTP. Both return the measurements from `observe --json` without recommendations.
+
+- [List registered exports](docs/API.md#get-apiv1apps) from Python or HTTP. `serve --registry DIR` is opt-in and requires authentication.
+
 - [Diagnose a slow agent run offline](README.md#diagnose-a-slow-agent-run-offline-unreleased). `diagnose PATH` (or `diagnose --file PATH`) reads a trace directly without a registry. It reports failed-call occupancy, consecutive tool calls and concentrated output in OTLP exports, even without cache verdicts. Tool names are hidden unless you request `--show-tool-names`. Timing labels use readable units; JSON keeps nanoseconds.
 
 - `outcomes` withholds cost per successful task on an overflowing total, including when SQLite returns NULL instead of infinity. The resolved-subset query also withholds non-finite results.

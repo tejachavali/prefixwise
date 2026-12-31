@@ -103,11 +103,15 @@ def _register(registry, app, lines):
             raise
 
 
+class AppNotFound(TraceFileError):
+    """The registry has no app directory with this name."""
+
+
 def _load(registry, app, *, show_tool_names):
     _check_app(app, "--app")
     with _directory(registry) as root:
         if app not in set(_apps(root)):
-            raise TraceFileError("app not registered; check --registry and run prefixwise discover")
+            raise AppNotFound("app not registered; check --registry and run prefixwise discover")
         with _directory(app, root) as folder:
             if not _registered(folder):
                 raise TraceFileError("an app directory must contain only one regular, unlinked trace.jsonl file")

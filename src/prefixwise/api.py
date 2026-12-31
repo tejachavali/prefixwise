@@ -3,8 +3,10 @@
 Every number comes from prefixwise.metrics, the same definitions the CLI uses.
 Served by `prefixwise serve` under /api/v1, behind the same keys as the proxy: each
 route needs one scope (prefixwise.auth.ROUTES). Responses are JSON; errors are
-{"error": {"message": ...}} with a 4xx.
+{"error": {"message": ...}} with a 4xx or 5xx.
 
+    GET  /api/v1/apps                          names registered with this server (opt-in)
+    GET  /api/v1/apps/{app}/observe            measurements for one registered export
     GET  /api/v1/metrics                       the catalog: metrics, dimensions, filters
     GET  /api/v1/summary                       every metric, whole ledger or a window
     GET  /api/v1/breakdown?by=cause            metrics per group
@@ -35,6 +37,7 @@ from .fixes import recommend
 
 VERSION = "v1"
 PREFIX = "/api/v1"
+APPS = PREFIX + "/apps"
 MAX_PAGE = 1000
 
 
@@ -82,17 +85,58 @@ ENDPOINTS = ("/summary", "/findings", "/fixes", "/breakdown?by=cause", "/timeser
              "/requests/<id>", "/sessions/latest/turns", "/sessions/<id>/turns", "/metrics", "/prices")
 
 
+def _apps(proxy, sub, query, org):
+    from . import registry
+
+    if proxy.registry is None:
+        return 404, _err("trace registry not enabled")
+    if not proxy.auth.configured or org is not None:
+        return 403, _err("an unbound reader is required")
+    if query:
+        return 400, _err("this endpoint takes no query parameters")
+    if sub == "/apps":
+        try:
+            return 200, {"apps": registry.discover(proxy.registry)}
+        except registry.TraceFileError:
+            return 503, _err("trace registry unavailable")
+    parts = sub.split("/")
+    if len(parts) == 4 and parts[3] == "observe":
+        return _named_app(proxy.registry, parts[2], "observe")
+    return 404, _err("unknown trace endpoint")
+
+
+def _named_app(root, app, view):
+    from . import registry
+
+    try:
+        registry._check_app(app, "app")
+    except registry.TraceFileError:
+        return 400, _err("invalid app name")
+    try:
+        return 200, registry.app_report(root, app, view)
+    except registry.AppNotFound:
+        return 404, _err("app not registered")
+    except registry.TraceFileError:
+        return 422, _err("cannot read registered trace")
+
+
 def get(proxy, path: str, query: str, org: str | None = None) -> tuple[int, dict]:
     """Answer a GET under /api/v1. Returns (status, JSON payload). org: the caller's key is bound to this org
     (prefixwise.auth): rows are those of that org only."""
+    sub = path[len(PREFIX):].rstrip("/") or "/"
+    if sub == "/apps" or sub.startswith("/apps/"):
+        return _apps(proxy, sub, query, org)
     led = proxy.ledger
     p = _params(query)
     if org is not None:
         p["org"] = org  # (an org= naming another was refused before: auth.check_org)
-    sub = path[len(PREFIX):].rstrip("/") or "/"
     try:
         if sub == "/":
-            return 200, {"version": VERSION, "endpoints": [PREFIX + e for e in ENDPOINTS]}
+            endpoints = [PREFIX + e for e in ENDPOINTS]
+            if proxy.registry is not None and proxy.auth.configured and org is None:
+                endpoints.append(APPS)
+                endpoints.append(APPS + "/<app>/observe")
+            return 200, {"version": VERSION, "endpoints": endpoints}
         if sub == "/metrics":
             return 200, {"version": VERSION, "metrics": metrics.catalog(),
                          "dimensions": sorted(metrics.DIMENSIONS), "filters": sorted(metrics.FILTERS)}
