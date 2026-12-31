@@ -279,13 +279,16 @@ def test_an_older_writer_leaves_no_history_for_a_task_without_requests():
     assert led.task_outcome_history(MARK) == []
 
 
-def test_pruning_one_owner_of_a_large_shared_task_does_work_in_proportion():
+@pytest.mark.parametrize("sourced", [False, True])
+def test_pruning_one_owner_of_a_large_shared_task_does_work_in_proportion(sourced):
     def steps(rows):
         led = Ledger()
         for org, at in (("second", 100), ("first", 1)):  # the rows that stay come first, as after an import
             for _ in range(rows):
                 add(led, MARK, 1, at=at, org=org)
         led.flush()
+        if sourced:
+            led.set_task_outcome(MARK, True, source="test")
         count = [0]
         led.conn.set_progress_handler(lambda: count.__setitem__(0, count[0] + 1), 100)
         _prune_0_19_0(led.conn, 60)
@@ -303,9 +306,99 @@ def test_a_current_ledger_gains_the_guards_once_then_opens_beside_a_busy_writer(
     conn.close()
     Ledger(path).close()
     writer = sqlite3.connect(path, isolation_level=None)
-    assert writer.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'").fetchone() == (2,)
+    assert {name for (name,) in writer.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")} == {
+        'tasks_unarchived_change', 'entries_owner_gone', 'task_history_archived'}
     writer.execute("BEGIN IMMEDIATE")
     led = Ledger(path)  # no write lock needed, so this does not wait or fail
     led.close()
     writer.execute("ROLLBACK")
     writer.close()
+
+
+@pytest.mark.parametrize('recursive', [0, 1])
+def test_matching_history_is_not_a_new_archive(monkeypatch, recursive):
+    import time
+
+    led = Ledger()
+    add(led, 'T', 1)
+    led.flush()
+    led.conn.execute(f'PRAGMA recursive_triggers={recursive}')
+    # A clock can repeat. The second result matches the last history row, but is a new result.
+    with monkeypatch.context() as m:
+        m.setattr(time, 'time', lambda: 123.)
+        led.set_task_outcome('T', True, source='test')
+        led.set_task_outcome('T', None, replace=True)
+        led.set_task_outcome('T', True, source='test')
+    _outcome_0_19_0(led.conn, 'T', 0)
+    assert led.conn.execute('SELECT success, source FROM tasks').fetchone() == (0, None)
+    assert led.task_outcome_history('T') == [{'success': True, 'source': 'test', 'recorded_at': 123.}] * 2
+    # The deliberate same-source path, including earlier next writers, must not double-archive.
+    led.set_task_outcome('T', False, source='ticket')
+    led.set_task_outcome('T', True, source='ticket', replace=True)
+    assert led.conn.execute('SELECT success, source FROM tasks').fetchone() == (1, 'ticket')
+    assert len(led.task_outcome_history('T')) == 3
+    led.close()
+
+
+def test_existing_schema_installs_task_guards_atomically(tmp_path, monkeypatch):
+    path = str(tmp_path / 'existing.db')
+    led = Ledger(path)
+    add(led, 'T', 1, at=1, org='first')
+    led.set_task_outcome('T', True, source='human')
+    led.set_task_outcome('T', False, source='ticket', replace=True)
+    led.close()
+    # Earlier next already has every column but no triggers. Hold a legacy connection open.
+    writer = sqlite3.connect(path, timeout=0)
+    for (name,) in writer.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+        writer.execute(f'DROP TRIGGER {name}')
+    connect = sqlite3.connect
+
+    class Paused(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            result = super().execute(sql, *args, **kwargs)
+            if sql.lstrip().startswith('CREATE TRIGGER'):
+                assert writer.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall() == []
+                with pytest.raises(sqlite3.OperationalError, match='locked'):
+                    writer.execute('BEGIN IMMEDIATE')
+                raise RuntimeError('interrupt installation')
+            return result
+
+    with monkeypatch.context() as m:
+        m.setattr(sqlite3, 'connect', lambda *a, **kw: connect(*a, factory=Paused, **kw))
+        with pytest.raises(RuntimeError, match='interrupt installation'):
+            Ledger(path)
+    assert writer.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall() == []
+    # No open transaction can be left behind by the failed constructor.
+    writer.execute('BEGIN IMMEDIATE')
+    writer.rollback()
+    led = Ledger(path)
+    with writer:
+        assert _prune_0_19_0(writer, 10) == 1
+    writer.close()
+    add(led, 'T', 1, at=30, org='second')
+    led.flush()
+    assert led.task_outcome_history('T') == []
+    led.close()
+
+
+def test_previously_installed_trigger_is_upgraded_in_place(tmp_path):
+    path = str(tmp_path / 'preview.db')
+    led = Ledger(path)
+    add(led, 'T', 1)
+    led.set_task_outcome('T', True, source='human')
+    led.close()
+    with sqlite3.connect(path) as conn:
+        conn.execute('DROP TRIGGER tasks_unarchived_change')
+        conn.execute('DROP TRIGGER IF EXISTS task_history_archived')
+        # Old builds with this name used a history comparison that could skip a real change.
+        conn.execute('CREATE TRIGGER tasks_unarchived_change AFTER UPDATE OF success ON tasks '
+                     'WHEN 0 BEGIN SELECT 1; END')
+        conn.execute('CREATE TRIGGER unrelated AFTER UPDATE OF success ON tasks BEGIN SELECT 1; END')
+    conn.close()
+    Ledger(path).close()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='unrelated'").fetchone()
+        _outcome_0_19_0(conn, 'T', 0)
+        assert conn.execute('SELECT success, source FROM tasks').fetchall() == [(0, None)]
+        assert conn.execute('SELECT success, source FROM task_history').fetchall() == [(1, 'human')]
+    conn.close()

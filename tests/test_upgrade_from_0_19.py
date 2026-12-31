@@ -840,3 +840,22 @@ def test_downgrade_0_19_0_prune_must_not_leak_task_history_to_another_owner(tmp_
         assert led.task_outcome_history("task-fail-misses") == []
     finally:
         led.close()
+
+
+def test_old_writer_after_reopen_in_same_clock_tick(tmp_path, monkeypatch):
+    src_019 = _extract_0_19_0_src(tmp_path)
+    db = _create_schema_15_ledger(tmp_path / "same-tick.db")
+    task = "task-ok-hits"
+    led = Ledger(str(db))
+    with monkeypatch.context() as m:
+        m.setattr(time, "time", lambda: 123.)
+        led.set_task_outcome(task, True, source="test")
+        led.set_task_outcome(task, None, replace=True)
+        led.set_task_outcome(task, True, source="test")
+    led.close()
+    assert _run_py_cli(src_019, "task", task, "--failure", "--ledger", str(db)).returncode == 0
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT success, source FROM tasks WHERE task_id = ?", (task,)).fetchone() == (0, None)
+        assert conn.execute("SELECT success, source, recorded_at FROM task_history WHERE task_id = ? ORDER BY id",
+                            (task,)).fetchall() == [(1, "test", 123.)] * 2
+    conn.close()

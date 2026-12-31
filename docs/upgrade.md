@@ -53,8 +53,14 @@ Opening a 0.19.0 ledger for writing (`report`, `fixes`, `export`, `task`, `serve
 - `tasks` gains one nullable column: `source TEXT`. Existing task labels keep `source IS NULL`
   (reported as `unknown` by `outcomes` and `inspect`).
 - A new table `task_history` is created to archive replaced task labels from `prefixwise task --replace`.
-- Two triggers, `tasks_unarchived_change` and `entries_owner_gone`, keep `tasks.source` and
-  `task_history` correct when 0.19.0 writes to the same file (see "Rolling back to 0.19.0").
+- Two indexes support correction and retention lookups: `task_history_task` on the history
+  and `entries_task_owner` on task ID and owner for requests with a task ID. Building the latter
+  on an existing ledger takes a write lock and extra disk space; allow time for this on large files.
+- Three persistent triggers protect the outcome metadata. `task_history_archived` detaches a
+  source when a correction archives the current label; the correcting writer supplies the new
+  source. `tasks_unarchived_change` handles an old writer that changes a label without archiving it.
+  `entries_owner_gone` clears history and attribution when the last request of an owner is deleted.
+  The distinction depends on the archive operation, not on the clock producing unique timestamps.
 
 Read-only commands behave as follows before migration:
 
@@ -93,12 +99,11 @@ by `CHANGELOG.md`:
 - **Write-lock contention:** While another process holds an active SQLite write transaction
   (`BEGIN IMMEDIATE`), read-only `outcomes` still completes immediately. The first migrating open
   waits up to 10 seconds for the write lock; if the lock does not clear, it exits 1
-  (`database is locked`) without altering or corrupting the schema-15 file. Once migrated to schema
-  16, `_add_columns` skips `BEGIN IMMEDIATE`, so subsequent `report` / `fixes` / `export` opens do
-  not block on writers.
+  (`database is locked`) without altering or corrupting the schema-15 file. Once the schema and triggers are current, checking
+  them on open does not require taking the write lock.
 - **Interrupted first open:** Because `Ledger.__init__` starts one `BEGIN IMMEDIATE` transaction
   before `ALTER TABLE entries ADD COLUMN cache_write_12h_tokens` and holds it through
-  `ALTER TABLE tasks ADD COLUMN source`, `CREATE TABLE IF NOT EXISTS task_history` and both triggers,
+  `ALTER TABLE tasks ADD COLUMN source`, `CREATE TABLE IF NOT EXISTS task_history` and all three triggers,
   a crash or `SIGKILL` at any point before `commit()` rolls back every schema change together. The
   ledger stays intact at schema 15 (`PRAGMA integrity_check = ok`, zero rows lost) and migrates
   cleanly on the next open. A ledger left partially migrated externally (for example, `entries`
@@ -129,19 +134,24 @@ pip install --no-deps --force-reinstall --require-hashes --only-binary=:all: -r 
 
 ### Writing task outcomes or pruning with 0.19.0
 
-0.19.0 knows neither `tasks.source` nor `task_history`. The two triggers are stored in the ledger
+0.19.0 knows neither `tasks.source` nor `task_history`. The triggers are stored in the ledger
 file, so they also run when 0.19.0 writes to it:
 
 - **`0.19.0 task` on a result that has a source.** 0.19.0 doesn't ask for `--replace`, so its new
   result is accepted. If that result differs, the new one has source `unknown`. The old one moves to
   `task_history` with its source, if the task still has requests in the ledger. A failure recorded by
-  0.19.0 never shows as `failure (test)`.
+  0.19.0 that replaces a test success therefore shows as `failure (unknown)`.
 - **`0.19.0 prune`.** When an owner's last request for a task ID is deleted, that ID's history and
   source go too. A different `(org, team, project)` that reuses the ID later doesn't see them.
 
-The triggers are added the first time this version opens the ledger for writing. If you used an
-earlier build of `next`, open the ledger once with this one (for example, `prefixwise report`) before
-going back to 0.19.0. The triggers can't repair a source or history that 0.19.0 already left behind.
+**Earlier builds of `next`:** A schema-16 ledger may still have missing or older triggers. Stop
+writers, open the ledger for writing once with this version (for example, `prefixwise report`),
+and wait for it to succeed before restarting old writers. Missing or outdated guards are installed
+in a single write transaction. If installation is interrupted, the previous set remains; repeat the
+upgrade before resuming writes. This cannot repair history or sources left by earlier writes.
+
+Rolling back the software alone does not remove these indexes or triggers. They continue to run for old
+writers. Restoring a pre-upgrade backup instead restores its original schema and contents.
 
 ### What 0.19.0 still reads differently
 

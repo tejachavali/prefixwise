@@ -356,17 +356,21 @@ _MIGRATIONS = {"task_id": "TEXT", "request_id": "TEXT", "completion_tokens": "IN
 _COLUMNS = [f.name for f in fields(LedgerEntry)]
 
 
-# In the file, not in Python, so that they also hold for writers from before tasks.source and task_history
-# (0.19.0 and older), which may still share or reopen a ledger this version has written.
-_TASK_GUARDS = (
-    "CREATE INDEX IF NOT EXISTS task_history_task ON task_history(task_id)",
-    # A sourced result changed without being archived first, as set_task_outcome does: the source belongs
-    # to the old result, so archive both and leave the new result without a source. A task without calls has
-    # no owner to keep history for, and no later delete of a call would remove it.
-    """CREATE TRIGGER IF NOT EXISTS tasks_unarchived_change AFTER UPDATE OF success ON tasks
+# Stored in the ledger so writers that know nothing about source and history also obey them.
+_TASK_GUARDS = {
+    # A deliberate correction (also on older next builds) archives the old row before the upsert.
+    # Detach its source in that same transaction. The upsert supplies the new source, even when
+    # it is the same. A previous history row, or a repeated wall-clock time, is not this event.
+    "task_history_archived": """AFTER INSERT ON task_history
+       WHEN NEW.source IS NOT NULL
+       BEGIN
+           UPDATE tasks SET source = NULL WHERE task_id = NEW.task_id
+               AND success = NEW.success AND source = NEW.source AND recorded_at IS NEW.recorded_at;
+       END""",
+    # An old writer changes success but leaves source untouched. The old result differs from
+    # the current one, so appending here cannot match the row in task_history_archived.
+    "tasks_unarchived_change": """AFTER UPDATE OF success ON tasks
        WHEN NEW.success <> OLD.success AND OLD.source IS NOT NULL AND NEW.source IS OLD.source
-            AND (OLD.success, OLD.source, OLD.recorded_at) IS NOT (SELECT success, source, recorded_at
-                 FROM task_history WHERE task_id = OLD.task_id ORDER BY id DESC LIMIT 1)
        BEGIN
            INSERT INTO task_history (task_id, success, source, recorded_at)
            SELECT OLD.task_id, OLD.success, OLD.source, OLD.recorded_at
@@ -376,7 +380,7 @@ _TASK_GUARDS = (
     # An owner's last call on a task goes: a reused ID may then name one other owner, who must not
     # inherit the source or the history. Look for those first: the search for the owner's other calls can
     # pass every call another owner has on the task.
-    """CREATE TRIGGER IF NOT EXISTS entries_owner_gone AFTER DELETE ON entries
+    "entries_owner_gone": """AFTER DELETE ON entries
        WHEN (EXISTS (SELECT 1 FROM task_history WHERE task_id = OLD.task_id)
              OR EXISTS (SELECT 1 FROM tasks WHERE task_id = OLD.task_id AND source IS NOT NULL))
             AND NOT EXISTS (SELECT 1 FROM entries WHERE task_id = OLD.task_id
@@ -385,7 +389,31 @@ _TASK_GUARDS = (
            DELETE FROM task_history WHERE task_id = OLD.task_id;
            UPDATE tasks SET source = NULL WHERE task_id = OLD.task_id AND source IS NOT NULL;
        END""",
-)
+}
+
+
+def _install_task_guards(conn) -> None:
+    """Upgrade even a ledger with all schema-16 columns but missing or older triggers."""
+    def stale():
+        installed = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' "
+                                      "AND tbl_name IN ('tasks', 'task_history', 'entries')"))
+        for name, body in _TASK_GUARDS.items():
+            sql = f"CREATE TRIGGER {name} {body}"
+            if installed.get(name) != sql:
+                yield name, sql
+
+    # Do not take the writer lock on every open. After waiting for a concurrent installer,
+    # recheck under the lock and replace only our own out-of-date definitions.
+    if not conn.in_transaction and any(stale()):
+        conn.execute("BEGIN IMMEDIATE")
+    conn.execute("CREATE INDEX IF NOT EXISTS task_history_task ON task_history(task_id)")
+    # Without the owner key, each deleted row can scan every surviving call on a shared task.
+    conn.execute("CREATE INDEX IF NOT EXISTS entries_task_owner ON entries(task_id, org, team, project) "
+                 "WHERE task_id IS NOT NULL")
+    if conn.in_transaction:
+        for name, sql in stale():
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+            conn.execute(sql)
 
 
 def _add_columns(conn, table: str, columns: dict) -> None:
@@ -644,9 +672,12 @@ class Ledger:
                     source TEXT, recorded_at REAL
                 )"""
             )
-            for guard in _TASK_GUARDS:
-                self._conn.execute(guard)
-            self._conn.commit()
+            try:
+                _install_task_guards(self._conn)
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
             if scrubbed:
                 _purge_freed_pages(self._conn, path, scrubbed)
 
