@@ -30,10 +30,10 @@ import stat
 import sys
 from collections import Counter
 
-from . import generation, repeated
+from . import generation, metrics, repeated
 from .classifier import CACHE_NOT_REPORTED, NO_CACHED_COUNT, SHED_UNDER_LOAD, MissCause
 from .findings import CAUSE_PLAIN, ranked
-from .ledger import SCHEMA_VERSION
+from .ledger import SCHEMA_VERSION, TASK_SOURCES
 from .next_step import FIX_PLAIN, SCOPE_TEXT, _count
 from .records import valid_edge
 
@@ -298,6 +298,26 @@ def _priced(value) -> bool:
     return type(value) in (int, float) and 0 <= value <= sys.float_info.max
 
 
+def _task_label(tasks: dict, row: dict) -> None:
+    """Group privately. Missing labels add no evidence; conflicting or bad labels keep a task unknown."""
+    task = row.get("task_id")
+    if not isinstance(task, str) or not task.strip():
+        return
+    scope = row.get("team"), row.get("project")  # organization is checked across the whole file
+    previous, label = tasks.get(task, (scope, None))
+    success, source = row.get("task_success"), row.get("task_source")
+    # Sinks and exports write booleans as 0/1. Never coerce a string, a float or an HTTP status.
+    if (scope != previous or any(v is not None and not isinstance(v, str) for v in scope)
+            or any(k in row for k in ("task_status", "task_outcome", "task_outcome_source", "task_success_source"))
+            or (source is not None and source not in TASK_SOURCES)
+            or (success is not None and (type(success) not in (bool, int) or success not in (0, 1)))):
+        label = (None, None)
+    elif success is not None or source is not None:
+        current = (success, source)
+        label = current if label is None or label == current else (None, None)
+    tasks[task] = (scope, label)
+
+
 def _ledger_record(row: dict, seen: set, gaps: Counter) -> dict:
     version = row.get("schema_version")  # None on rows from before schema 3
     _need(version is None or (_count(version) and version >= 1), "schema_version is not a ledger schema")
@@ -560,6 +580,7 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
     scope = None
     groups = repeated.Groups()
     tools = {}
+    tasks = {}
 
     try:
         for line, doc in documents(text, expected):
@@ -593,6 +614,7 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
                 if kind == "ledger":
                     gaps["flat_ledger"] += 1
                     record = _ledger_record(item, seen, gaps)
+                    _task_label(tasks, item)
                     record.update(generation.read_ledger(item))
                 elif observe_span is not None:
                     record, identity = observe_span(item, attrs, gaps, issues)
@@ -622,7 +644,10 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
         raise TraceFileError(f"{path} holds no span.")
     traces = _join(records, ids, gaps, isolate_missing=observe_span is not None)
     _relative_times(records, clocks)
-    return {"source": source, "records": records, "traces": traces, "gaps": gaps}
+    loaded = {"source": source, "records": records, "traces": traces, "gaps": gaps}
+    if tasks:
+        loaded["outcomes"] = metrics.outcome_counts(Counter(label or (None, None) for _, label in tasks.values()))
+    return loaded
 
 
 # -- the graph ----------------------------------------------------------------------------
@@ -774,9 +799,12 @@ def review_with_usage(loaded: dict) -> tuple[dict, dict]:
 
 
 def inspect_file(path: str, max_bytes: int = MAX_BYTES, max_records: int = MAX_RECORDS) -> dict:
-    """`prefixwise inspect PATH` as data: {"source", "graph", "review"} (see `graph` and `review`)."""
+    """`prefixwise inspect PATH` as data, with outcome counts when tasks are identified."""
     loaded = load(path, max_bytes, max_records)
-    return {"source": loaded["source"], "graph": graph(loaded), "review": review(loaded)}
+    report = {"source": loaded["source"], "graph": graph(loaded), "review": review(loaded)}
+    if "outcomes" in loaded:
+        report["outcomes"] = loaded["outcomes"]
+    return report
 
 
 # -- in the terminal ----------------------------------------------------------------------
@@ -786,7 +814,10 @@ def _n(n: int, noun: str) -> str:
 
 
 def render(report: dict) -> str:
-    return render_graph(report) + "\n\n" + render_review(report["review"])
+    sections = [render_graph(report)]
+    if "outcomes" in report:
+        sections.append(metrics.render_outcomes(report["outcomes"]))
+    return "\n\n".join([*sections, render_review(report["review"])])
 
 
 def render_graph(report: dict) -> str:

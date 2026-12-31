@@ -98,15 +98,32 @@ task, api, status, error, divergence, waited_on, team, org, project, edge, day/h
 
 ## Task outcome coverage
 
-Use the original SQLite ledger, not an export of requests. Give every call for one unit of work the same
+Use the original SQLite ledger to check cost and coverage. Give every call for one unit of work the same
 `X-Prefixwise-Task-Id`, unique across the ledger. Record whether the work met **your** acceptance criterion
 (for example, whether a fix passed its tests). A model grade, successful HTTP response or cache hit is not
-that outcome. For two IDs already in the ledger:
+that outcome. Optionally say where it came from: `test` (an explicit test result), `ticket` (a ticket
+status) or `human` (a person's assessment). These are categories, not names, links or ticket numbers.
+
+Try it offline with two made-up tasks and three calls, including a retry:
 
 ```sh
-prefixwise task fix-1 --success --ledger work.db
-prefixwise task fix-2 --failure --ledger work.db
-prefixwise outcomes --ledger work.db --json
+work=$(mktemp -d)
+python - "$work/work.db" <<'PY'
+import sys
+from prefixwise.ledger import Ledger, LedgerEntry
+led = Ledger(sys.argv[1])
+for i, (task, cost) in enumerate([("fix-1", 0.10), ("fix-1", 0.20), ("fix-2", 0.20)]):
+    led.record(LedgerEntry(session_id="sample", agent_id="demo", provider="example", model="demo",
+                           cause="none", prompt_tokens=10, cached_tokens=0, avoidable_tokens=0,
+                           avoidable_cost=0, task_id=task, cost=cost, api="chat", request_id=f"call-{i}"))
+led.close()
+PY
+prefixwise task fix-1 --success --source test --ledger "$work/work.db"
+prefixwise outcomes --ledger "$work/work.db"  # the other task is still unknown
+prefixwise task fix-2 --failure --source human --ledger "$work/work.db"
+prefixwise outcomes --ledger "$work/work.db" --json
+prefixwise export --ledger "$work/work.db" --with-outcomes -o "$work/private.jsonl"
+prefixwise inspect "$work/private.jsonl"
 ```
 
 If those tasks account for all calls and cost $0.30 and $0.20 respectively, the estimate is **$0.50 per
@@ -115,7 +132,7 @@ It returns only aggregates, also available as `prefixwise.metrics.outcomes(ledge
 
 - `tasks_total` counts distinct nonempty IDs with selected requests, once across sessions and providers.
   `tasks_resolved` = `tasks_successful` + `tasks_failed`; the rest are `tasks_unresolved`. These count **current
-  ledger labels**, not independently verified results. Re-recording replaces a label. An outcome without a
+  ledger labels**, not independently verified results. An outcome without a
   selected request does not count. IDs spanning different (org, team, project) tuples, including missing
   labels, count once in `tasks_mixed_scope`: their actual business outcomes are indeterminate. Reuse within
   one tuple cannot be detected.
@@ -129,6 +146,62 @@ It returns only aggregates, also available as `prefixwise.metrics.outcomes(ledge
 - `cost_per_successful_task_usd` divides that sum by `tasks_successful` only with an empty `blockers` list.
   Otherwise it is `null`: look for unresolved, cut or mixed-scope IDs, unassigned, failed or unpriced calls,
   `no_success` or `cost_overflow`. Even complete coverage cannot detect missing or pruned requests.
+
+`outcomes` and `inspect` show counts by `status` and `source` (the `outcomes` array in JSON), not
+identifiers. Missing status is `unknown`. Old results retain their success or failure with source `unknown`.
+The ledger's current task label determines `report`, `outcomes` and `export --with-outcomes`. A different
+result on a previous attempt does not override it. Two unsourced labels still allow a retry to replace
+the first result. You can add a source to an agreeing label. Conflicting writes involving a source are
+refused unless you [correct the result locally](#correct-or-reopen-a-task). Use the same version for all
+writers: old writers don't check sources. `outcomes` reads without migrating the file. Opening it for
+writing adds a nullable `tasks.source` column and a `task_history` table; the request schema is unchanged.
+Python: `led.set_task_outcome(task_id, True, source="test")`. On request rows, `task_success` accepts
+booleans or integer 0 and 1, as written by SQLite and JSONL.
+
+**Keep the export private:** unlike the reports, the file contains IDs. `--with-outcomes` takes a JSONL
+snapshot with current `task_success` (1, 0 or null) and `task_source` on each selected call. Add
+`--where task=fix-1` to inspect just one task. Without this option, raw exports and live sinks contain only the
+outcome, if any, recorded on the call itself. Later labels don't update old files. `inspect` groups by
+nonempty task ID in that file; it can't detect missing calls or labels outside the file. Malformed or
+contradictory labels and IDs spanning teams or projects give an unknown result and source; as before,
+`inspect` refuses files mixing organizations. A mixed-scope ID also appears as unknown in the ledger's
+source breakdown, even if the coverage counts include its label. Neither HTTP nor tool status is a task
+outcome. OTLP spans don't carry these ledger labels.
+
+For JSONL, CSV and baseline exports, choose a trusted output directory. Ordinary files are published
+atomically with owner-only permissions (0600). A symlink to an existing regular file you own, or a file
+with multiple hard links, keeps its identity. After staging the export, Prefixwise sets that file to 0600
+and copies the data in place. All names for it see the new data; that last copy is not atomic. Regular
+files under Linux `/dev/shm` get the same protections. The ledger and its sidecars are never destinations,
+including the writer lock beside the name passed to `--ledger` when that name is a symlink.
+Give `-o` a file name: `report/` and `report/.` require a directory and won't overwrite `report`,
+even through a link. For `--baseline`, omit `-o` to use the default file; an empty name is an error.
+
+For streaming, `-o` accepts `/dev/stdout`, an existing named pipe or a symlink to one (waits for a reader),
+or an open writable file or pipe descriptor named directly as `/dev/fd/N` or `/proc/self/fd/N` where supported.
+This works with shell process substitution, for example `prefixwise export -o >(gzip -c > private.jsonl.gz)`
+in Bash. Prefixwise does not truncate streams or change their permissions. Protect the pipe and any
+redirected file yourself, for example by running in a private directory with `umask 077`.
+
+### Correct or reopen a task
+
+Continuing the example above, correct the failed task, then reopen it if the work needs another review:
+
+```sh
+prefixwise task fix-2 --replace --success --source ticket --ledger "$work/work.db"
+prefixwise task fix-2 --replace --unknown --ledger "$work/work.db"
+prefixwise outcomes --ledger "$work/work.db"  # one resolved, one unknown
+```
+
+A correction needs a current result and requests in a single scope. Supply the new source explicitly;
+omitting it clears the old one. `--unknown` takes no source and removes the current result. Record the
+next result normally. In Python pass `replace=True` and use `None` as the result to reopen.
+
+Each changed `--replace` saves the prior result, source and recording time in the same transaction.
+`led.task_outcome_history(task_id)` returns these prior labels oldest first, not a log of ordinary retries.
+History is **private ledger data**: it is keyed by task ID locally, never included in HTTP responses or
+exports, and unavailable for a task spanning multiple scopes. Pruning the last request in a scope removes
+history and clears source attribution for that ID so a different owner cannot inherit it.
 
 ## Interfaces
 
