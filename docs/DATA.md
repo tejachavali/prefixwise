@@ -152,9 +152,11 @@ identifiers. Missing status is `unknown`. Old results retain their success or fa
 The ledger's current task label determines `report`, `outcomes` and `export --with-outcomes`. A different
 result on a previous attempt does not override it. Two unsourced labels still allow a retry to replace
 the first result. You can add a source to an agreeing label. Conflicting writes involving a source are
-refused unless you [correct the result locally](#correct-or-reopen-a-task). Use the same version for all
-writers: old writers don't check sources. `outcomes` reads without migrating the file. Opening it for
-writing adds a nullable `tasks.source` column and a `task_history` table; the request schema is unchanged.
+refused unless you [correct the result locally](#correct-or-reopen-a-task). `outcomes` reads without
+migrating the file. Opening it for writing adds a nullable `tasks.source` column, a `task_history` table and
+three triggers; the request schema is unchanged. Use the same version for all writers: 0.19.0 and older don't
+check sources, so they can still change a sourced result. The triggers then leave the new result with source
+`unknown` and, if the task still has requests, archive the old one.
 Python: `led.set_task_outcome(task_id, True, source="test")`. On request rows, `task_success` accepts
 booleans or integer 0 and 1, as written by SQLite and JSONL.
 
@@ -199,9 +201,11 @@ next result normally. In Python pass `replace=True` and use `None` as the result
 
 Each changed `--replace` saves the prior result, source and recording time in the same transaction.
 `led.task_outcome_history(task_id)` returns these prior labels oldest first, not a log of ordinary retries.
+It also holds a sourced result that an older version overwrote.
 History is **private ledger data**: it is keyed by task ID locally, never included in HTTP responses or
 exports, and unavailable for a task spanning multiple scopes. Pruning the last request in a scope removes
-history and clears source attribution for that ID so a different owner cannot inherit it.
+history and clears source attribution for that ID so a different owner cannot inherit it. This also holds
+when an older version prunes a ledger this version has opened for writing.
 
 ## Interfaces
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- [Task outcomes by source](docs/DATA.md#task-outcome-coverage) (#459). `task` and both HTTP task endpoints accept a source (`test`, `ticket` or `human`). `outcomes` and `inspect` count results without showing IDs. Use `export --with-outcomes -o FILE` for a private snapshot. Conflicts involving a sourced label require an explicit local `task --replace`, which saves the previous result. `--replace --unknown` reopens the task.
+- [Task outcomes by source](docs/DATA.md#task-outcome-coverage) (#459). `task` and both HTTP task endpoints accept a source (`test`, `ticket` or `human`). `outcomes` and `inspect` count results without showing IDs. Use `export --with-outcomes -o FILE` for a private snapshot. Conflicts involving a sourced label require an explicit local `task --replace`, which saves the previous result. `--replace --unknown` reopens the task. If 0.19.0 or older later writes the same ledger, a sourced result it changes is archived and shown without a source, and its `prune` clears a task's history and source when it deletes an owner's last request for it.
 
 - [`prefixwise filter-trace` and `trace_filter.filter_bytes`](docs/opentelemetry.md#save-a-structural-copy) build a structural copy of an OTLP or ledger export before saving. The copy omits original names, ids and text but is not anonymous.
 
@@ -16,7 +16,7 @@
 
 - `prefixwise import gateway` can summarize a single block-hash trace without a ledger. It reports shared prefixes in blocks and cache reads only where counted, not causes or savings (#447).
 
-**Before you upgrade** (from 0.19.0):
+**Before you upgrade** (from 0.19.0): [backup, upgrade and rollback steps](docs/upgrade.md).
 
 - **Verdicts that change:** a Chat Completions call that uses the older `functions` list now has a tool block per function. In a session that spans the upgrade, the first such call after it is compared with a turn recorded without them, so it will probably read as one `tool_catalog_change`; later turns compare as before. `function_call` is compared as a prompt parameter.
 - **Imported rows say whether a call was streamed:** `prefixwise import gateway` and the copy intake (`POST /api/v1/copies`, which replays the same way) marked every row as not streamed, where the proxy marks a streamed call's row. Rows imported or copied from now on carry the call's `stream`; rows already in a ledger keep `stream = 0`. Verdicts and counts are unchanged. Found by the check that every way in gives the same rows (#275).
