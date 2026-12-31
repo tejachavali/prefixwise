@@ -1545,7 +1545,7 @@ def _import_gateway(log_path: str, ledger_path: str, args, since: float | None) 
             out = (before, since)
             gone = [r[0] for r in conn.execute("SELECT DISTINCT task_id FROM entries WHERE id > ? AND "
                                                "recorded_at < ? AND task_id IS NOT NULL", out)]
-            led._delete_entries_locked("id > ? AND recorded_at < ?", out)
+            conn.execute("DELETE FROM entries WHERE id > ? AND recorded_at < ?", out)
             for task in gone:  # a task only the dropped requests named goes with them
                 conn.execute("DELETE FROM tasks WHERE task_id = ? AND NOT EXISTS "
                              "(SELECT 1 FROM entries WHERE task_id = ?)", (task, task))

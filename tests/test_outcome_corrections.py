@@ -223,3 +223,78 @@ def test_history_refuses_a_corrupt_source_without_echoing_it():
     with pytest.raises(ValueError) as err:
         led.task_outcome_history(MARK)
     assert MARK not in str(err.value)
+
+
+# What prefixwise 0.19.0 runs. It knows neither tasks.source nor task_history, and may still write this file.
+def _outcome_0_19_0(conn, task, success):
+    conn.execute("""INSERT INTO tasks (task_id, success, recorded_at) VALUES (?,?,?)
+                    ON CONFLICT(task_id) DO UPDATE SET success=excluded.success,
+                                                      recorded_at=excluded.recorded_at""", (task, success, 5))
+
+
+def _prune_0_19_0(conn, cutoff):
+    conn.execute("DELETE FROM entries WHERE recorded_at < ?", (cutoff,))
+    conn.execute("DELETE FROM tasks WHERE task_id NOT IN (SELECT task_id FROM entries WHERE task_id IS NOT NULL)")
+
+
+def test_an_older_writer_cannot_put_its_result_under_a_recorded_source():
+    led = Ledger()
+    add(led, MARK, 1)
+    led.set_task_outcome(MARK, True, source="test")
+    recorded = led.conn.execute("SELECT recorded_at FROM tasks").fetchone()[0]
+    _outcome_0_19_0(led.conn, MARK, 1)  # it agrees, so the test result still stands
+    assert metrics.outcomes(led)["outcomes"] == [{"status": "success", "source": "test", "tasks": 1}]
+    led.conn.execute("UPDATE tasks SET recorded_at = ?", (recorded,))
+    _outcome_0_19_0(led.conn, MARK, 0)
+    assert metrics.outcomes(led)["outcomes"] == [{"status": "failure", "source": "unknown", "tasks": 1}]
+    replaced = [{"success": True, "source": "test", "recorded_at": recorded}]
+    assert led.task_outcome_history(MARK) == replaced
+    _outcome_0_19_0(led.conn, MARK, 1)  # nothing sourced is lost by this one
+    assert metrics.outcomes(led)["outcomes"] == [{"status": "success", "source": "unknown", "tasks": 1}]
+    assert led.task_outcome_history(MARK) == replaced
+
+
+def test_a_correction_from_the_same_source_keeps_it_and_is_archived_once():
+    led = Ledger()
+    add(led, MARK, 1)
+    led.set_task_outcome(MARK, True, source="test")
+    for success in (False, True, False):
+        led.set_task_outcome(MARK, success, source="test", replace=True)
+    assert [(h["success"], h["source"]) for h in led.task_outcome_history(MARK)] == [
+        (True, "test"), (False, "test"), (True, "test")]
+    assert metrics.outcomes(led)["outcomes"] == [{"status": "failure", "source": "test", "tasks": 1}]
+
+
+def test_pruning_with_an_older_version_never_exposes_another_owners_history_or_source():
+    led = Ledger()
+    for task in ("gone", "reopened", "shared", "kept"):
+        add(led, task, 1, at=1, org="first")
+        led.set_task_outcome(task, False, source="human")
+        led.set_task_outcome(task, True, source="test", replace=True)
+    led.set_task_outcome("reopened", None, replace=True)
+    add(led, "shared", 2, at=100, org="second")
+    add(led, "kept", 2, at=100, org="first")
+    _prune_0_19_0(led.conn, 60)
+    add(led, "gone", 1, at=100, org="second")
+    add(led, "reopened", 1, at=100, org="second")
+    assert [led.task_outcome_history(task) for task in ("gone", "reopened", "shared")] == [[], [], []]
+    assert len(led.task_outcome_history("kept")) == 1
+    assert led.conn.execute("SELECT task_id, source FROM tasks ORDER BY task_id").fetchall() == [
+        ("kept", "test"), ("shared", None)]
+
+
+def test_a_current_ledger_gains_the_guards_once_then_opens_beside_a_busy_writer(tmp_path):
+    path = str(tmp_path / "work.db")
+    Ledger(path).close()
+    with sqlite3.connect(path) as conn:
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
+            conn.execute(f"DROP TRIGGER {name}")
+    conn.close()
+    Ledger(path).close()
+    writer = sqlite3.connect(path, isolation_level=None)
+    assert writer.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'").fetchone() == (2,)
+    writer.execute("BEGIN IMMEDIATE")
+    led = Ledger(path)  # no write lock needed, so this does not wait or fail
+    led.close()
+    writer.execute("ROLLBACK")
+    writer.close()

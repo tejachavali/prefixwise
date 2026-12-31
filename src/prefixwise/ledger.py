@@ -356,6 +356,33 @@ _MIGRATIONS = {"task_id": "TEXT", "request_id": "TEXT", "completion_tokens": "IN
 _COLUMNS = [f.name for f in fields(LedgerEntry)]
 
 
+# In the file, not in Python, so that they also hold for writers from before tasks.source and task_history
+# (0.19.0 and older), which may still share or reopen a ledger this version has written.
+_TASK_GUARDS = (
+    "CREATE INDEX IF NOT EXISTS task_history_task ON task_history(task_id)",
+    # A sourced result changed without being archived first, as set_task_outcome does: the source belongs
+    # to the old result, so archive both and leave the new result without a source.
+    """CREATE TRIGGER IF NOT EXISTS tasks_unarchived_change AFTER UPDATE OF success ON tasks
+       WHEN NEW.success <> OLD.success AND OLD.source IS NOT NULL AND NEW.source IS OLD.source
+            AND (OLD.success, OLD.source, OLD.recorded_at) IS NOT (SELECT success, source, recorded_at
+                 FROM task_history WHERE task_id = OLD.task_id ORDER BY id DESC LIMIT 1)
+       BEGIN
+           INSERT INTO task_history (task_id, success, source, recorded_at)
+           VALUES (OLD.task_id, OLD.success, OLD.source, OLD.recorded_at);
+           UPDATE tasks SET source = NULL WHERE task_id = OLD.task_id;
+       END""",
+    # An owner's last call on a task goes: a reused ID may then name one other owner, who must not
+    # inherit the source or the history.
+    """CREATE TRIGGER IF NOT EXISTS entries_owner_gone AFTER DELETE ON entries
+       WHEN OLD.task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM entries WHERE task_id = OLD.task_id
+            AND org IS OLD.org AND team IS OLD.team AND project IS OLD.project)
+       BEGIN
+           DELETE FROM task_history WHERE task_id = OLD.task_id;
+           UPDATE tasks SET source = NULL WHERE task_id = OLD.task_id AND source IS NOT NULL;
+       END""",
+)
+
+
 def _add_columns(conn, table: str, columns: dict) -> None:
     """Avoid taking a write lock on a current ledger. Recheck after acquiring it on an upgrade."""
     def existing():
@@ -612,6 +639,8 @@ class Ledger:
                     source TEXT, recorded_at REAL
                 )"""
             )
+            for guard in _TASK_GUARDS:
+                self._conn.execute(guard)
             self._conn.commit()
             if scrubbed:
                 _purge_freed_pages(self._conn, path, scrubbed)
@@ -839,16 +868,6 @@ class Ledger:
                     print(f"prefixwise: sink {key} failed ({type(exc).__name__}: {exc}); the ledger is unaffected",
                           file=sys.stderr, flush=True)
 
-    def _delete_entries_locked(self, where: str, args: tuple) -> int:
-        # If an owner's last call disappears, a reused ID may stop looking mixed.
-        # Don't let that expose a source or correction history to the remaining owner.
-        expired = f"""SELECT task_id FROM entries WHERE task_id IS NOT NULL
-                      GROUP BY task_id, org, team, project
-                      HAVING MIN(CASE WHEN {where} THEN 1 ELSE 0 END) = 1"""
-        self._conn.execute(f"UPDATE tasks SET source = NULL WHERE source IS NOT NULL AND task_id IN ({expired})", args)
-        self._conn.execute(f"DELETE FROM task_history WHERE task_id IN ({expired})", args)
-        return self._conn.execute(f"DELETE FROM entries WHERE {where}", args).rowcount
-
     def prune(self, older_than_seconds: float, undated: bool = False) -> int:
         """Delete entries recorded more than older_than_seconds ago (and, with
         undated, rows from before timestamps were recorded). Tasks no remaining
@@ -858,7 +877,7 @@ class Ledger:
             cutoff = time.time() - older_than_seconds
             where = "recorded_at < ?" + (" OR recorded_at IS NULL" if undated else "")
             with self._conn:
-                n = self._delete_entries_locked(where, (cutoff,))
+                n = self._conn.execute(f"DELETE FROM entries WHERE {where}", (cutoff,)).rowcount
                 self._conn.execute("DELETE FROM tasks WHERE task_id NOT IN "
                                    "(SELECT task_id FROM entries WHERE task_id IS NOT NULL)")
             if n:
