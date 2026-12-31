@@ -36,76 +36,123 @@ def _documents(text, expected):
                 _need(remaining > 0, "too many records to normalize")
                 remaining -= 1
                 for key, size in (("traceId", 16), ("spanId", 8), ("parentSpanId", 8)):
-                    ident = span.get(key, "")
-                    if key == "parentSpanId" and ident == "":
+                    ident = span.get(key)
+                    if not isinstance(ident, str):
                         continue
-                    _need(isinstance(ident, str), "expected a string ID")
-                    is_bytes = len(ident) != 2 * size  # the shared reader checks hex syntax and nonzero IDs
+                    is_bytes = len(ident) == 4 * ((size + 2) // 3)
+                    try:
+                        if is_bytes:
+                            data = base64.b64decode(ident, validate=True)
+                            if len(data) != size or base64.b64encode(data).decode() != ident:
+                                continue
+                            span[key] = data.hex()
+                        trace._hex_id(span[key], 2 * size, key)
+                    except ValueError:
+                        continue  # malformed IDs are isolated on the step; they cannot select an encoding
                     _need(encoded is None or encoded == is_bytes, "mixed ID encodings")
                     encoded = is_bytes
-                    if encoded:
-                        _need(len(ident) == 4 * ((size + 2) // 3), "invalid protobuf ID length")
-                        try:
-                            data = base64.b64decode(ident, validate=True)
-                        except ValueError:
-                            raise trace._Bad("invalid protobuf ID") from None
-                        _need(len(data) == size and base64.b64encode(data).decode() == ident,
-                              "noncanonical protobuf ID")
-                        span[key] = data.hex()
             yield None, doc
 
 
-def _step(native, kind, failed):
-    # Allowlist fields shared by all formats. Never return an input object or a native verdict.
-    row = {k: native[k] for k in ("parent", "dropped", "duration_ns", "timing_invalid", "siblings_start_ns",
-                                  "prompt_tokens", "cached_tokens")}
-    row.update(kind=kind, operation=_OPERATIONS.get(kind, "unknown"), failed=failed, model=None, tool=None,
-               output_tokens=None, total_tokens=None, cache_write_tokens=None)
-    return row
+def _text(value, issues, field):
+    if isinstance(value, str) and value.strip():
+        return value
+    issues.add(field)
+    return None
 
 
-def _observe(span, attrs, gaps):
+def _number(value, issues, field):
+    if value is None or _count(value):
+        return value
+    issues.add(field)
+    return None
+
+
+def _step(kind, failed, issues):
+    # No identifier, payload or verdict fields cross this boundary.
+    return dict(kind=kind, operation=_OPERATIONS.get(kind, "unknown"), parent=None, failed=failed,
+                model=None, tool=None, dropped=False, duration_ns=None, timing_invalid=False,
+                siblings_start_ns=None, prompt_tokens=None, cached_tokens=None, output_tokens=None,
+                total_tokens=None, cache_write_tokens=None, issues=issues)
+
+
+def _usage(row, prompt, cached, output, total, written=None):
+    """Retain independent measurements. Never infer a component from a total or use a custom verdict."""
+    issues = row["issues"]
+    native = trace._record("unknown", "unknown", "unknown", False)
+    trace._facts(native, None, None, prompt, cached, None, None, None)
+    for field, value in (("prompt_tokens", prompt), ("cached_tokens", cached)):
+        if value is not None and native[field] is None:
+            issues.add(field)
+    prompt, cached = native["prompt_tokens"], native["cached_tokens"]
+    if native["invalid"] and prompt is not None and cached is not None:
+        issues.add("cached_tokens")  # more read than sent
+        cached = None
+    output = _number(output, issues, "output_tokens")
+    written = _number(written, issues, "cache_write_tokens")
+    total = _number(total, issues, "total_tokens")
+    if prompt is not None and written is not None and written + (cached or 0) > prompt:
+        if written <= prompt:  # the two parts cannot both be correct
+            issues.add("cached_tokens")
+            cached = None
+        issues.add("cache_write_tokens")
+        written = None
+    minimum = (prompt if prompt is not None else (cached or 0) + (written or 0)) + (output or 0)
+    if total is not None and (minimum > total or (prompt is not None and output is not None and minimum != total)):
+        issues.add("total_tokens")
+        total = None
+    row.update(prompt_tokens=prompt, cached_tokens=cached, output_tokens=output, total_tokens=total,
+               cache_write_tokens=written)
+
+
+def _observe(span, attrs, gaps, issues):
     kind = None
     if "openinference.span.kind" in attrs:
-        kind = _label(attrs["openinference.span.kind"])
+        kind = _text(attrs["openinference.span.kind"], issues, "kind")
         if kind not in _OPERATIONS:
             kind = "UNKNOWN"
-    # Only pass measured OpenInference fields into the native status and count checks. In
-    # particular, do not read a verdict, a provider marker or an identity from custom fields.
-    measured = {}
-    if "error.type" in attrs:
-        measured["error.type"] = _label(attrs["error.type"])
-    if kind == "LLM":
-        for source, target in (("prompt", "input_tokens"), ("prompt_details.cache_read", "cache_read.input_tokens")):
-            if "llm.token_count." + source in attrs:
-                measured["gen_ai.usage." + target] = attrs["llm.token_count." + source]
-    native = trace._span_record(span, measured, gaps)
-    _need(not native["invalid"], "invalid OpenInference input or cache count")
-    code = span.get("status", {}).get("code", 0)
+    try:
+        code = trace._status_code(span)
+    except trace._Bad:
+        issues.add("failed")
+        code = None
     ok = code in (1, "STATUS_CODE_OK")
-    _need(not (ok and native["failed"]), "error conflicts with OK status")
-    failed = native["failed"] if ok or native["failed"] else None
-    row = _step(native, kind, failed)
+    error = "error.type" in attrs and _text(attrs["error.type"], issues, "failed") is not None
+    # A malformed signal cannot cancel an independent, valid one. Only valid signals can conflict.
+    if ok and error:
+        issues.add("failed")
+        failed = None
+    elif error or code in (2, "STATUS_CODE_ERROR"):
+        failed = True
+    else:
+        failed = False if ok else None
+    row = _step(kind, failed, issues)
+    dropped = span.get("droppedAttributesCount", 0)
+    if not _count(dropped) or dropped >= 2**32:  # OTLP droppedAttributesCount is uint32
+        issues.add("dropped")
+        row["dropped"] = None
+    elif dropped:
+        row["dropped"] = True
+        gaps["dropped_attributes"] += 1
     if kind == "TOOL" and "tool.name" in attrs:
-        row["tool"] = _label(attrs["tool.name"])
+        row["tool"] = _text(attrs["tool.name"], issues, "tool")
     model_key = {"LLM": "llm.model_name", "EMBEDDING": "embedding.model_name"}.get(kind)
     if model_key in attrs:
-        row["model"] = _label(attrs[model_key])
+        row["model"] = _text(attrs[model_key], issues, "model")
     if kind == "LLM":
-        for source, target in (("completion", "output_tokens"), ("total", "total_tokens"),
-                               ("prompt_details.cache_write", "cache_write_tokens")):
-            value = attrs.get("llm.token_count." + source)
-            _need(value is None or _count(value), "invalid OpenInference token count")
-            row[target] = value
-        prompt, output, total = row["prompt_tokens"], row["output_tokens"], row["total_tokens"]
-        cache = (row["cached_tokens"] or 0) + (row["cache_write_tokens"] or 0)
-        if row["cache_write_tokens"] is not None and prompt is not None:
-            _need(cache <= prompt, "cache reads and writes exceed input")
-        if total is not None:
-            minimum = (prompt if prompt is not None else cache) + (output or 0)
-            _need(minimum <= total and (prompt is None or output is None or minimum == total),
-                  "inconsistent OpenInference total")
-    return row
+        _usage(row, attrs.get("llm.token_count.prompt"), attrs.get("llm.token_count.prompt_details.cache_read"),
+               attrs.get("llm.token_count.completion"), attrs.get("llm.token_count.total"),
+               attrs.get("llm.token_count.prompt_details.cache_write"))
+
+    def identity(key, length):
+        try:
+            return trace._hex_id(span.get(key), length, key)
+        except trace._Bad:
+            issues.add("parent" if key == "parentSpanId" else "identity")
+            return trace._UNREAD if key == "parentSpanId" else None  # not a root, never matches an ID
+
+    parent = None if span.get("parentSpanId", "") == "" else identity("parentSpanId", 16)
+    return row, (identity("traceId", 32), identity("spanId", 16), parent)
 
 
 _STAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
@@ -138,46 +185,71 @@ def _interval(start, end, row):
     return start_ns
 
 
-def _langfuse_usage(obs):
-    """Legacy amounts constrain the disjoint detail buckets, never supply a missing measurement."""
+def _langfuse_usage(obs, row):
+    """Legacy amounts constrain disjoint detail buckets, never supply a missing measurement."""
+    issues = row["issues"]
     usage = obs.get("usage")
-    if not isinstance(usage, dict) or usage.get("unit") != "TOKENS":
-        return None, None, None, None
+    if usage is None:
+        return
+    if not isinstance(usage, dict) or not isinstance(usage.get("unit", ""), (str, type(None))):
+        issues.add("usage")
+        return
+    if usage.get("unit") != "TOKENS":
+        return
     details = obs.get("usageDetails")
     if details is None:
         details = {}
-    _need(isinstance(details, dict) and all(_count(n) for n in details.values()), "invalid Langfuse token count")
-
-    def check(key, measured):
-        legacy = usage.get(key)
-        _need(legacy is None or _count(legacy), "invalid Langfuse usage")
-        # Zeros in the legacy fields can be defaults, unlike explicit zeros in usageDetails.
-        _need(not legacy or measured is None or legacy == measured, "conflicting Langfuse usage")
-        return legacy or measured
-
+    if not isinstance(details, dict):
+        issues.add("usage")
+        return
     unknown = not details.keys() <= {"input", "input_cached_tokens", "output", "output_reasoning_tokens", "total"}
+    confirmed = set()
 
-    def side(key, part):
-        # Without the base bucket, the part is only a lower bound. An unrecognized bucket
-        # could belong to either side, so neither side is a usable measurement in that case.
-        minimum = details.get(key, 0) + details.get(part, 0)
-        measured = minimum if key in details and not unknown else None
-        amount = check(key, measured)
-        _need(_count(minimum) and (amount is None or minimum <= amount), "inconsistent Langfuse token buckets")
-        return measured, amount, minimum if amount is None else amount
+    def side(key, part, field):
+        base = _number(details.get(key), issues, field)
+        extra = _number(details.get(part), issues, "cached_tokens" if key == "input" else field)
+        minimum = (base or 0) + (extra or 0)
+        # Never turn an unreadable part into a zero contribution to a reported amount.
+        measured = None
+        if base is not None and (part not in details or extra is not None) and not unknown:
+            measured = _number(minimum, issues, field)
+        legacy = _number(usage.get(key), issues, "usage") or None  # a legacy zero may be a default
+        if legacy and (minimum > legacy or (measured is not None and measured != legacy)):
+            issues.add(field)
+            measured = None
+            if key == "input" and extra is not None and extra > legacy:
+                issues.add("cached_tokens")
+                extra = None
+        if legacy is not None and legacy == measured:
+            confirmed.add(key)
+        amount = legacy or measured
+        return measured, extra, amount, minimum if amount is None else amount
 
-    prompt, sent, min_input = side("input", "input_cached_tokens")
-    output, generated, min_output = side("output", "output_reasoning_tokens")
-    total = check("total", details.get("total"))
-    if sent is not None and generated is not None:
-        _need(total is None or sent + generated == total, "inconsistent Langfuse total")
-        total = sent + generated  # validation only
-    if total is not None:
-        subtotal = sum(n for key, n in details.items() if key != "total")
-        _need(max(subtotal, min_input + min_output) <= total, "token buckets exceed total")
+    prompt, cached, sent, lower_in = side("input", "input_cached_tokens", "prompt_tokens")
+    output, _, generated, lower_out = side("output", "output_reasoning_tokens", "output_tokens")
+    total = _number(details.get("total"), issues, "total_tokens")
+    legacy = _number(usage.get("total"), issues, "usage") or None
     if unknown:
-        return None, None, None, None
-    return prompt, details.get("input_cached_tokens"), output, details.get("total")
+        issues.add("usage")  # an unrecognized bucket could belong to either side
+        return
+
+    def fits(amount):
+        return amount >= lower_in + lower_out and (sent is None or generated is None or amount == sent + generated)
+
+    # Disagreement between totals alone does not invalidate a consistent breakdown.
+    disputed = legacy and not fits(legacy) and (total is None or not fits(total))
+    if total is not None and (not fits(total) or (legacy and total != legacy)):
+        issues.add("total_tokens")
+        total = None
+    if disputed:
+        # Two independently confirmed sides isolate the error to the total. Otherwise
+        # the legacy sum disputes only the sides without a second measurement.
+        issues.add("total_tokens" if confirmed == {"input", "output"} else "usage")
+        if "input" not in confirmed:
+            prompt = cached = None
+        if "output" not in confirmed:
+            output = None
+    _usage(row, prompt, cached, output, total)
 
 
 def _langfuse(doc):
@@ -191,7 +263,7 @@ def _langfuse(doc):
     else:
         _need(not doc.keys() & {"resourceSpans", "meta", "cursor", "nextCursor", "hasMore", "page", "totalPages"},
               "expected a single complete Langfuse trace")
-        trace_id = _label(doc.get("id"))
+        enclosing_id = _label(doc.get("id"))
         observations = doc["observations"]
     _need(isinstance(observations, list) and 0 < len(observations) <= trace.MAX_RECORDS,
           "expected a nonempty list of observations within the record limit")
@@ -199,11 +271,13 @@ def _langfuse(doc):
     scope = None
     for obs in observations:
         _need(isinstance(obs, dict), "expected observation objects")
+        issues = set()
         if page:
-            _need({"parentObservationId", "startTime", "endTime", "projectId"} <= obs.keys(), "missing v2 core fields")
-            trace_id = _label(obs.get("traceId"))
+            _need("projectId" in obs, "missing v2 project")
+            trace_id = _text(obs.get("traceId"), issues, "identity")
         else:
-            _need(obs.get("traceId", trace_id) == trace_id, "observation does not belong to the trace")
+            trace_id = _text(obs.get("traceId", enclosing_id), issues, "identity")
+            _need(trace_id is None or trace_id == enclosing_id, "observation does not belong to the trace")
         current = {}
         for key in ("projectId", "environment"):
             if key in obs or key in doc:
@@ -212,29 +286,28 @@ def _langfuse(doc):
         _need(scope is None or current == scope, "observation scopes differ")
         scope = current
         parent = obs.get("parentObservationId")
-        ids.append((trace_id, _label(obs.get("id")), None if parent is None else _label(parent)))
+        if parent is not None:
+            parent = _text(parent, issues, "parent") or trace._UNREAD
+        ids.append((trace_id, _text(obs.get("id"), issues, "identity"), parent))
         level = obs.get("level")
-        _need(level in (None, "ERROR", "DEFAULT", "DEBUG", "WARNING"), "invalid observation level")
-        kind = _label(obs.get("type"))
+        if level not in (None, "ERROR", "DEFAULT", "DEBUG", "WARNING"):
+            issues.add("failed")
+            level = None
+        kind = _text(obs.get("type"), issues, "kind")
         if kind == "GENERATION":
             kind = "LLM"
         elif kind not in ("CHAIN", "AGENT", "TOOL", "RETRIEVER", "EMBEDDING", "GUARDRAIL", "EVALUATOR", "SPAN", "EVENT"):
             kind = "UNKNOWN"
-        native = trace._record("unknown", _OPERATIONS.get(kind, "unknown"), "unknown", level == "ERROR")
-        output = total = None
+        row = _step(kind, None if level is None else level == "ERROR", issues)
         if kind == "LLM" and not page:
-            prompt, cached, output, total = _langfuse_usage(obs)
-            trace._facts(native, None, None, prompt, cached, None, None, None)
-            _need(not native["invalid"], "invalid Langfuse input or cache count")
-        row = _step(native, kind, None if level is None else native["failed"])
-        row.update(output_tokens=output, total_tokens=total)
+            _langfuse_usage(obs, row)
         if kind in ("LLM", "EMBEDDING") and obs.get("model") is not None:
-            row["model"] = _label(obs["model"])
+            row["model"] = _text(obs["model"], issues, "model")
         if row["operation"] == "unknown":
             gaps["unknown_operation"] += 1
         clocks.append((_interval(obs.get("startTime"), obs.get("endTime"), row), None))
         rows.append(row)
-    traces = trace._join(rows, ids, gaps, allow_multiple_roots=True)
+    traces = trace._join(rows, ids, gaps, allow_multiple_roots=True, isolate_missing=True)
     trace._relative_times(rows, clocks)
     return dict(source="langfuse", records=rows, traces=traces, gaps=gaps)
 
@@ -247,20 +320,25 @@ def load_bytes(raw: bytes, *, format: str) -> dict:
         expected = "expected a single Langfuse JSON object"
         text = trace._decode(raw, None, trace.MAX_BYTES, expected)
         try:
-            return _langfuse(trace._parse(text))
+            result = _langfuse(trace._parse(text))
         except trace._Bad as exc:
             raise TraceFileError(str(exc)) from None
         except (ValueError, RecursionError):
             raise TraceFileError(expected) from None
-    result = trace._load_bytes(raw, None, trace.MAX_BYTES, trace.MAX_RECORDS, False,
-                               observe_span=_observe, documents=_documents)
+    else:
+        result = trace._load_bytes(raw, None, trace.MAX_BYTES, trace.MAX_RECORDS, False,
+                                   observe_span=_observe, documents=_documents)
     rows = result["records"]
-    if not any(row["kind"] is not None for row in rows):
+    if format == "openinference" and not any(row["kind"] is not None for row in rows):
         raise TraceFileError("expected at least one openinference.span.kind")
     names = sorted({r["tool"] for r in rows if r["tool"] is not None})
     aliases = {name: f"tool {number}" for number, name in enumerate(names, 1)}
     for row in rows:
         row["kind"] = row["kind"] or "UNKNOWN"
         row["tool"] = aliases.get(row["tool"])
+        if row["timing_invalid"]:
+            row["issues"].add("timing")
+        row["issues"] = sorted(row["issues"])
+    result["problem_steps"] = sum(bool(row["issues"]) for row in rows)
     result["source"] = format
     return result

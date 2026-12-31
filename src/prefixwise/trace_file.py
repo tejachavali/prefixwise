@@ -328,14 +328,22 @@ def _ledger_record(row: dict, seen: set, gaps: Counter) -> dict:
     return record
 
 
-def _attributes(holder: dict, what: str) -> dict:
+def _attributes(holder: dict, what: str, *, issues=None) -> dict:
     """Read scalars, with doubles restricted to explicit metrics and request settings.
     Reduce the cost and secondary causes to flags; never keep arrays or bytes."""
     items = holder.get("attributes", [])
+    # Even an observation-only reader must be able to inspect the container for organization labels.
     _need(isinstance(items, list), f"{what} attributes are not a list")
     out = {}
     for item in items:
         key = item.get("key") if isinstance(item, dict) else None
+        if issues is not None:
+            if not isinstance(key, str) or not key:
+                issues.add("attributes")
+                continue
+            if key in out and key not in _ORG_KEYS:
+                out[key] = _UNREAD  # never select a measurement by attribute order
+                continue
         _need(isinstance(key, str) and key not in out, f"{what} attributes are malformed or repeat a key")
         value = item.get("value")
         kind, x = next(iter(value.items())) if isinstance(value, dict) and len(value) == 1 else (None, None)
@@ -424,12 +432,17 @@ def _tool_label(record: dict, name, tools: dict, show: bool) -> None:
         record["tool"] = name
 
 
-def _span_record(span: dict, attrs: dict, gaps: Counter) -> dict:
-    layer, operation, evidence = _role(span, attrs)
+def _status_code(span: dict):
     status = span.get("status", {})
     code = status.get("code", 0) if isinstance(status, dict) else None
     _need((type(code) is int and code in (0, 1, 2)) or code in ("STATUS_CODE_UNSET", "STATUS_CODE_OK",
                                                               "STATUS_CODE_ERROR"), "invalid span status")
+    return code
+
+
+def _span_record(span: dict, attrs: dict, gaps: Counter) -> dict:
+    layer, operation, evidence = _role(span, attrs)
+    code = _status_code(span)
     _need(_count(span.get("droppedAttributesCount", 0)), "invalid dropped attribute count")
     record = _record(layer, operation, evidence, code in (2, "STATUS_CODE_ERROR") or "error.type" in attrs)
     if operation in _MODEL_CALLS and _count(attrs.get("gen_ai.usage.output_tokens")):
@@ -453,15 +466,18 @@ def _span_record(span: dict, attrs: dict, gaps: Counter) -> dict:
     return record
 
 
-def _join(records: list[dict], ids: list[tuple], gaps: Counter, *, allow_multiple_roots: bool = False) -> int:
+def _join(records: list[dict], ids: list[tuple], gaps: Counter, *, allow_multiple_roots: bool = False,
+          isolate_missing: bool = False) -> int:
     """Give each span the index of its parent, found by trace id and span id only; the number of traces. A
     parent may come after its child or in another resource's batch. Missing or repeated ids and parent loops
-    leave a trace unjoined. Multiple roots do too, unless the format permits independent top-level steps."""
+    leave a trace unjoined. Multiple roots do too, unless the format permits independent top-level steps.
+    Observation-only readers may isolate a missing identity to that step rather than disabling valid links."""
     lookup, unjoined, roots = {}, set(), set()
     for i, (trace, span_id, parent_id) in enumerate(ids):
         if not trace or not span_id:
             gaps["missing_identity"] += 1
-            unjoined.add(trace)
+            if not isolate_missing:
+                unjoined.add(trace)
             continue
         if (trace, span_id) in lookup:
             gaps["duplicate_id"] += 1
@@ -486,8 +502,8 @@ def _join(records: list[dict], ids: list[tuple], gaps: Counter, *, allow_multipl
             chain.add(i)
             i = parents[i]
         walked.update(chain)
-    for i, (trace, _, _) in enumerate(ids):
-        if trace not in unjoined:
+    for i, (trace, span_id, _) in enumerate(ids):
+        if trace and span_id and trace not in unjoined:
             records[i]["parent"] = parents[i]
     return len({trace for trace, _, _ in ids if trace})
 
@@ -562,7 +578,8 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
             for item, resource in items:
                 _need(len(records) < max_records, f"more than {max_records:,} records: "
                                                   f"export a shorter window{hint}")
-                attrs = item if kind == "ledger" else _attributes(item, "span")
+                issues = set() if observe_span is not None else None
+                attrs = item if kind == "ledger" else _attributes(item, "span", issues=issues)
                 current = {}
                 for key in _ORG_KEYS:
                     inherited = (resource or {}).get(key)
@@ -578,24 +595,24 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
                     gaps["flat_ledger"] += 1
                     record = _ledger_record(item, seen, gaps)
                     record.update(generation.read_ledger(item))
+                elif observe_span is not None:
+                    record, identity = observe_span(item, attrs, gaps, issues)
+                    ids.append(identity)
+                    clocks.append((_span_start(item, record), None))
                 else:
                     # A second span can carry the same verdict even when both span ids are unique.
-                    if observe_span is None and "prefixwise.request_id" in attrs:
+                    if "prefixwise.request_id" in attrs:
                         _request_id(attrs["prefixwise.request_id"], seen, gaps)
                     parent_id = item.get("parentSpanId", "")
                     ids.append((_hex_id(item["traceId"], 32, "trace id") if "traceId" in item else None,
                                 _hex_id(item["spanId"], 16, "span id") if "spanId" in item else None,
                                 "" if parent_id == "" else _hex_id(parent_id, 16, "parent span id")))
-                    if observe_span is not None:
-                        record = observe_span(item, attrs, gaps)
-                        clocks.append((_span_start(item, record), None))
-                    else:
-                        record = _span_record(item, attrs, gaps)
-                        if record["operation"] == "execute_tool":
-                            _tool_label(record, attrs.get("gen_ai.tool.name"), tools, show_tool_names)
-                        record.update(generation.read_span(item, attrs))
-                        record.update(groups.read_span(item, attrs))
-                        clocks.append((_span_start(item, record), attrs.get("prefixwise.reply_ns")))
+                    record = _span_record(item, attrs, gaps)
+                    if record["operation"] == "execute_tool":
+                        _tool_label(record, attrs.get("gen_ai.tool.name"), tools, show_tool_names)
+                    record.update(generation.read_span(item, attrs))
+                    record.update(groups.read_span(item, attrs))
+                    clocks.append((_span_start(item, record), attrs.get("prefixwise.reply_ns")))
                 if record["operation"] == "unknown":
                     gaps["unknown_operation"] += 1
                 records.append(record)
@@ -604,7 +621,7 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
         raise TraceFileError(f"{path}{where}: {exc}.") from None
     if not records:
         raise TraceFileError(f"{path} holds no span.")
-    traces = _join(records, ids, gaps)
+    traces = _join(records, ids, gaps, isolate_missing=observe_span is not None)
     _relative_times(records, clocks)
     return {"source": source, "records": records, "traces": traces, "gaps": gaps}
 
