@@ -171,9 +171,17 @@ outcome. OTLP spans don't carry these ledger labels.
 For JSONL, CSV and baseline exports, choose a trusted output directory. Ordinary files are published
 atomically with owner-only permissions (0600). A symlink to an existing regular file you own, or a file
 with multiple hard links, keeps its identity. After staging the export, Prefixwise sets that file to 0600
-and copies the data in place. All names for it see the new data; that last copy is not atomic. Dangling
-links, special files, the ledger and its sidecars are refused. `-o /dev/stdout` writes to the caller's
-stream, including a pipe, without changing permissions. Protect any shell redirection yourself.
+and copies the data in place. All names for it see the new data; that last copy is not atomic. Regular
+files under Linux `/dev/shm` get the same protections. The ledger and its sidecars are never destinations,
+including the writer lock beside the name passed to `--ledger` when that name is a symlink.
+Give `-o` a file name: `report/` and `report/.` require a directory and won't overwrite `report`,
+even through a link. For `--baseline`, omit `-o` to use the default file; an empty name is an error.
+
+For streaming, `-o` accepts `/dev/stdout`, an existing named pipe or a symlink to one (waits for a reader),
+or an open writable file or pipe descriptor named directly as `/dev/fd/N` or `/proc/self/fd/N` where supported.
+This works with shell process substitution, for example `prefixwise export -o >(gzip -c > private.jsonl.gz)`
+in Bash. Prefixwise does not truncate streams or change their permissions. Protect the pipe and any
+redirected file yourself, for example by running in a private directory with `umask 077`.
 
 ### Correct or reopen a task
 

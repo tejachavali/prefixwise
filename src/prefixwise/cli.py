@@ -1170,7 +1170,11 @@ def _register_export(args, where, params):
 
 def _check_export_destination(ledger_path, name, info):
     """Protect reserved paths even before SQLite creates them, and existing files under other names."""
-    for base in {os.path.abspath(ledger_path), os.path.realpath(ledger_path)}:
+    # The writer appends .lock to the supplied name, even if the ledger is a
+    # symlink. Resolve its directory (including symlinks before '..') separately.
+    parent, leaf = os.path.split(ledger_path)
+    named = os.path.join(os.path.realpath(parent or ".", strict=True), leaf)
+    for base in {named, os.path.realpath(ledger_path)}:
         for suffix in ("", "-wal", "-shm", "-journal", ".lock"):
             protected = base + suffix
             if name == protected:
@@ -1189,30 +1193,65 @@ def _private_export(path, ledger_path):
     import stat
     import tempfile
 
+    # Let the OS check the original spelling before Path can turn file/ or
+    # file/. into file. Only a missing leaf in an existing directory is new.
+    if path is not None:
+        try:
+            original = os.lstat(path)
+        except FileNotFoundError:
+            parent, name = os.path.split(path)
+            if not name or not os.path.isdir(parent or "."):
+                raise
+            original = None
     if path is None or Path(path) == Path("/dev/stdout"):
         _check_export_destination(ledger_path, None, os.fstat(1))
         yield sys.stdout  # the caller owns this descriptor and any redirection permissions
         return
     target = Path(path)
-    # On Linux realpath(/dev/fd/N) can look like a regular file. Never truncate or
-    # chmod a device or descriptor, including one reached through a chain of links.
+    # A shell's >(command) is usually an inherited descriptor. Duplicate it, not
+    # its resolved filename: preserve the open file's offset, permissions and lifetime.
+    if target.parent in (Path("/dev/fd"), Path("/proc/self/fd")) and target.parent.is_dir():
+        import fcntl
+
+        if not (target.name.isascii() and target.name.isdecimal() and target.exists()):
+            raise OSError("expected an open file descriptor")
+        with os.fdopen(os.dup(int(target.name)), "w", newline="") as stream:
+            fd = stream.fileno()
+            info = os.fstat(fd)
+            _check_export_destination(ledger_path, None, info)
+            if (not (stat.S_ISREG(info.st_mode) or stat.S_ISFIFO(info.st_mode))
+                    or (fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE) == os.O_RDONLY):
+                raise OSError("expected a writable file or pipe descriptor")
+            yield stream
+        return
+    # Do not treat device or descriptor aliases as ordinary files. /dev/shm is
+    # a filesystem: apply the same private-file rules there as in any other directory.
+    info = os.stat(path) if original else None  # validate the full chain; a dangling link is not a new file
     resolved = target
-    for _ in range(40):
-        resolved = Path(os.path.realpath(resolved.parent)) / resolved.name
-        if str(resolved).startswith(("/dev/", "/proc/")):
-            raise OSError("use /dev/stdout for stream output")
+    # Inspect the terminal entry as well as up to 40 symlinks (the Linux limit).
+    for _ in range(41):
+        resolved = Path(os.path.realpath(resolved.parent, strict=True)) / resolved.name
+        if str(resolved).startswith(("/dev/", "/proc/")) and not resolved.is_relative_to("/dev/shm"):
+            raise OSError("use /dev/stdout or a writable descriptor for stream output")
         if not resolved.is_symlink():
             break
         resolved = resolved.parent / os.readlink(resolved)
     else:
         raise OSError("too many links in export path")
-    try:
-        original = target.lstat()
-    except FileNotFoundError:
-        original = None
-    info = target.stat() if original else None  # a dangling link is not a new file
     _check_export_destination(ledger_path, str(resolved), info)
     if info is not None:
+        if stat.S_ISFIFO(info.st_mode):
+            # Open only the resolved pipe. While waiting for a reader either the
+            # chosen link or the pipe can change; check both before writing.
+            if not os.path.samestat(info, resolved.lstat()):
+                raise OSError("pipe changed during export")
+            fd = os.open(resolved, os.O_WRONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "w", newline="") as stream:
+                if (not os.path.samestat(original, os.lstat(path)) or not os.path.samestat(info, os.fstat(fd))
+                        or not os.path.samestat(info, os.stat(path))):
+                    raise OSError("pipe changed during export")
+                yield stream
+            return
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
             raise OSError("expected an owned regular output file")
         if stat.S_ISLNK(original.st_mode) or info.st_nlink > 1:
@@ -1222,24 +1261,26 @@ def _private_export(path, ledger_path):
             with os.fdopen(fd, "w", newline="") as dest, tempfile.TemporaryFile(mode="w+", newline="") as staged:
                 yield staged
                 staged.seek(0)
-                if not os.path.samestat(info, os.fstat(fd)) or not os.path.samestat(info, target.stat()):
+                if not os.path.samestat(info, os.fstat(fd)) or not os.path.samestat(info, os.stat(path)):
                     raise OSError("linked output changed during export")
                 os.fchmod(fd, 0o600)
                 os.ftruncate(fd, 0)
                 shutil.copyfileobj(staged, dest)
             return
-    staged = tempfile.NamedTemporaryFile(mode="w", newline="", dir=target.parent, suffix=".tmp", delete=False)
+    # tempfile normalizes '..' lexically. Stage beside the actual output even
+    # when a directory symlink crosses filesystems, then publish via the original path.
+    staged = tempfile.NamedTemporaryFile(mode="w", newline="", dir=resolved.parent, suffix=".tmp", delete=False)
     try:
         with staged:
             os.fchmod(staged.fileno(), 0o600)
             yield staged
         if original is None:
-            os.link(staged.name, target)  # publish without overwriting a name that just appeared
+            os.link(staged.name, path)  # publish without overwriting a name that just appeared
         else:
-            current = target.lstat()
+            current = os.lstat(path)
             if current.st_nlink != 1 or not os.path.samestat(original, current):
                 raise OSError("output changed during export")
-            os.replace(staged.name, target)
+            os.replace(staged.name, path)
     finally:
         Path(staged.name).unlink(missing_ok=True)
 
@@ -1273,7 +1314,7 @@ def cmd_export(args) -> int:
             print(f"prefixwise: {exc}", file=sys.stderr)
             return 2
         base = baseline_from_ledger(led, since)
-        out = args.output or BASELINE_FILE
+        out = BASELINE_FILE if args.output is None else args.output
         try:
             with _private_export(out, led.path) as fh:
                 json.dump(base, fh, indent=2)
