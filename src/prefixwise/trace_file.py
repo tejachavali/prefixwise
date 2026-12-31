@@ -453,10 +453,10 @@ def _span_record(span: dict, attrs: dict, gaps: Counter) -> dict:
     return record
 
 
-def _join(records: list[dict], ids: list[tuple], gaps: Counter) -> int:
+def _join(records: list[dict], ids: list[tuple], gaps: Counter, *, allow_multiple_roots: bool = False) -> int:
     """Give each span the index of its parent, found by trace id and span id only; the number of traces. A
-    parent may come after its child or in another resource's batch. A trace with a missing or repeated id, parent
-    links that loop or more than one root is left unjoined: nothing in it is matched by its values instead."""
+    parent may come after its child or in another resource's batch. Missing or repeated ids and parent loops
+    leave a trace unjoined. Multiple roots do too, unless the format permits independent top-level steps."""
     lookup, unjoined, roots = {}, set(), set()
     for i, (trace, span_id, parent_id) in enumerate(ids):
         if not trace or not span_id:
@@ -467,7 +467,7 @@ def _join(records: list[dict], ids: list[tuple], gaps: Counter) -> int:
             gaps["duplicate_id"] += 1
             unjoined.add(trace)
         lookup[trace, span_id] = i
-        if not parent_id:
+        if not parent_id and not allow_multiple_roots:
             if trace in roots:
                 gaps["several_roots"] += 1
                 unjoined.add(trace)

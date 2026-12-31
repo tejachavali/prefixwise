@@ -257,3 +257,255 @@ def test_batch_limits_and_envelopes(monkeypatch):
     monkeypatch.setattr(trace, "MAX_RECORDS", 1)
     with pytest.raises(trace.TraceFileError):
         load_batches(docs)
+
+
+def observation(**changes):
+    return {"id": "child", "parentObservationId": "root", "type": "GENERATION", "level": "DEFAULT",
+            "model": "example-model", "startTime": "2025-01-01T01:00:00.000000002+01:00",
+            "endTime": "2025-01-01T00:00:00.000000005Z", "usage": {"unit": "TOKENS"}, **changes}
+
+
+def langfuse(*rows, **extra):
+    from prefixwise.export_readers import load_bytes
+
+    doc = {"id": "trace-example", "observations": rows, **extra}
+    return load_bytes(json.dumps(doc).encode(), format="langfuse")
+
+
+def test_langfuse_trace_links_clocks_and_allowlisted_measurements():
+    root = observation(id="root", parentObservationId=None, type="CHAIN", level="ERROR",
+                       startTime="2025-01-01T00:00:00.000000001Z", endTime="2025-01-01T00:00:01Z")
+    child = observation(usageDetails=dict(input=15, input_cached_tokens=5, output=8, output_reasoning_tokens=2, total=30),
+                        usage=dict(unit="TOKENS", input=20, output=10, total=30))
+    result = langfuse(child, root)
+    assert result["source"] == "langfuse" and result["traces"] == 1 and not result["gaps"]
+    model, chain = result["records"]
+    assert model["parent"] == 1 and chain["parent"] is None
+    assert model["duration_ns"] == 3 and model["siblings_start_ns"] == 1
+    assert model["failed"] is False and chain["failed"] is True
+    assert model["kind"] == "LLM" and model["model"] == "example-model" and chain["model"] is None
+    assert (model["prompt_tokens"], model["cached_tokens"], model["output_tokens"], model["total_tokens"]) == (20, 5, 10, 30)
+    assert model["cache_write_tokens"] is None
+    equivalent = dict(span(2, "LLM", attr("llm.model_name", "example-model"), attr("llm.token_count.prompt", 20),
+                           attr("llm.token_count.prompt_details.cache_read", 5), attr("llm.token_count.completion", 10),
+                           attr("llm.token_count.total", 30), parent=1), status={"code": 1}, endTimeUnixNano="105")
+    enclosing = dict(span(1, "CHAIN"), status={"code": 2}, endTimeUnixNano="1000000100")
+    assert result["records"] == read(equivalent, enclosing)["records"]
+    child.update(name="hidden text", input="hidden text", output="hidden text", statusMessage="hidden text",
+                 cause="history_edit", legit=False, avoidable_tokens=15, metadata={"prefixwise.cache.cause": "system_edit"})
+    assert langfuse(child, root) == result
+    assert all(secret not in json.dumps(result) for secret in ("trace-example", "hidden text", "2025-01-01", "cause"))
+    assert langfuse(root, child)["records"][1] == dict(model, parent=0)
+
+
+@pytest.mark.parametrize("level,failed", [(None, None), ("DEFAULT", False), ("DEBUG", False), ("WARNING", False), ("ERROR", True)])
+def test_langfuse_level_not_status_message_or_display_name(level, failed):
+    row = observation(level=level, statusMessage="ERROR", type="TOOL", name="hidden text", usageDetails={"input": 5})
+    step, = langfuse(row)["records"]
+    assert step["failed"] is failed and step["tool"] is step["prompt_tokens"] is step["model"] is None
+    del row["level"]
+    assert langfuse(row)["records"][0]["failed"] is None
+
+
+@pytest.mark.parametrize("end", [None, "2025-01-01T00:00:00", "2025-01-01T00:00:00Z", "not a clock", 123])
+def test_langfuse_bad_time_does_not_make_a_duration(end):
+    step, = langfuse(observation(endTime=end, level="ERROR"))["records"]
+    assert step["failed"] and step["timing_invalid"] and step["duration_ns"] is None
+
+
+@pytest.mark.parametrize("usage,details,expected", [
+    ({}, {"input": 0, "input_cached_tokens": 0, "output": 0, "total": 0}, (0, 0, 0, 0)),
+    ({"input": 0, "output": 0, "total": 0}, {"input": 15, "output": 3}, (15, None, 3, None)),
+    ({"total": 620}, {"input": 30, "input_cached_tokens": 90, "output": 500}, (120, 90, 500, None)),
+    ({"input": 3, "output": 5, "total": 8}, {"input_cached_tokens": 2, "output_reasoning_tokens": 1},
+     (None, 2, None, None)),
+    ({"input": 3, "output": 5, "total": 8}, {}, (None, None, None, None)),
+    ({}, {"output_reasoning_tokens": 0, "output": 3, "total": 10}, (None, None, 3, 10)),
+    ({}, {"input": 5, "unmapped": 1, "total": 6}, (None, None, None, None)),
+])
+def test_langfuse_disjoint_buckets_and_unknown_counts(usage, details, expected):
+    row, = langfuse(observation(usage=dict(unit="TOKENS", **usage), usageDetails=details))["records"]
+    assert (row["prompt_tokens"], row["cached_tokens"], row["output_tokens"], row["total_tokens"]) == expected
+
+
+@pytest.mark.parametrize("usage,details", [
+    ({"total": 8}, {"input": 30, "input_cached_tokens": 90, "output": 500}),
+    ({"input": 3, "output": 500, "total": 503}, {"input_cached_tokens": 45, "output": 500}),
+    ({"total": 621}, {"input": 30, "input_cached_tokens": 90, "output": 500}),
+    ({"input": 3, "output": 6, "total": 10}, {}),
+    ({"output": 2}, {"output_reasoning_tokens": 3}),
+    ({"input": 5}, {"output_reasoning_tokens": 4, "total": 8}),
+    ({"output": 5}, {"input_cached_tokens": 4, "total": 8}),
+    ({"output": 6}, {"input": 2, "input_cached_tokens": 1, "total": 10}),
+    ({"total": 5}, {"input_cached_tokens": 4, "output_reasoning_tokens": 2}),
+    ({"total": 2}, {"input": 0, "output": 0}), ({"total": False}, {}), ({"input": "3"}, {}),
+    ({"input": 4, "total": 3}, {"unmapped": 1}), ({"input": 2}, {"input_cached_tokens": 3, "unmapped": 1}),
+    ({"output": 1, "input": 2}, {"unmapped": 4}),
+    ({"output": 4}, {"output": 3}), ({"total": 10}, {"total": 9}), ({}, {"input": -1}),
+    ({}, {"output": True}), ({}, {"total": 0, "unknown": 1}), ({}, {"input": 5, "total": 4}),
+    ({}, {"input": 10**15 - 1, "input_cached_tokens": 1}), ({}, {"output": 10**15 - 1, "output_reasoning_tokens": 1}),
+])
+def test_langfuse_rejects_invalid_and_contradictory_counts(usage, details):
+    with pytest.raises(trace.TraceFileError):
+        langfuse(observation(usage=dict(unit="TOKENS", **usage), usageDetails=details))
+
+
+@pytest.mark.parametrize("usage", [None, {}, {"unit": None}, {"unit": "CHARACTERS"}, {"unit": True}])
+def test_langfuse_requires_explicit_token_units(usage):
+    model, = langfuse(observation(usage=usage, usageDetails=dict(input=2, output=1, total=3)))["records"]
+    assert model["prompt_tokens"] is model["output_tokens"] is model["total_tokens"] is None
+
+
+def test_langfuse_v2_physical_links_and_no_inferred_unit():
+    from prefixwise.export_readers import load_bytes
+
+    rows = [observation(traceId="a", projectId="project", isRootObservation=True, usageDetails={"input": 10}),
+            observation(traceId="a", projectId="project", id="root", parentObservationId=None)]
+
+    def page(meta):
+        return load_bytes(json.dumps(dict(data=rows, meta=meta)).encode(), format="langfuse")
+
+    linked = page({"cursor": None})["records"][0]
+    assert linked["parent"] == 1 and linked["prompt_tokens"] is None
+    for bad in (None, {"cursor": ""}, {"cursor": "more"}, {"page": 1}, {"hasMore": True}, {"nextCursor": "more"}):
+        with pytest.raises(trace.TraceFileError):
+            page(bad)
+    rows[1]["traceId"] = "b"
+    assert page({})["gaps"]["missing_parent"] == 1
+    rows[1]["projectId"] = "other"
+    with pytest.raises(trace.TraceFileError):
+        page({})
+
+
+def test_langfuse_scope_duplicate_and_missing_links():
+    for changes in ({"projectId": "other"}, {"environment": "other"}, {"traceId": "other"}, {"level": "invalid"},
+                    {"id": False}, {"type": []}, {"parentObservationId": ""}):
+        with pytest.raises(trace.TraceFileError):
+            langfuse(observation(**changes), projectId="one", environment="one")
+    assert langfuse(observation())["gaps"]["missing_parent"] == 1
+    duplicate = langfuse(observation(), observation())
+    assert duplicate["gaps"]["duplicate_id"] == 1 and all(r["parent"] is None for r in duplicate["records"])
+    assert langfuse(observation(parentObservationId="child"))["gaps"]["cycle"] == 1
+
+
+def test_langfuse_bounds_and_single_document(monkeypatch):
+    from prefixwise.export_readers import load_bytes
+
+    raw = json.dumps({"id": "example", "observations": [observation()]}).encode()
+    for bad in (raw + b"\n" + raw, b'{"hidden text":1,"hidden text":2}', b'{"data":[NaN]}', b"[]", b"{}"):
+        with pytest.raises(trace.TraceFileError) as exc:
+            load_bytes(bad, format="langfuse")
+        assert "hidden text" not in str(exc.value)
+    for extra in ({"meta": {}}, {"nextCursor": "more"}, {"resourceSpans": []}, {"data": []}):
+        with pytest.raises(trace.TraceFileError):
+            langfuse(observation(), **extra)
+    monkeypatch.setattr(trace, "MAX_RECORDS", 1)
+    with pytest.raises(trace.TraceFileError):
+        langfuse(observation(), observation())
+    monkeypatch.setattr(trace, "MAX_BYTES", len(raw) - 1)
+    with pytest.raises(trace.TraceFileError):
+        load_bytes(raw, format="langfuse")
+
+
+def observations_page(rows):
+    from prefixwise.export_readers import load_bytes
+
+    return load_bytes(json.dumps(dict(data=rows, meta={})).encode(), format="langfuse")
+
+
+@pytest.mark.parametrize("page", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("timed", [False, True])
+def test_langfuse_separate_top_level_steps_preserve_child_links(page, reverse, timed):
+    rows = [dict(id="lookup", type="TOOL", parentObservationId="prepare"),
+            dict(id="prepare", type="AGENT", parentObservationId=None),
+            dict(id="finish", type="CHAIN", parentObservationId=None)]
+    for row, start, end in zip(rows, (45, 1, 90), (55, 60, 99)):
+        if timed or page:
+            row.update(startTime=f"2025-01-01T00:00:00.{start:09d}Z" if timed else None,
+                       endTime=f"2025-01-01T00:00:00.{end:09d}Z" if timed else None)
+        if page:
+            row.update(projectId="project", traceId="one")
+    if reverse:
+        rows.reverse()
+    result = observations_page(rows) if page else langfuse(*rows)
+    steps = result["records"]
+    assert [step["parent"] for step in steps] == ([None, None, 1] if reverse else [1, None, None])
+    assert result["traces"] == 1 and not result["gaps"]
+    child = steps[-1 if reverse else 0]
+    assert child["siblings_start_ns"] == (44 if timed else None)
+    assert child["duration_ns"] == (10 if timed else None)
+    assert all(step["failed"] is None for step in steps)
+
+
+@pytest.mark.parametrize("fault", ["duplicate_id", "cycle", "missing_parent"])
+def test_langfuse_multiple_roots_do_not_bypass_identity_checks(fault):
+    def tree(trace_id):
+        return [observation(projectId="sample", traceId=trace_id, id=key, parentObservationId=parent)
+                for key, parent in (("child", "parent"), ("parent", None), ("peer", None))]
+
+    first, second = tree("one"), tree("two")
+    if fault == "duplicate_id":
+        first.append(first[1].copy())
+    elif fault == "cycle":
+        first.append(dict(first[1], id="loop", parentObservationId="loop"))
+    else:
+        first[1]["id"] = "other"  # the requested parent exists only in the second trace
+    result = observations_page(first + second)
+    assert result["traces"] == 2 and result["gaps"] == {fault: 1}
+    assert all(step["parent"] is None for step in result["records"][:len(first)])
+    assert result["records"][len(first)]["parent"] == len(first) + 1
+
+
+def test_native_and_openinference_still_require_a_single_root():
+    rows = [span(1, "CHAIN"), span(2, "AGENT"), span(3, "TOOL", parent=1)]
+    for result in (read(*rows), trace.load_bytes(raw(*rows))):
+        assert result["gaps"]["several_roots"] == 1
+        assert all(step["parent"] is None for step in result["records"])
+
+
+@pytest.mark.parametrize("page", [False, True])
+@pytest.mark.parametrize("start", ["1970-01-01T00:00:00Z", "1969-12-31T16:00:00-08:00", "1970-01-01T05:30:00+05:30"])
+def test_langfuse_explicit_epoch_is_not_an_unset_otlp_clock(page, start):
+    root = observation(type="CHAIN", id="root", parentObservationId=None, startTime=start,
+                       endTime="1970-01-01T00:00:00.300Z")
+    child = observation(startTime="1970-01-01T00:00:00.100Z", endTime="1970-01-01T00:00:00.230Z")
+    peer = dict(root, id="peer")
+    rows = [dict(r, projectId="example", traceId="trace-example") for r in (child, root, peer)]
+    model, parent, other = (observations_page(rows) if page else langfuse(*rows))["records"]
+    assert parent["duration_ns"] == other["duration_ns"] == 300_000_000
+    assert model["parent"] == 1 and model["duration_ns"] == 130_000_000
+    assert model["siblings_start_ns"] == 100_000_000 and not parent["timing_invalid"]
+
+
+@pytest.mark.parametrize("start,end,ns", [
+    ("1969-12-31T23:59:59.999999999Z", "1970-01-01T00:00:00.000000001Z", 2),
+    ("1969-12-31T23:59:59Z", "1970-01-01T01:00:00+01:00", 1_000_000_000),
+    ("1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z", 0),
+    ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00.000000001Z", 1),
+    ("9999-12-31T23:59:59Z", "9999-12-31T23:59:59.999999999Z", 999_999_999),
+])
+def test_langfuse_signed_and_wide_clocks(start, end, ns):
+    step, = langfuse(observation(startTime=start, endTime=end))["records"]
+    assert step["duration_ns"] == ns and not step["timing_invalid"]
+
+
+@pytest.mark.parametrize("bad", [None, False, 0, "bad", "0000-01-01T00:00:00Z", "1970-02-30T00:00:00Z",
+                                 "1970-01-01T00:00:00+24:00", "1969-12-31T23:59:59.9999999999Z"])
+def test_langfuse_start_must_be_a_valid_clock(bad):
+    step, = langfuse(observation(startTime=bad, endTime="1970-01-01T00:00:01Z"))["records"]
+    assert step["duration_ns"] is None and step["timing_invalid"]
+
+
+def test_langfuse_absent_and_reversed_intervals_and_otlp_zero():
+    no_times = observation()
+    del no_times["startTime"], no_times["endTime"]
+    step, = langfuse(no_times)["records"]
+    assert step["duration_ns"] is None and not step["timing_invalid"]
+    no_times["endTime"] = "1970-01-01T00:00:00Z"
+    assert langfuse(no_times)["records"][0]["timing_invalid"]
+    no_times["startTime"] = "1969-12-31T23:00:00.000000001-01:00"
+    assert langfuse(no_times)["records"][0]["timing_invalid"]
+    zero = dict(span(1, "LLM"), startTimeUnixNano="0")
+    for result in (read(zero), trace.load_bytes(raw(zero))):
+        assert result["records"][0]["timing_invalid"] and result["records"][0]["duration_ns"] is None
