@@ -260,9 +260,13 @@ def entry_of(raw, where: str = "") -> dict | None:
         ms = _get(raw, LATENCY_MS_KEYS)
         s = _get(raw, LATENCY_S_KEYS)
         end = start + (float(ms) / 1000.0 if _finite(ms) else float(s) if _finite(s) else 0.0)
+        no_duration = not _finite(ms) and not _finite(s)
+    else:
+        no_duration = False
     ttft = _get(raw, TTFT_MS_KEYS)
     first = parse_time(_get(raw, FIRST_BYTE_KEYS))
-    if first is None and _finite(ttft):
+    ttft_from_log = first is None and _finite(ttft)
+    if ttft_from_log:
         first = start + float(ttft) / 1000.0
     return {"start": start, "end": max(start, end), "body": body, "response": response,
             "provider": _provider(raw, body, response),
@@ -271,7 +275,8 @@ def entry_of(raw, where: str = "") -> dict | None:
             # When the answer began: the cache entry existed from then on.
             "first": min(max(first, start), max(start, end)) if first is not None else max(start, end),
             # When the log says so, the time to the answer's first bytes (recorded for a streamed call only).
-            "ttft_ms": (min(max(first, start), max(start, end)) - start) * 1000 if first is not None else None,
+            "ttft_ms": float(ttft) if no_duration and ttft_from_log else
+                       (min(max(first, start), max(start, end)) - start) * 1000 if first is not None else None,
             # A log without durations says nothing about overlap: its requests are
             # replayed one after another, never as in flight together.
             "timed": _get(raw, END_KEYS + LATENCY_MS_KEYS + LATENCY_S_KEYS) is not None,
