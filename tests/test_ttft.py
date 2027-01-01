@@ -161,6 +161,40 @@ def test_an_imported_log_line_gives_it_for_a_streamed_call(tmp_path):
     assert got == [(450,), (None,), (None,)]
 
 
+def test_an_imported_ttft_with_no_duration_is_kept(tmp_path):
+    from prefixwise.gateway_import import read_log, replay
+    usage = {"prompt_tokens": 2000, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 0}}
+    response = {"id": "c1", "object": "chat.completion", "model": "gpt-5.6", "usage": usage,
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "x"}}]}
+    log = tmp_path / "g.jsonl"
+    log.write_text("\n".join(json.dumps({"start_time": 1_766_000_000 + 60 * i, "response": response,
+                                         "request": {**BODY, "stream": stream}, **extra})
+                             for i, (stream, extra) in enumerate([(True, {"ttft_ms": 125}),
+                                                                  (False, {"ttft_ms": 125})])))
+    entries, _ = read_log(log)
+    replay(entries, str(tmp_path / "l.db"))
+    got = sqlite3.connect(tmp_path / "l.db").execute("SELECT ttft_ms FROM entries ORDER BY recorded_at").fetchall()
+    assert got == [(125,), (None,)]
+
+
+@pytest.mark.parametrize("ttft_ms", [1, 100, 123, 125, 412.9])
+def test_an_imported_ttft_with_no_duration_keeps_its_exact_value(tmp_path, ttft_ms):
+    from prefixwise.gateway_import import entry_of, read_log, replay
+    usage = {"prompt_tokens": 2000, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 0}}
+    response = {"id": "c1", "object": "chat.completion", "model": "gpt-5.6", "usage": usage,
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "x"}}]}
+    raw = {"start_time": 1_766_000_000, "response": response, "request": {**BODY, "stream": True},
+           "ttft_ms": ttft_ms}
+    entry = entry_of(raw)
+    assert entry["ttft_ms"] == ttft_ms and entry["end"] == entry["start"] and entry["timed"] is False
+    log = tmp_path / "g.jsonl"
+    log.write_text(json.dumps(raw))
+    entries, _ = read_log(log)
+    replay(entries, str(tmp_path / "l.db"))
+    got = sqlite3.connect(tmp_path / "l.db").execute("SELECT ttft_ms FROM entries").fetchall()
+    assert got == [(int(ttft_ms),)]
+
+
 # -- across the wire ----------------------------------------------------------------------------------------------------
 
 def _record(ttft=412.9, fail=False):
