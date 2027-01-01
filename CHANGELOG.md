@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.1: 2027-01-01
+
+- Streamed gateway logs that report time to first token in milliseconds (`ttft_ms`) but no end time or duration now retain the logged value instead of 0 ms. Rows already imported as 0 ms are not corrected. To recover the original values, import those logs again into a new ledger. Thanks to [cloris-lin](https://github.com/cloris-lin) for [#485](https://github.com/tejachavali/prefixwise/pull/485).
+
 ## 0.20.0: 2026-12-31
 
 - [Python API client for reads and submissions](docs/read_client.md). `Client` adds typed read methods (`index`, `metrics`, `summary`, `breakdown`, `timeseries`, `requests`, `request`, `session_turns`, `fixes`, `findings`, `prices`) and write/submission methods (`set_task_outcome`, `explain`, `ingest`, `copies`, `set_scenario`) over `/api/v1`.
