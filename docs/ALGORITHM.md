@@ -243,7 +243,10 @@ model's own cache did so). A declined attempt that produced output is billed too
 own model's rates from its `message` entry; one that declined before any output is billed only in some
 refusal categories, which the usage does not carry, and is not priced. After sticky routing, a turn the
 same fallback model answers again is judged against its previous turn like any other; a turn the
-requested model answers again is compared with that model's own previous turn. The API does not keep a
+requested model answers again is compared with that model's own previous turn. When the response names
+no model, the turn stays in the requested model's lane: a miss is a `model_switch`, expected, and a hit
+stays `none`; neither is evidence of how long the requested model's cache lasts (whatever it read was the
+fallback model's cache), so the learned lifetime (2.5) learns nothing from it. The API does not keep a
 fallback model's turn in a thread, and neither does the edge.
 
 ### 1.2 Gemini (`generateContent`)
@@ -477,7 +480,8 @@ and nothing is cached until the markers are there too.
 | Rule (in order) | Verdict |
 |---|---|
 | The cache served all of `R` | `none`, except on Anthropic when the cache served everything the previous turn held and a stable part of that turn, at least the minimum cacheable size, lay after its last breakpoint and was sent uncached again: `breakpoint_misplaced` |
-| A prompt-affecting parameter changed (thinking, tool choice, reasoning, output format, chat-template arguments, LoRA adapter, multimodal processing options, RAG documents) | `param_rendered` |
+| A prompt-affecting parameter changed (thinking, tool choice, reasoning, output format, chat-template arguments, LoRA adapter, multimodal processing options, RAG documents), the entry's age exceeds the cache TTL and nothing was read | `ttl_expired`: the entry was gone; the parameter cost nothing more and is kept as a secondary cause (as a changed block is, 2.2) |
+| Otherwise, a prompt-affecting parameter changed (thinking, tool choice, reasoning, output format, chat-template arguments, LoRA adapter, multimodal processing options, RAG documents) | `param_rendered` |
 | Below the provider's minimum cacheable length | `below_min_prefix` |
 | Anthropic with no `cache_control` anywhere, the entry's age past 1 hour (the longest a marker can ask for, whatever lifetime the edge recorded for the request: with no marker that is only the 5-minute default), and nothing read | `ttl_expired`: no marker would have kept it; `breakpoint_misplaced` is kept as a secondary cause |
 | A breakpoint after a volatile block (a fact the classifier has a rule for, but the proxy never sets today), the entry's age past the request's own TTL, and nothing read | `ttl_expired`, likewise |

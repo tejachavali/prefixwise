@@ -460,8 +460,10 @@ def cmd_report(args) -> int:
     incomplete = found.get("usage_only") and found["summary"]["cache_hit_rate"] is None
     if incomplete:
         summary["cache_hit_rate"] = None
+    from .metrics import ttft_by_cache
+    ttft = ttft_by_cache(led, since, until)
     if args.json:
-        print(json.dumps({"findings": found, "summary": summary, "by": args.by, "rows": rows}, indent=2))
+        print(json.dumps({"findings": found, "summary": summary, "by": args.by, "rows": rows, "ttft": ttft}, indent=2))
         return 0
     window = " ".join(f"{k} {v}" for k, v in (("since", args.since), ("until", args.until)) if v)
     if window and not (found["summary"]["requests"] or found["summary"]["requests_failed"]):
@@ -492,6 +494,8 @@ def cmd_report(args) -> int:
     print(f"Completion tokens   {_fmt_int(summary['completion_tokens'])}")
     print(f"Avoidable tokens    {_fmt_int(summary['avoidable_tokens'])}"
           f"   ({_fmt_pct(summary['avoidable_share'])} of prompt tokens)")
+    if ttft:
+        print(f"Time to first token {_fmt_ttft(ttft)}")
     tpst = summary["tokens_per_successful_task"]
     print(f"Tasks               {t['successful']} succeeded / {t['resolved']} resolved")
     print(f"Tokens per successful task  {_fmt_int(tpst) if tpst is not None else '- (no task outcomes recorded)'}")
@@ -522,9 +526,23 @@ def cmd_report(args) -> int:
     return 0
 
 
-# A row no team (org, project) was named for still counts, under this label (GLOSSARY.md: Owner); and a row from
+# A row no team (org, project, tag) was named for still counts, under this label (GLOSSARY.md: Owner); and a row from
 # before the edge was recorded.
-_EMPTY_GROUP = {"team": "(no team)", "org": "(no org)", "project": "(no project)", "edge": "(no edge)"}
+_EMPTY_GROUP = {"team": "(no team)", "org": "(no org)", "project": "(no project)", "tag": "(no tag)",
+                "edge": "(no edge)"}
+
+
+def _fmt_ttft(ttft: dict) -> str:
+    """'median 410 ms when most of the prompt came from the cache (12 streams), 1,930 ms when not (3)'."""
+    parts = []
+    if "hit" in ttft:
+        parts.append(f"{_fmt_int(round(ttft['hit']['ms']))} ms when most of the prompt came from the cache "
+                     f"({ttft['hit']['requests']:,} stream{'' if ttft['hit']['requests'] == 1 else 's'})")
+    if "miss" in ttft:
+        parts.append(f"{_fmt_int(round(ttft['miss']['ms']))} ms when "
+                     f"{'it did not' if parts else 'most of the prompt did not come from the cache'} "
+                     f"({ttft['miss']['requests']:,} stream{'' if ttft['miss']['requests'] == 1 else 's'})")
+    return "median " + ", ".join(parts)
 
 
 def _report_html_names(now: float | None = None):
@@ -1631,6 +1649,27 @@ def cmd_explain(args) -> int:
     return fail
 
 
+def cmd_setup(args) -> int:
+    from . import setup, trace_file
+
+    metadata = None
+    if args.metadata:
+        try:
+            metadata = trace_file._parse(args.metadata[0])
+            if len(args.metadata) != 1 or not isinstance(metadata, dict):
+                raise ValueError
+        except (ValueError, RecursionError, OverflowError):
+            print("prefixwise: supply one --metadata JSON object with unique keys", file=sys.stderr)
+            return 2
+    try:
+        report = setup.setup_v1(args.manifests, metadata=metadata)
+    except setup.SetupError as exc:
+        print(f"prefixwise: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else setup.render(report))
+    return 0
+
+
 def cmd_inspect(args) -> int:
     """Read one trace file (a ledger export or OTLP JSON), read-only: its calls, how they connect, and what it
     supports saying about cache misses. An abstention is an answer (exit 0); a file it cannot read is exit 2."""
@@ -1695,7 +1734,15 @@ def cmd_registered(args) -> int:
 
 # -- parser -----------------------------------------------------------------------------
 
-def build_parser() -> argparse.ArgumentParser:
+def _listen_port(value: str) -> int:
+    # argparse converts string defaults only for the selected command, unless overridden.
+    try:
+        return int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("provide an integer port") from None
+
+
+def build_parser(*, setup_only: bool = False) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="prefixwise",
                                  description="Name why prompt caches miss, and price the miss.")
     ap.add_argument("--version", action="version", version=f"prefixwise {__version__}")
@@ -1708,6 +1755,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("optimize", add_help=False,
                    help="use a separately installed optimizer (requires PREFIXWISE_OPTIMIZE_PROVIDER)")
+
+    p = sub.add_parser("setup", allow_abbrev=False, exit_on_error=False,
+                       help="offline: identify stack candidates from supplied declarations, without making changes",
+                       formatter_class=argparse.RawDescriptionHelpFormatter,
+                       epilog="Examples:\n  prefixwise setup requirements.txt package.json\n"
+                              "  prefixwise setup --metadata '{\"api_host\":\"api.openai.com\"}' --json")
+    p.add_argument("manifests", nargs="*", metavar="MANIFEST", help="credential-free requirements.txt, "
+                   "pyproject.toml (Python 3.11+) or package.json; no directory search")
+    p.add_argument("--metadata", action="append", metavar="JSON", help="one object with framework, gateway, provider, "
+                   "engine or api_host names only; never pass credentials, URLs or raw config")
+    p.add_argument("--json", action="store_true", help="the prefixwise.setup.v1 report on stdout")
+    p.set_defaults(func=cmd_setup)
+
+    if setup_only:  # Do not consult server settings to read an offline manifest.
+        _order_commands(sub)
+        return ap
 
     def ledger_opt(p):
         p.add_argument("--ledger", help=f"SQLite ledger file (default: $PREFIXWISE_LEDGER_PATH or ./{DEFAULT_LEDGER})")
@@ -1737,7 +1800,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default=os.environ.get("PREFIXWISE_HOST", "127.0.0.1"),
                    help="address to listen on (default: $PREFIXWISE_HOST or 127.0.0.1; beyond localhost it needs "
                         "a token, see --allow-unauthenticated)")
-    p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8081")),
+    p.add_argument("--port", type=_listen_port, default=os.environ.get("PORT", "8081"),
                    help="port to listen on (default: $PORT or 8081)")
     p.add_argument("--prices", metavar="FILE", help="extra or overriding rates (default: $PREFIXWISE_PRICES)")
     p.add_argument("--allow-unauthenticated", action="store_true",
@@ -1772,7 +1835,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "--keys-file or PREFIXWISE_AUTH_TOKEN: without one, anyone who can reach the port can use the "
                         "proxy and read the ledger (it starts with a warning; with PREFIXWISE_API_KEY set it refuses, "
                         "see --allow-unauthenticated), and --tls-cert, or tokens travel in clear text")
-    p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")),
+    p.add_argument("--port", type=_listen_port, default=os.environ.get("PORT", "8080"),
                    help="port to listen on (default: $PORT or 8080)")
     p.add_argument("--upstream", help="upstream base URL, e.g. https://api.openai.com "
                                       "(default: $PREFIXWISE_UPSTREAM_URL; none = mock mode). "
@@ -1863,7 +1926,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("report", help="summarise the ledger")
     p.add_argument("--by", default=None, choices=["cause", "session_id", "agent_id", "model",
-                                                  "provider", "task_id", "team", "org", "project", "edge"],
+                                                  "provider", "task_id", "team", "org", "project", "tag", "edge"],
                    help="print the per-group table, grouped by this (implies --detail)")
     p.add_argument("--limit", type=int, default=20, help="rows in the --by breakdown (default 20)")
     p.add_argument("--json", action="store_true", help="the report as JSON on stdout")
@@ -2107,7 +2170,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 # The order `prefixwise --help` lists the commands in: what a new user reaches for first, the
 # collector (for a fleet) last. A command missing from here keeps its place after these.
-COMMAND_ORDER = ("demo", "run", "import", "serve", "report", "fixes", "check", "explain", "inspect", "filter-trace",
+COMMAND_ORDER = ("demo", "setup", "run", "import", "serve", "report", "fixes", "check", "explain", "inspect",
+                 "filter-trace",
                  "discover", "describe", "doctor", "observe", "diagnose", "optimize", "prices", "request",
                  "export", "task", "outcomes", "prune", "collect", "keys")
 
@@ -2183,8 +2247,18 @@ def main(argv: list[str] | None = None) -> int:
         return demo.run(argv[1:])
     if argv[:1] == ["optimize"]:
         return _optimize(argv[1:])
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    if argv[:1] == ["setup"]:  # argparse normally echoes invalid arguments, including paths and metadata.
+        parser = build_parser(setup_only=True)
+        parser.exit_on_error = False
+        try:
+            args, extra = parser.parse_known_args(argv)
+            if extra:
+                raise argparse.ArgumentError(None, "unexpected arguments")
+        except argparse.ArgumentError:
+            print("prefixwise: invalid setup arguments; see `prefixwise setup --help`", file=sys.stderr)
+            return 2
+    else:
+        args = build_parser().parse_args(argv)
     if getattr(args, "func", None) is None:
         print(GETTING_STARTED)
         return 0

@@ -26,7 +26,7 @@ prefixwise demo
 
 `prefixwise demo` needs no key and no network. A scripted agent breaks the cache three ways against a built-in mock provider, each miss is named and priced, and the same agent runs again with the fixes on. About five seconds.
 
-### Diagnose a slow agent run offline (unreleased)
+### Diagnose a slow agent run offline
 
 From this checkout in a fresh Python environment, try an [invented OpenTelemetry trace](examples/agent_trace.py).
 No API key, running agent or collector is needed.
@@ -168,7 +168,7 @@ prefixwise export --ledger prefixwise.db --register checkout
 
 If you record [generation times](docs/generation.md), compare time to first token with decode on the same calls. [Matching full inputs](docs/repeated.md) can flag requests worth checking for reuse. For separate device context, pass [a saved GPU CSV](docs/accelerator.md) with `--gpu-csv gpu.csv`; it is never attributed to requests.
 
-The [optional `prefixwise optimize` command](docs/GUIDE.md#optional-optimizer-command-unreleased) (unreleased) requires a separately installed, explicitly selected provider. It does not change `prefixwise run --optimize`.
+The [optional `prefixwise optimize` command](docs/GUIDE.md#optional-optimizer-command) requires a separately installed, explicitly selected provider. It does not change `prefixwise run --optimize`.
 
 ## Fix
 
@@ -191,7 +191,7 @@ The command is whatever runs your agent; it gets the mock's address in `ANTHROPI
 The costly regressions pass every functional test: a tool list built from a set, a timestamp added to the system prompt, a marker moved. `prefixwise check` runs your agent's scenarios against a local mock provider, with no API calls, and fails on four: tools in a changed order, a volatile system prompt, a misplaced marker, a mutated tool result. As a GitHub Action:
 
 ```yaml
-- uses: tejachavali/prefixwise@v0.19
+- uses: tejachavali/prefixwise@v0.20
   with:
     command: pytest tests/agent_scenarios
 ```
@@ -208,7 +208,7 @@ Prometheus metrics with an alert rule and a Grafana dashboard ([docs](docs/prome
 
 ## FAQ
 
-**Does it store my prompts?** No. The ledger holds hashes, counts, ids and verdicts; the owner labels you or your gateway chose (`team`, `org`, `project`) and the name and version of the edge that recorded each request; and the name of the tool a request was waiting on (`waited_on`, such as `tool:Bash`), never its input or output. Never prompt text, and nothing leaves your machine unless you point it somewhere (a collector, a sink, an OpenTelemetry endpoint). Set `PREFIXWISE_HMAC_KEY` so the hashes of short blocks cannot be guessed. Three things are held in memory only, never written or sent ([SECURITY.md](SECURITY.md)): an Anthropic message thread's conversation, dropped an hour after its last use; the request body the LiteLLM callback keeps for a streamed or Messages API call until LiteLLM reports the call finished; and, on `prefixwise collect`, each copy a gateway sends to the copy intake, until it has been judged (2 s by default).
+**Does it store my prompts?** No. The ledger holds hashes, counts, ids and verdicts; the owner labels you or your gateway chose (`team`, `org`, `project`), the `tag` you put on a request, and the name and version of the edge that recorded each request; and the name of the tool a request was waiting on (`waited_on`, such as `tool:Bash`), never its input or output. Never prompt text, and nothing leaves your machine unless you point it somewhere (a collector, a sink, an OpenTelemetry endpoint). Set `PREFIXWISE_HMAC_KEY` so the hashes of short blocks cannot be guessed. Three things are held in memory only, never written or sent ([SECURITY.md](SECURITY.md)): an Anthropic message thread's conversation, dropped an hour after its last use; the request body the LiteLLM callback keeps for a streamed or Messages API call until LiteLLM reports the call finished; and, on `prefixwise collect`, each copy a gateway sends to the copy intake, until it has been judged (2 s by default).
 
 **Does it change my requests?** Not the prompt, unless you ask: `--fix` and `--optimize` rewrite it, and each row records which fix applied. Without them the proxy forwards your request with Prefixwise's own fields removed, and adds only what lets it read the usage, check its verdict or join an engine's events: `stream_options.include_usage` on a streamed OpenAI-format chat call (the usage-only chunk it brings is kept out of what your client sees when it did not ask for it), the provider's own miss diagnostics (Anthropic's `diagnostics`; on OpenAI's Responses API, `prompt_cache_options.comparison_response_id`), and on vLLM and SGLang a session id (on vLLM also its KV report mode); behind NVIDIA Dynamo, which refuses a body session id, the KV report mode in `vllm_xargs`, plus `x-dynamo-session-id` if you turn on `--dynamo-session-header`. The vLLM middleware changes requests in the same ways (a session id, `vllm_xargs`, `stream_options.include_usage`) and applies fixes too, with `PREFIXWISE_FIX` or `PREFIXWISE_OPTIMIZE=1`. `prefixwise.wrap` adds the same `stream_options.include_usage`, in the same way, on a streamed OpenAI Chat Completions call. If a server refuses an added field, the request is sent again without it. The proxy stops adding the field after a second refusal (one alone could be a bad id); `wrap` stops after the first. The LiteLLM callback and `import` only read.
 

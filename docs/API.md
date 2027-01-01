@@ -21,7 +21,7 @@ CLI. See [DATA.md](DATA.md).
 |---|---|
 | `metrics=a,b` | which metrics (names from `/metrics`); default: a standard set |
 | `since`, `until` | unix seconds, or a duration back from now: `30m`, `24h`, `7d`, `2w` |
-| `cause`, `session`, `agent`, `model`, `provider`, `task`, `api`, `status`, `error`, `detail`, `team`, `org`, `project`, `edge` | equality filters |
+| `cause`, `session`, `agent`, `model`, `provider`, `task`, `api`, `status`, `error`, `detail`, `team`, `org`, `project`, `tag`, `edge` | equality filters |
 
 ## Endpoints
 
@@ -108,7 +108,8 @@ Every metric (or `metrics=`) over the whole ledger or a window.
 
 ### `GET /api/v1/breakdown?by=cause`
 Metrics per group. `by`: cause, session, agent, model, provider, task, api, status, error,
-divergence, detail, waited_on, team, org, project, edge, day, hour. A row with no team (org, project, edge) is a
+divergence, detail, waited_on, team, org, project, tag, edge, cache (`hit` or `miss`: at least half the prompt read from the cache, or not), day, hour.
+`by=cache&metrics=ttft_ms_p50` sets a streamed answer's time to first token on hits beside misses. A row with no team (org, project, tag, edge) is a
 group of its own, keyed null. `order=-avoidable_tokens` sorts (a leading `-` is descending);
 `limit=` caps the rows.
 ```json
@@ -175,6 +176,41 @@ ordered by tokens; `first.ranked_by` says whether the decision was made by `cost
 ### `GET /api/v1/prices`
 The dated price table behind the dollar metrics, and the files it came from.
 
+### Python: submit JSON
+
+With the authenticated loopback `prefixwise serve --mock` from the discovery example still running,
+try two synthetic request bodies. This sends them to Prefixwise, not to a model. Only the task
+outcome writes to the test ledger.
+
+```python
+import os
+from prefixwise.client import Client
+
+client = Client("http://127.0.0.1:8080", token=os.environ["PREFIXWISE_AUTH_TOKEN"])
+previous = {"model": "m", "messages": [{"role": "system", "content": "Today is 2026-11-06."}]}
+current = {"model": "m", "messages": [{"role": "system", "content": "Today is 2026-11-07."}]}
+why = client.explain(previous, current)["explanation"]
+print(why["cause"], why["cached_tokens"])  # volatile_system None
+client.set_task_outcome("fix-bug-1", success=True)
+```
+
+Each method returns the response object below. Pass JSON objects, not filenames or encoded JSON.
+`explain` and `copies` transmit request content: use a trusted server and omit credentials from copies.
+
+| Client call | POST under `/api/v1` | Success |
+|---|---|---|
+| `set_task_outcome(task_id, success)` | `/tasks` | 200; replaces a previous outcome |
+| `explain(previous, current, current_usage=usage)` | `/explain` | 200; omit `current_usage` for an offline comparison, not observed cache counts |
+| `ingest([record.to_dict()])` | `/ingest` | 200; check `rejected` and `duplicates` |
+| `copies(copy)` or `copies([copy])` | `/copies` | 202 on `prefixwise collect`; check `queued`, `dropped` and `rejected`, not a commit receipt |
+| `set_scenario(name)` | `/check/scenario` | 200 under `prefixwise check` only; changes the shared default session |
+
+The client makes **one attempt**, without redirects or retries. Unexpected HTTP status codes raise
+`ClientError` with `.status`. Invalid inputs and malformed replies raise `ValueError`. For example,
+submission replies cannot repeat JSON keys, contain non-finite numbers or report counts that do not
+add up to the submitted batch size. Transport failures raise `OSError`. A lost or unreadable reply
+does not mean the write failed. In particular, sending a copy twice can record it twice.
+
 ### `POST /api/v1/tasks`
 `{"task_id": "fix-bug-1", "success": true, "source": "test"}` records a task outcome. `success` must be a
 JSON boolean. Omit `source` for an unsourced label or use exactly `test`, `ticket` or `human`. Both this
@@ -190,7 +226,7 @@ Turn records from an edge (`prefixwise.transport`; see `docs/specs/hyperscale.md
 
 ### `POST /api/v1/copies`
 
-A gateway's copies of its calls, sent after each response (`prefixwise.intake`; [GUIDE: gateways in other languages](GUIDE.md#gateways-in-other-languages-send-a-copy-of-each-call)): a JSON array of copies, one copy, or NDJSON. Each copy has the shape of an `import gateway` log line: `request` (the body as sent upstream), `response` (with `usage`), `start_time` and `end_time`, `request_headers` (session, agent, task and owner, `traceparent`), `status`, `provider`; where the headers name none, the request body's `session_id`, `agent_id`, `task_id`, then the copy's own `session_id`, `agent_id`, `task_id`, `org`, `team`, `project`, `traceparent` and `tracestate` fields; `edge`, the sender's name and optional version (not one of Prefixwise's own edge names). Answers 202 at once with `{"queued": n, "dropped": d, "rejected": r}`: `dropped`, the intake was full (20,000 copies or 256 MB of their JSON held: `PREFIXWISE_INTAKE_COPIES`, `PREFIXWISE_INTAKE_BYTES`); `rejected`, not a copy (no request body, response object or start time). A body that is not JSON or NDJSON is a 400 (one NDJSON line that is not JSON is enough), and one over 32 MiB (`PREFIXWISE_MAX_BODY_BYTES`) a 413: nothing of it is queued. A copy with an error status (400 or more) needs no response object: its row is a failed request's. Each copy is held `PREFIXWISE_INTAKE_WINDOW` seconds (default 2), then judged in the order of the calls' own times; the rows go to the collector's ledger as the copy's `edge`, else `prefixwise-intake/<version>`. With `prefixwise collect --otel`, each becomes a span, in the gateway's trace when the copy carries its `traceparent`. `/health` shows `intake` (received, rejected, dropped, held, held_bytes, judged, failed, late, window_seconds; with `--intake-workers`, also lost, restarts, errors, `workers` (each one's id, state: starting, running or restarting, restarts, restarts_recent (within 5 minutes), failures_in_a_row, last_error: the exception's class or `exit code N`, never its message) and `degraded`, true while a worker has failed 3 times in a row or restarted 3 times within 5 minutes; the counts add up across restarts: received = judged + failed + dropped + rejected + lost + held). A copy, record or log line whose usage holds a count that is negative, not finite or over 10^12 is refused. Served only by `prefixwise collect`; a proxy or an edge answers 404. Needs the `ingest` scope (see [Auth](#auth)).
+A gateway's copies of its calls, sent after each response (`prefixwise.intake`; [GUIDE: gateways in other languages](GUIDE.md#gateways-in-other-languages-send-a-copy-of-each-call)): a JSON array of copies, one copy, or NDJSON. Each copy has the shape of an `import gateway` log line: `request` (the body as sent upstream), `response` (with `usage`), `start_time` and `end_time`, `request_headers` (session, agent, task, owner and tag, `traceparent`), `status`, `provider`; where the headers name none, the request body's `session_id`, `agent_id`, `task_id`, then the copy's own `session_id`, `agent_id`, `task_id`, `org`, `team`, `project`, `tag`, `traceparent` and `tracestate` fields; `edge`, the sender's name and optional version (not one of Prefixwise's own edge names). Answers 202 at once with `{"queued": n, "dropped": d, "rejected": r}`: `dropped`, the intake was full (20,000 copies or 256 MB of their JSON held: `PREFIXWISE_INTAKE_COPIES`, `PREFIXWISE_INTAKE_BYTES`); `rejected`, not a copy (no request body, response object or start time). A body that is not JSON or NDJSON is a 400 (one NDJSON line that is not JSON is enough), and one over 32 MiB (`PREFIXWISE_MAX_BODY_BYTES`) a 413: nothing of it is queued. A copy with an error status (400 or more) needs no response object: its row is a failed request's. Each copy is held `PREFIXWISE_INTAKE_WINDOW` seconds (default 2), then judged in the order of the calls' own times; the rows go to the collector's ledger as the copy's `edge`, else `prefixwise-intake/<version>`. With `prefixwise collect --otel`, each becomes a span, in the gateway's trace when the copy carries its `traceparent`. `/health` shows `intake` (received, rejected, dropped, held, held_bytes, judged, failed, late, window_seconds; with `--intake-workers`, also lost, restarts, errors, `workers` (each one's id, state: starting, running or restarting, restarts, restarts_recent (within 5 minutes), failures_in_a_row, last_error: the exception's class or `exit code N`, never its message) and `degraded`, true while a worker has failed 3 times in a row or restarted 3 times within 5 minutes; the counts add up across restarts: received = judged + failed + dropped + rejected + lost + held). A copy, record or log line whose usage holds a count that is negative, not finite or over 10^12 is refused. Served only by `prefixwise collect`; a proxy or an edge answers 404. Needs the `ingest` scope (see [Auth](#auth)).
 
 ### `POST /api/v1/explain`
 `{"previous": <request body>, "current": <request body>, "current_usage": {...}?}`: why would

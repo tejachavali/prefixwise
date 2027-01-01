@@ -491,7 +491,8 @@ def test_an_error_event_mid_stream_is_an_upstream_failure():
         with an.messages.stream(**ANTH) as s:
             next(iter(s))
             raise RuntimeError("mine")
-    assert errors(rec) == ["upstream_dropped", "upstream_dropped", "client_disconnected"]
+    # The error event names the failure (#184), as the proxy names it; the caller's own error is the caller leaving.
+    assert errors(rec) == ["overloaded_error", "overloaded_error", "client_disconnected"]
 
 
 def test_a_dropped_stream_is_left_to_the_sdk_and_nothing_is_patched_onto_its_response(server):

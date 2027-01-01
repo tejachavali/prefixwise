@@ -393,10 +393,53 @@ None changes the cache review. `diagnose` can suggest a check based on paired ti
   including zero, out of `eligible` cache-review calls. Both pricing and retry counts use the same
   exclusions and innermost calls as `inspect`. No prices are inferred; for amounts see `prefixwise report`.
 
+### Separate observations in one request (Python)
+
+To see which steps failed and which exceeded **your** duration limits in the same trace, pass the
+result of `trace_file.load` or `load_bytes` to `step_observations.report`. For example, with the
+synthetic export from `python examples/agent_trace.py > run.json`:
+
+```python
+import json
+from prefixwise import step_observations, trace_file
+
+loaded = trace_file.load("run.json")
+result = step_observations.report(loaded, latency_limits_ns={"chat": 100_000_000_000})
+print(json.dumps(result, indent=2))
+```
+
+This returns six `failure` observations (steps 2–7) and one `latency_over_limit` (step 8, 129 s).
+The first chat took 90 s, within the example limit. Step numbers index `loaded["records"]` from zero
+in **export order**, not clock order. For example, the last observation is:
+
+```json
+{"step": 8, "parent_step": 0, "operation": "chat", "kind": "latency_over_limit",
+ "start_ns": 270000000000, "duration_ns": 129000000000}
+```
+
+- `latency_limits_ns` echoes the supplied limits. Use `request`, `invoke_agent`, `execute_tool`,
+  `retrieval`, `chat`, `generate_content`, `text_completion`, `embeddings` or `cache`, with nonnegative
+  integer nanoseconds below 2⁶⁴ (`ValueError` otherwise). `{}` checks only failures. A nonfailed span must
+  strictly exceed its operation's limit and have no dropped attributes. An explicit failure is still
+  reported without timing and is never also flagged for latency. `latency` retains the [execution
+  report's](#execution-and-latency) file-wide coverage, even when the request cannot be identified.
+- `observations` keeps spans separate, even with matching names or nested calls. `parent_step` is the
+  direct parent or `null` at `root_step`. `start_ns` is relative to the root. Within `root_ns`,
+  `occupied_ns` counts time covered by at least one flagged span, `shared_ns` the subset covered by
+  at least two. For example, intervals [3, 8) and [6, 22) seconds cover 19 seconds, sharing 2.
+  Even a three-way overlap counts once. Don't add durations or infer independent failures, server
+  concurrency, a cause or removable time.
+- Read `unknowns` before interpreting an empty list. A `null` step means the report can't isolate one
+  trace: `flat_ledger`, `multiple_traces` or a loader identity or parent-link gap. No observations or
+  root times are assigned then. Step-specific reasons are `dropped_attributes`, `unknown_operation`,
+  `missing_timing`, `invalid_timing` or `unplaced_interval` (zero length or not placed within its
+  parent). Without complete, positive, contained timings, root and overlap measurements and all starts
+  are `null`; usable individual durations remain. No signal means only that none met these checks.
+
 ### Agent findings
 
 `diagnose` checks OTLP spans before presenting the workload and the independent cache review. Try the
-[offline example](../README.md#diagnose-a-slow-agent-run-offline-unreleased). An abstention on cache
+[offline example](../README.md#diagnose-a-slow-agent-run-offline). An abstention on cache
 causes doesn't rule out a tool failure. In `--json`, look in the top-level `findings`, not `review.findings`.
 Each of these checks adds a `kind` alongside `what` and `next`:
 

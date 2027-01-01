@@ -1,4 +1,4 @@
-"""Upgrade, fresh-install, live-serve, interrupted-open and rollback checks from 0.19.0 to next.
+"""Upgrade, fresh-install, live-serve, interrupted-open and rollback checks from 0.19.0 to 0.20.0.
 
 Covers both offline schema-15 fixtures (always run, no git history or network required) and
 end-to-end cross-version runs against the real v0.19.0 tree from git history (skipped when the
@@ -27,6 +27,7 @@ import pytest
 from prefixwise import metrics
 from prefixwise.cli import main
 from prefixwise.collector import Collector
+from prefixwise.fingerprint import fingerprint_blocks
 from prefixwise.ledger import _MIGRATIONS, SCHEMA_VERSION, Ledger, LedgerEntry
 from prefixwise.pricing import PriceTable
 from prefixwise.records import TurnRecord
@@ -34,8 +35,10 @@ from prefixwise.records import TurnRecord
 REPO_ROOT = Path(__file__).resolve().parent.parent
 NEXT_SRC = REPO_ROOT / "src"
 
-# Exact schema-15 columns present in published 0.19.0 (all _MIGRATIONS except schema 16's column).
-SCHEMA_15_MIGRATIONS = {k: v for k, v in _MIGRATIONS.items() if k != "cache_write_12h_tokens"}
+# Exact schema-15 columns present in published 0.19.0 (all _MIGRATIONS except schema 16-18 columns).
+NEW_SCHEMA_COLS = ("cache_write_12h_tokens", "tag", "ttft_ms")
+SCHEMA_15_MIGRATIONS = {k: v for k, v in _MIGRATIONS.items() if k not in NEW_SCHEMA_COLS}
+ROLLBACK_TRIGGERS = {"task_history_archived", "tasks_unarchived_change", "entries_owner_gone"}
 
 # Synthetic 12-row dataset matching what 0.19.0 `serve --mock` produces across OpenAI and Anthropic:
 # 3 tasks (2 success, 1 failure), 4 avoidable miss causes, 3 hits, 4 first_writes, 1 model_switch.
@@ -306,7 +309,7 @@ def _stop_serve(proc: subprocess.Popen) -> tuple[int, str]:
 
 
 def test_outcomes_reads_schema_15_without_migrating_and_register_requires_migration(tmp_path, capsys):
-    assert SCHEMA_VERSION == 16
+    assert SCHEMA_VERSION == 18
     db = _create_schema_15_ledger(tmp_path / "v15.db")
     before = db.read_bytes()
 
@@ -342,14 +345,14 @@ def test_outcomes_reads_schema_15_without_migrating_and_register_requires_migrat
 def test_schema_15_upgrade_preserves_rows_tokens_costs_causes_and_migrates_in_place(tmp_path, capsys):
     db = _create_schema_15_ledger(tmp_path / "upgrade.db")
 
-    # Capture pre-upgrade SQLite rows (all 64 schema-15 columns) before opening with next.
+    # Capture pre-upgrade SQLite rows (all 64 schema-15 columns) before opening with 0.20.0.
     with sqlite3.connect(db) as conn:
         cur = conn.execute("SELECT * FROM entries ORDER BY id")
         cols_before = [d[0] for d in cur.description]
         rows_before = [dict(zip(cols_before, r)) for r in cur.fetchall()]
-    assert len(cols_before) == 64 and "cache_write_12h_tokens" not in cols_before
+    assert len(cols_before) == 64 and not (set(NEW_SCHEMA_COLS) & set(cols_before))
 
-    # Open with next via report (triggers schema 15 -> 16 migration in place).
+    # Open with 0.20.0 via report (triggers schema 15 -> 18 migration in place).
     assert main(["report", "--ledger", str(db)]) == 0
     report_txt = capsys.readouterr().out
     assert report_txt.startswith("What to change first\n")
@@ -367,6 +370,7 @@ def test_schema_15_upgrade_preserves_rows_tokens_costs_causes_and_migrates_in_pl
     assert rep["summary"]["cost"] == pytest.approx(sum(r[13] for r in _SYNTHETIC_ROWS))
     assert rep["summary"]["avoidable_cost"] == pytest.approx(sum(r[9] for r in _SYNTHETIC_ROWS))
     assert rep["summary"]["cost_per_successful_task"] == pytest.approx(rep["summary"]["cost"] / 2)
+    assert rep["ttft"] == {}
     assert {"first", "covers", "cached_count_missing", "impossible_counts"} <= set(rep["findings"])
     assert rep["findings"]["first"]["ranked_by"] == "cost"
     for item in rep["findings"]["waste"]:
@@ -381,7 +385,7 @@ def test_schema_15_upgrade_preserves_rows_tokens_costs_causes_and_migrates_in_pl
     assert by_cause["breakpoint_misplaced"]["proxy_toggle"] == "auto_breakpoints"
     assert all(r["predicted_savings_tokens"] == 2000 for r in by_cause.values())
 
-    # `export` JSONL & CSV keep every row and every schema-15 column identically, adding only cache_write_12h_tokens=None.
+    # `export` JSONL & CSV keep every row and every schema-15 column identically, adding only schema 16-18 NULLs.
     jsonl_out, csv_out, wo_out = tmp_path / "exp.jsonl", tmp_path / "exp.csv", tmp_path / "exp-wo.jsonl"
     assert main(["export", "--ledger", str(db), "-o", str(jsonl_out)]) == 0
     assert main(["export", "--ledger", str(db), "--format", "csv", "-o", str(csv_out)]) == 0
@@ -391,13 +395,14 @@ def test_schema_15_upgrade_preserves_rows_tokens_costs_causes_and_migrates_in_pl
     exported = [json.loads(line) for line in jsonl_out.read_text().splitlines()]
     assert len(exported) == len(rows_before) == 12
     for before_row, after_row in zip(rows_before, exported):
-        assert after_row["cache_write_12h_tokens"] is None
+        for col in NEW_SCHEMA_COLS:
+            assert after_row[col] is None
         assert after_row["schema_version"] == 15
-        assert {k: v for k, v in after_row.items() if k != "cache_write_12h_tokens"} == before_row
+        assert {k: v for k, v in after_row.items() if k not in NEW_SCHEMA_COLS} == before_row
 
     csv_rows = list(csv.DictReader(csv_out.open()))
     assert len(csv_rows) == 12
-    assert all(r["cache_write_12h_tokens"] == "" for r in csv_rows)
+    assert all(all(r[col] == "" for col in NEW_SCHEMA_COLS) for r in csv_rows)
 
     # `--with-outcomes` attaches current task outcomes with source=None without rewriting entries.task_success.
     wo_rows = [json.loads(line) for line in wo_out.read_text().splitlines()]
@@ -410,11 +415,14 @@ def test_schema_15_upgrade_preserves_rows_tokens_costs_causes_and_migrates_in_pl
         {"status": "failure", "source": "unknown", "tasks": 1},
     ]
 
-    # Verify schema 16 tables/columns are now present in SQLite.
+    # Verify schema 18 tables, columns, and rollback-safety triggers are now present in SQLite.
     with sqlite3.connect(db) as conn:
-        assert "cache_write_12h_tokens" in {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
+        entry_cols = {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
+        assert set(NEW_SCHEMA_COLS) <= entry_cols
         assert "source" in {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
         assert conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_history'").fetchone()
+        triggers = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+        assert ROLLBACK_TRIGGERS <= triggers
         assert conn.execute("SELECT COUNT(task_success) FROM entries").fetchone() == (0,)
         assert conn.execute("SELECT task_id, success, source FROM tasks ORDER BY task_id").fetchall() == [
             ("task-fail-misses", 0, None),
@@ -444,7 +452,7 @@ def test_schema_15_upgrade_preserves_rows_tokens_costs_causes_and_migrates_in_pl
     assert "Compare after fix" in cmp_out and "times not recorded" in cmp_out
 
 
-def test_fresh_install_creates_schema_16_and_supports_all_commands(tmp_path):
+def test_fresh_install_creates_schema_18_and_supports_all_commands(tmp_path):
     db = tmp_path / "fresh.db"
     proc, port = _start_serve(NEXT_SRC, db)
     try:
@@ -479,15 +487,18 @@ def test_fresh_install_creates_schema_16_and_supports_all_commands(tmp_path):
     assert json.loads(r_ins.stdout)["outcomes"] == json.loads(r_out.stdout)["outcomes"]
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT DISTINCT schema_version FROM entries").fetchall() == [(SCHEMA_VERSION,)]
-        assert "cache_write_12h_tokens" in {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
+        assert set(NEW_SCHEMA_COLS) <= {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
         assert "source" in {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
         assert conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_history'").fetchone()
+        triggers = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+        assert ROLLBACK_TRIGGERS <= triggers
 
 
 @pytest.mark.parametrize("case_name,trigger", [
     ("after_entries_alter", "CREATE INDEX IF NOT EXISTS entries_task"),
     ("before_tasks_alter", "ALTER TABLE tasks ADD COLUMN"),
     ("before_task_history", "CREATE TABLE IF NOT EXISTS task_history"),
+    ("before_triggers", "CREATE TRIGGER task_history_archived"),
     ("before_commit", "COMMIT_HOOK"),
 ])
 def test_interrupted_first_open_rolls_back_atomically_and_recovers(tmp_path, case_name, trigger):
@@ -519,11 +530,12 @@ Ledger({str(db)!r})
         assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert conn.execute("SELECT COUNT(*) FROM entries").fetchone() == (12,)
         assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone() == (3,)
-        assert "cache_write_12h_tokens" not in {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
+        assert not (set(NEW_SCHEMA_COLS) & {r[1] for r in conn.execute("PRAGMA table_info(entries)")})
         assert "source" not in {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
         assert conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_history'").fetchone() is None
+        assert not (ROLLBACK_TRIGGERS & {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")})
 
-    # Next open succeeds, completes schema 16 migration, and supports all commands.
+    # Next open succeeds, completes schema 18 migration, and supports all commands.
     assert _run_py_cli(NEXT_SRC, "outcomes", "--ledger", str(db), "--json").returncode == 0
     r_rep = _run_py_cli(NEXT_SRC, "report", "--ledger", str(db), "--json")
     assert r_rep.returncode == 0 and json.loads(r_rep.stdout)["summary"]["requests"] == 12
@@ -531,9 +543,10 @@ Ledger({str(db)!r})
                        "--ledger", str(db)).returncode == 0
     with sqlite3.connect(db) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
-        assert "cache_write_12h_tokens" in {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
+        assert set(NEW_SCHEMA_COLS) <= {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
         assert "source" in {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
         assert conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_history'").fetchone()
+        assert ROLLBACK_TRIGGERS <= {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
 
 
 def test_half_migrated_ledger_recovers_missing_task_schema(tmp_path):
@@ -653,14 +666,16 @@ def test_end_to_end_upgrade_from_real_0_19_0_to_next(tmp_path):
     # Exact row, token, cost, cause and fixes parity.
     assert len(exp_next) == len(exp_019) == 12
     for r0, r1 in zip(exp_019, exp_next):
-        assert r1["cache_write_12h_tokens"] is None
-        assert {k: v for k, v in r1.items() if k != "cache_write_12h_tokens"} == r0
+        for col in NEW_SCHEMA_COLS:
+            assert r1[col] is None
+        assert {k: v for k, v in r1.items() if k not in NEW_SCHEMA_COLS} == r0
 
     assert fix_next_txt == fix_019_txt
     assert fix_next_json == fix_019_json
     assert rep_next["summary"] == rep_019["summary"]
     assert rep_next["by"] == rep_019["by"]
     assert rep_next["rows"] == rep_019["rows"]
+    assert rep_next["ttft"] == {}
 
     f0, f1 = rep_019["findings"], rep_next["findings"]
     assert set(f1) - set(f0) == {"cached_count_missing", "covers", "first", "impossible_counts"}
@@ -717,7 +732,7 @@ def test_upgrade_while_real_0_19_0_serve_holds_ledger_open(tmp_path):
     with sqlite3.connect(db) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert conn.execute("SELECT COUNT(*) FROM entries").fetchone() == (14,)
-        assert "cache_write_12h_tokens" in {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
+        assert set(NEW_SCHEMA_COLS) <= {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
 
 
 def test_downgrade_to_real_0_19_0_reads_and_writes_entries_cleanly(tmp_path):
@@ -743,13 +758,15 @@ def test_downgrade_to_real_0_19_0_reads_and_writes_entries_cleanly(tmp_path):
     assert json.loads(_run_py_cli(src_019, "report", "--ledger", str(db), "--json").stdout) == baseline_rep
     assert json.loads(_run_py_cli(src_019, "fixes", "--ledger", str(db), "--json").stdout) == baseline_fix
     back_exp = [json.loads(l) for l in _run_py_cli(src_019, "export", "--ledger", str(db)).stdout.splitlines()]
-    assert len(back_exp) == 12 and "cache_write_12h_tokens" in back_exp[0]
+    assert len(back_exp) == 12 and set(NEW_SCHEMA_COLS) <= set(back_exp[0])
 
-    # Now write post-upgrade schema-16 rows (cache_write_12h_tokens=30000 and usage_only via import gateway).
+    # Now write post-upgrade schema-18 rows (cache_write_12h_tokens=30000, tag, ttft_ms, and usage_only).
     led = Ledger(str(db))
     Collector(led, PriceTable.load("")).ingest(TurnRecord.from_dict(TurnRecord(
         provider="openai", api="responses", model="gpt-6-sol",
         session_id="sess-12h", agent_id="agent-next", task_id="task-12h", request_id="req-12h",
+        tag="canary-v2", ttft_ms=145, stream=True,
+        blocks=fingerprint_blocks([("user", "hi")]),
         usage={"input_tokens": 300_000, "output_tokens": 1_800,
                "input_tokens_details": {"cached_tokens": 140_000, "cache_write_tokens": 50_000,
                                         "cache_write_tokens_details": {"ttl_30m_tokens": 20_000, "ttl_12h_tokens": 30_000}}},
@@ -771,9 +788,12 @@ def test_downgrade_to_real_0_19_0_reads_and_writes_entries_cleanly(tmp_path):
     assert rep_019["rows"] == rep_next["rows"]
     assert rep_next["findings"]["usage_only"] == 1 and rep_next["findings"]["unexplained_share"] is None
     assert rep_019["findings"]["unexplained_share"]["requests"] == 1
-    assert "cache_write_12h_tokens 30000" in _run_py_cli(src_019, "request", "req-12h", "--ledger", str(db)).stdout
+    req_lines = dict(line.split(None, 1) for line in _run_py_cli(src_019, "request", "req-12h", "--ledger", str(db)).stdout.splitlines() if line.strip())
+    assert req_lines["cache_write_12h_tokens"] == "30000"
+    assert req_lines["tag"] == "canary-v2"
+    assert req_lines["ttft_ms"] == "145"
 
-    # 0.19.0 serve --mock writes new schema-15 rows cleanly to the upgraded ledger, and next reads them back.
+    # 0.19.0 serve --mock writes new schema-15 rows cleanly to the upgraded ledger, and 0.20.0 reads them back.
     proc2, port2 = _start_serve(src_019, db)
     try:
         status, _ = _post_json(port2, "/v1/chat/completions", {
@@ -787,8 +807,10 @@ def test_downgrade_to_real_0_19_0_reads_and_writes_entries_cleanly(tmp_path):
     assert json.loads(_run_py_cli(NEXT_SRC, "report", "--ledger", str(db), "--json").stdout)["summary"]["requests"] == 15
     with sqlite3.connect(db) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
-        row = conn.execute("SELECT schema_version, cache_write_12h_tokens FROM entries WHERE session_id='sess-back-019'").fetchone()
-        assert row == (15, None)
+        row = conn.execute(
+            "SELECT schema_version, cache_write_12h_tokens, tag, ttft_ms FROM entries WHERE session_id='sess-back-019'"
+        ).fetchone()
+        assert row == (15, None, None, None)
 
 
 def test_downgrade_0_19_0_task_overwrite_must_not_misattribute_source(tmp_path):

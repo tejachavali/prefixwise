@@ -86,7 +86,7 @@ from .ledger import Ledger, LedgerEntry
 from .collector import (Collector, LANE_THREADS, scoped, MAX_SESSIONS, _CONVERSATION, _Lane,  # noqa: F401 (re-exported)
                         _SessionMap, _best_parent, _identity)
 from . import __version__
-from .records import PARAM_KEYS, ROW_TAGS, OrgMismatch, TurnRecord, owner_label, prompt_params
+from .records import PARAM_KEYS, ROW_TAGS, OrgMismatch, TurnRecord, owner_label, prompt_params, ttft_ms_of
 from .threads import ThreadStore, fallback_entry, fallback_of, reply_of, thread_of
 
 
@@ -672,6 +672,18 @@ def _error(status: int, message: str, code: str | None = None) -> dict:
     return {"error": error}
 
 
+def stream_failure(acc: "StreamAccumulator") -> str | None:
+    """Why a stream that has ended is not a whole answer, or None when it is: the upstream's error event (its type),
+    `upstream_dropped` when it stopped before the model finished, `not_recorded` when an event was of a shape not
+    understood (relayed whole, but not classified). The one rule of every edge that reads a stream: the proxy, the vLLM
+    middleware (prefixwise.asgi) and prefixwise.wrap's stream tap (#184)."""
+    if acc.error:
+        return acc.error
+    if not acc.complete:
+        return "upstream_dropped"
+    return "not_recorded" if acc.unreadable else None
+
+
 class StreamAccumulator:
     """Reads an SSE stream line by line as it is relayed, and rebuilds the
     parts of a non-streaming payload the classifier needs: id, model, usage,
@@ -993,12 +1005,24 @@ def checked_upstream(url: str, name: str = "the upstream") -> str:
 
 # The headers that name a request's owner (GLOSSARY.md: Owner): never forwarded upstream (no x-prefixwise- header is).
 OWNER_HEADERS = {"team": "x-prefixwise-team", "org": "x-prefixwise-org", "project": "x-prefixwise-project"}
+# With the request's own tag (GLOSSARY.md: Tag), which says what the request is part of, not whose it is: every header
+# whose value is a plain label on the row.
+LABEL_HEADERS = {**OWNER_HEADERS, "tag": "x-prefixwise-tag"}
 
 
-def owner_of(headers: dict) -> dict:
-    """team, org and project from a request's (lower-cased) headers: each a plain label (records.owner_label), or None:
-    a value that is not one is dropped, and the request is recorded all the same."""
-    return {name: owner_label(headers.get(header)) for name, header in OWNER_HEADERS.items()}
+def _first_bytes_timed(lines, ctx: dict, sent: float):
+    """`lines`, as they come; ctx["ttft_ms"] set when the first line that is not blank arrives: the time to the first
+    bytes of a streamed answer, from `sent` (a perf_counter time)."""
+    for line in lines:
+        if "ttft_ms" not in ctx and line.strip():
+            ctx["ttft_ms"] = (time.perf_counter() - sent) * 1000
+        yield line
+
+
+def labels_of(headers: dict) -> dict:
+    """team, org, project and tag from a request's (lower-cased) headers: each a plain label (records.owner_label),
+    or None: a value that is not one is dropped, and the request is recorded all the same."""
+    return {name: owner_label(headers.get(header)) for name, header in LABEL_HEADERS.items()}
 
 
 class PrefixwiseProxy:
@@ -1833,7 +1857,7 @@ class PrefixwiseProxy:
             # no conversation id at all, on an edge whose default session holds many conversations
             "session_shared": not given and self.default_session_shared and not self.check_mode,
             "ttl_seconds": cache_ttl_seconds(provider, judge_body if judge_body is not None else body, headers),
-            **owner_of(headers), "edge": self.edge,
+            **labels_of(headers), "edge": self.edge,
         }
 
     def _thread_conversation(self, key: tuple, is_thread: bool, mark: bool = True) -> bool:
@@ -1921,7 +1945,7 @@ class PrefixwiseProxy:
                 "model": _storable(str(body.get("model", "unknown"))), "compaction_event": False,
                 "stream": bool(body.get("stream")), "t0": t0, "fixes_applied": [],
                 "fork_of": None, "thread_key": None, "session_is_user": False, "ttl_seconds": None,
-                **owner_of(low), "edge": self.edge,
+                **labels_of(low), "edge": self.edge,
             }
 
     def finalize(self, ctx: dict, status: int, payload: dict) -> tuple[dict, LedgerEntry]:
@@ -2072,7 +2096,9 @@ class PrefixwiseProxy:
             thread_start_unseen=thread.get("kind") == "continue" and not thread.get("seen"),
             response_id=response_id,
             native_reason=native_reason_from(payload) if payload and provider != "gemini" else None,
-            latency_ms=ctx.get("upstream_ms"), overhead_ms=self._overhead_ms(ctx), done_at=facts.done_at)
+            latency_ms=ctx.get("upstream_ms"), overhead_ms=self._overhead_ms(ctx), done_at=facts.done_at,
+            # (a streamed answer's only: one sent whole arrives all at once, so it has no first bytes of its own)
+            ttft_ms=ttft_ms_of(ctx.get("ttft_ms")) if ctx.get("stream") else None)
 
     def finalize_safely(self, ctx: dict, status: int, payload: dict) -> tuple[dict, LedgerEntry | None]:
         """finalize(), failing open: the client already paid for this response,
@@ -3982,7 +4008,7 @@ def make_handler(proxy: PrefixwiseProxy):
             # upstream labels the body as JSON is its start read first, since that label can sit on a
             # real JSON body or on a stream (told by the body, not the label).
             ctype = ctx.get("upstream_content_type") or "text/event-stream"
-            source = iter(lines)
+            source = _first_bytes_timed(iter(lines), ctx, sent)
             held: list[bytes] = []  # lines read before the headers went out, relayed first
             failure = None
             plain = False
@@ -4062,15 +4088,13 @@ def make_handler(proxy: PrefixwiseProxy):
                         for chunk in payload:
                             whole.feed_event(chunk)
                         payload, failure = whole.payload, whole.error
+                    ctx.pop("ttft_ms", None)  # (a JSON body, not a stream: it arrived whole)
                     if failure is None and not isinstance(payload, dict):
                         failure = "upstream_dropped"  # a JSON body that does not parse was cut short
-                elif failure is None and acc.error:
-                    failure = acc.error  # the upstream ended the answer with an error event
-                elif failure is None and not acc.complete:
-                    # The upstream closed before the model finished: the client has part of an answer.
-                    failure = "upstream_dropped"
-                elif failure is None and acc.unreadable:
-                    failure = "not_recorded"  # relayed whole, but an event was of a shape not understood
+                elif failure is None:
+                    # An error event, a stream that closed before the model finished (the client has part of an
+                    # answer), or an event of a shape not understood (relayed whole, not classified).
+                    failure = stream_failure(acc)
                 ctx["upstream_ms"] = (time.perf_counter() - sent) * 1000
                 # A cut-off stream has partial usage at best, and a guess is worse than
                 # none: it is recorded as a failure. A stream that completed is a
