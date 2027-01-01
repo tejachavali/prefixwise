@@ -7,6 +7,7 @@ route needs one scope (prefixwise.auth.ROUTES). Responses are JSON; errors are
 
     GET  /api/v1/apps                          names registered with this server (opt-in)
     GET  /api/v1/apps/{app}/observe            measurements for one registered export
+    GET  /api/v1/apps/{app}/diagnose           the diagnosis of one registered export
     GET  /api/v1/metrics                       the catalog: metrics, dimensions, filters
     GET  /api/v1/summary                       every metric, whole ledger or a window
     GET  /api/v1/breakdown?by=cause            metrics per group
@@ -21,6 +22,7 @@ route needs one scope (prefixwise.auth.ROUTES). Responses are JSON; errors are
     POST /api/v1/ingest                        {"records": [...]}: turn records from an edge (prefixwise.transport)
     POST /api/v1/copies                        a gateway's copies of its calls, on collect (prefixwise.intake)
     POST /api/v1/explain                       {"previous", "current"}: why would it miss?
+    POST /api/v1/diagnose                      {"trace": "<export>"}: the diagnosis of one export sent in the body
 
 Common query parameters: `metrics=a,b` (default: a standard set), `since`/`until`
 (unix seconds, or a duration back from now such as 24h or 7d), and equality
@@ -100,8 +102,8 @@ def _apps(proxy, sub, query, org):
         except registry.TraceFileError:
             return 503, _err("trace registry unavailable")
     parts = sub.split("/")
-    if len(parts) == 4 and parts[3] == "observe":
-        return _named_app(proxy.registry, parts[2], "observe")
+    if len(parts) == 4 and parts[3] in ("observe", "diagnose"):
+        return _named_app(proxy.registry, parts[2], parts[3])
     return 404, _err("unknown trace endpoint")
 
 
@@ -136,6 +138,7 @@ def get(proxy, path: str, query: str, org: str | None = None) -> tuple[int, dict
             if proxy.registry is not None and proxy.auth.configured and org is None:
                 endpoints.append(APPS)
                 endpoints.append(APPS + "/<app>/observe")
+                endpoints.append(APPS + "/<app>/diagnose")
             return 200, {"version": VERSION, "endpoints": endpoints}
         if sub == "/metrics":
             return 200, {"version": VERSION, "metrics": metrics.catalog(),
@@ -247,6 +250,8 @@ def post(proxy, path: str, body, org: str | None = None) -> tuple[int, dict]:
             return 400, _err('expected {"name": "<scenario, up to 200 characters>"}')
         proxy.default_session = name.strip()
         return 200, {"ok": True, "scenario": proxy.default_session}
+    if sub == "/diagnose":
+        return _diagnose_trace(body)
     if sub == "/explain":
         from .explain import Turn, explain_pair
 
@@ -259,6 +264,27 @@ def post(proxy, path: str, body, org: str | None = None) -> tuple[int, dict]:
                               provider=body.get("provider"))
         return 200, {"explanation": result.to_dict()}
     return 404, _err(f"no such endpoint: {path}")
+
+
+def _diagnose_trace(body: dict) -> tuple[int, dict]:
+    """POST /api/v1/diagnose: the offline diagnosis of one export the caller holds, as `prefixwise diagnose FILE
+    --json` gives it. Only the trace itself is taken, never a path or a name; it is read in memory, within the
+    offline reader's limits, and not kept. Errors name no path and repeat nothing of the trace."""
+    from . import registry, trace_file
+
+    if set(body) != {"trace"} or not isinstance(body["trace"], str):
+        return 400, _err('expected {"trace": "<one OTLP JSON or JSONL export, as text>"} and nothing else')
+    try:
+        raw = body["trace"].encode("utf-8")
+    except UnicodeEncodeError:
+        return 400, _err("the trace must be UTF-8 text")
+    if len(raw) > trace_file.MAX_BYTES:
+        return 413, _err(f"the trace is larger than {trace_file.MAX_BYTES:,} bytes; export a shorter window")
+    try:
+        return 200, registry.diagnose_bytes(raw)
+    except registry.TraceFileError:
+        return 422, _err("cannot read the trace: expected one finished OTLP JSON or JSONL export, of one scope, "
+                         "within the record limit")
 
 
 def _err(message: str) -> dict:

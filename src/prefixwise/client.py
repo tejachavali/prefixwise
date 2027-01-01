@@ -326,3 +326,22 @@ class Client:
 
         registry._check_app(app, "app")
         return self._request(f"/apps/{app}/observe")
+
+    def diagnose(self, app: str) -> dict:
+        """Diagnose one registered export, as in diagnose --app NAME --json."""
+        from . import registry
+
+        registry._check_app(app, "app")
+        return self._request(f"/apps/{app}/diagnose")
+
+    def diagnose_trace(self, trace: str | bytes) -> dict:
+        """Diagnose one export you hold (OTLP JSON or JSONL), as in diagnose FILE --json. The server reads it in
+        memory and keeps nothing; no path is sent."""
+        if isinstance(trace, bytes):
+            try:
+                trace = trace.decode("utf-8")
+            except UnicodeDecodeError:
+                raise ValueError("expected UTF-8 trace text") from None
+        if not isinstance(trace, str):
+            raise ValueError("expected the trace as text or bytes")
+        return self._post("/diagnose", {"trace": trace})

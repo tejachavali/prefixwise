@@ -240,7 +240,9 @@ and [agent findings](#agent-findings) to the cache review. Pass a finished OTLP 
 export, not a link. The limits are 8 MiB and 20,000 rows or spans. Nothing is registered or written.
 The report says `file` instead of the path (`"app": "file"` in `--json`). `PREFIXWISE_REGISTRY` is ignored;
 use `--app` and `--registry` only for named exports. In Python, `prefixwise.registry.diagnose_file(path)`
-returns the same dict as `--json`.
+returns the same dict as `--json`. Over HTTP, `prefixwise serve` gives the same report for a trace sent in
+the request ([`POST /api/v1/diagnose`](API.md#post-apiv1diagnose), `Client.diagnose_trace`) and for a named
+export ([`GET /api/v1/apps/{app}/diagnose`](API.md#get-apiv1appsappdiagnose), `Client.diagnose`), without tool names.
 
 ## Save a structural copy
 
