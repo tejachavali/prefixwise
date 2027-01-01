@@ -53,30 +53,36 @@ def test_the_report_names_approximate_and_unpriced_models():
 
 def test_the_report_lists_the_expired_price_rows_used(tmp_path, capsys):
     """A dash in the cost column with the reason beside it: the row, the date it ended and the fix."""
-    from datetime import date
+    from datetime import datetime, timezone
 
     from prefixwise.cli import main
     from prefixwise.ledger import Ledger, LedgerEntry
 
+    # Keep the calls inside the period under test. The CLI loads its own price table:
+    # even after 2026 ends, none of these calls used the second price after its expiry.
+    recorded = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
+    at = recorded.timestamp()
     path = tmp_path / "l.db"
     led = Ledger(str(path))
     row = dict(session_id="s", agent_id="a", provider="openai", cause="none", prompt_tokens=1000, cached_tokens=0,
                avoidable_tokens=0)
-    led.record(LedgerEntry(**row, model="expiry-test-report", cost=None, avoidable_cost=None, request_id="r1"))
-    led.record(LedgerEntry(**row, model="expiry-test-later", cost=None, avoidable_cost=None, request_id="r2"))
-    led.record(LedgerEntry(**row, model="gpt-5.6-luna", cost=0.001, avoidable_cost=0.0, request_id="r3"))
+    led.record(LedgerEntry(**row, model="expiry-test-report", cost=None, avoidable_cost=None, request_id="r1"), at=at)
+    led.record(LedgerEntry(**row, model="expiry-test-later", cost=None, avoidable_cost=None, request_id="r2"), at=at)
+    led.record(LedgerEntry(**row, model="gpt-5.6-luna", cost=0.001, avoidable_cost=0.0, request_id="r3"), at=at)
     prices = tmp_path / "p.json"
     rate = {"input": 1.0, "cache_read": 0.1, "output": 2.0}
     prices.write_text(json.dumps({"models": {"expiry-test-report": {**rate, "valid_until": "2020-01-01"},
                                              "expiry-test-later": {**rate, "valid_until": "2026-12-31"}}}))
     table = PriceTable.load(str(prices))
-    table.today = date(2026, 12, 7)
+    table.today = recorded.date()
     f = findings(led, prices=table)
     assert f["expired_prices"] == [("expiry-test-report", "2020-01-01")]  # not the one that has not ended
     assert ("Price ended: expiry-test-report on 2020-01-01 (its requests since are not priced: update prefixwise "
             "or pass --prices FILE).") in render(f)
     assert main(["report", "--ledger", str(path), "--prices", str(prices)]) == 0
-    assert "Price ended: expiry-test-report on 2020-01-01" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "Price ended: expiry-test-report on 2020-01-01" in output
+    assert "expiry-test-later on 2026-12-31" not in output
 
 
 
