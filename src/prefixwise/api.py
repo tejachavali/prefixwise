@@ -3,8 +3,10 @@
 Every number comes from prefixwise.metrics, the same definitions the CLI uses.
 Served by `prefixwise serve` under /api/v1, behind the same keys as the proxy: each
 route needs one scope (prefixwise.auth.ROUTES). Responses are JSON; errors are
-{"error": {"message": ...}} with a 4xx.
+{"error": {"message": ...}} with a 4xx or 5xx.
 
+    GET  /api/v1/apps                          names registered with this server (opt-in)
+    GET  /api/v1/apps/{app}/observe            measurements for one registered export
     GET  /api/v1/metrics                       the catalog: metrics, dimensions, filters
     GET  /api/v1/summary                       every metric, whole ledger or a window
     GET  /api/v1/breakdown?by=cause            metrics per group
@@ -15,7 +17,7 @@ route needs one scope (prefixwise.auth.ROUTES). Responses are JSON; errors are
     GET  /api/v1/fixes                         fixes ranked by what they would save
     GET  /api/v1/findings                      the plain-English report, as data
     GET  /api/v1/prices                        the price table behind the dollars
-    POST /api/v1/tasks                         {"task_id", "success"}: record an outcome
+    POST /api/v1/tasks                         task_id, success and optional source: record an outcome
     POST /api/v1/ingest                        {"records": [...]}: turn records from an edge (prefixwise.transport)
     POST /api/v1/copies                        a gateway's copies of its calls, on collect (prefixwise.intake)
     POST /api/v1/explain                       {"previous", "current"}: why would it miss?
@@ -35,6 +37,7 @@ from .fixes import recommend
 
 VERSION = "v1"
 PREFIX = "/api/v1"
+APPS = PREFIX + "/apps"
 MAX_PAGE = 1000
 
 
@@ -82,17 +85,58 @@ ENDPOINTS = ("/summary", "/findings", "/fixes", "/breakdown?by=cause", "/timeser
              "/requests/<id>", "/sessions/latest/turns", "/sessions/<id>/turns", "/metrics", "/prices")
 
 
+def _apps(proxy, sub, query, org):
+    from . import registry
+
+    if proxy.registry is None:
+        return 404, _err("trace registry not enabled")
+    if not proxy.auth.configured or org is not None:
+        return 403, _err("an unbound reader is required")
+    if query:
+        return 400, _err("this endpoint takes no query parameters")
+    if sub == "/apps":
+        try:
+            return 200, {"apps": registry.discover(proxy.registry)}
+        except registry.TraceFileError:
+            return 503, _err("trace registry unavailable")
+    parts = sub.split("/")
+    if len(parts) == 4 and parts[3] == "observe":
+        return _named_app(proxy.registry, parts[2], "observe")
+    return 404, _err("unknown trace endpoint")
+
+
+def _named_app(root, app, view):
+    from . import registry
+
+    try:
+        registry._check_app(app, "app")
+    except registry.TraceFileError:
+        return 400, _err("invalid app name")
+    try:
+        return 200, registry.app_report(root, app, view)
+    except registry.AppNotFound:
+        return 404, _err("app not registered")
+    except registry.TraceFileError:
+        return 422, _err("cannot read registered trace")
+
+
 def get(proxy, path: str, query: str, org: str | None = None) -> tuple[int, dict]:
     """Answer a GET under /api/v1. Returns (status, JSON payload). org: the caller's key is bound to this org
     (prefixwise.auth): rows are those of that org only."""
+    sub = path[len(PREFIX):].rstrip("/") or "/"
+    if sub == "/apps" or sub.startswith("/apps/"):
+        return _apps(proxy, sub, query, org)
     led = proxy.ledger
     p = _params(query)
     if org is not None:
         p["org"] = org  # (an org= naming another was refused before: auth.check_org)
-    sub = path[len(PREFIX):].rstrip("/") or "/"
     try:
         if sub == "/":
-            return 200, {"version": VERSION, "endpoints": [PREFIX + e for e in ENDPOINTS]}
+            endpoints = [PREFIX + e for e in ENDPOINTS]
+            if proxy.registry is not None and proxy.auth.configured and org is None:
+                endpoints.append(APPS)
+                endpoints.append(APPS + "/<app>/observe")
+            return 200, {"version": VERSION, "endpoints": endpoints}
         if sub == "/metrics":
             return 200, {"version": VERSION, "metrics": metrics.catalog(),
                          "dimensions": sorted(metrics.DIMENSIONS), "filters": sorted(metrics.FILTERS)}
@@ -168,10 +212,21 @@ def post(proxy, path: str, body, org: str | None = None) -> tuple[int, dict]:
     if not isinstance(body, dict):
         return 400, _err("body must be a JSON object")
     if sub == "/tasks":
-        task_id, success = body.get("task_id"), body.get("success")
-        if not isinstance(task_id, str) or not task_id or not isinstance(success, bool):
-            return 400, _err('expected {"task_id": "<id>", "success": true|false}')
-        proxy.ledger.set_task_outcome(task_id, success)
+        from .ledger import TASK_SOURCES
+
+        if org is not None:
+            return 403, _err("task outcomes require ledger-wide access")
+        # As before, ignore extensions. In particular, a field named replace never authorizes a correction.
+        task_id, success, source = body.get("task_id"), body.get("success"), body.get("source")
+        if (not isinstance(task_id, str) or not task_id.strip() or not isinstance(success, bool)
+                or ("source" in body and source not in TASK_SOURCES)):
+            return 400, _err("expected task_id, boolean success and optional source: test, ticket or human")
+        try:
+            proxy.ledger.set_task_outcome(task_id, success, source=source)
+        except ValueError:
+            return 409, _err("conflicting task outcome; no change recorded")
+        if source is not None:
+            return 200, {"ok": True, "success": success, "source": source}
         return 200, {"ok": True, "task_id": task_id, "success": success}
     if sub == "/ingest":
         from .records import RecordError

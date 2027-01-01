@@ -30,10 +30,10 @@ import stat
 import sys
 from collections import Counter
 
-from . import generation, repeated
+from . import generation, metrics, repeated
 from .classifier import CACHE_NOT_REPORTED, NO_CACHED_COUNT, SHED_UNDER_LOAD, MissCause
 from .findings import CAUSE_PLAIN, ranked
-from .ledger import SCHEMA_VERSION
+from .ledger import SCHEMA_VERSION, TASK_SOURCES
 from .next_step import FIX_PLAIN, SCOPE_TEXT, _count
 from .records import valid_edge
 
@@ -234,6 +234,11 @@ def _facts(record: dict, cause, legit, prompt, cached, avoidable, detail, eviden
         record["cause"] = None
         if avoidable or legit is not None:
             ok = False
+    # Only measured counts can bound a positive claim. Check after excluding placeholder zeros.
+    if avoidable and (prompt is None or record["cached_tokens"] is None):
+        ok = False
+    if cause == MissCause.MODEL_SWITCH.value and record["legit"] is False:
+        ok = False
     record["invalid"] = not ok
 
 
@@ -293,6 +298,26 @@ def _priced(value) -> bool:
     return type(value) in (int, float) and 0 <= value <= sys.float_info.max
 
 
+def _task_label(tasks: dict, row: dict) -> None:
+    """Group privately. Missing labels add no evidence; conflicting or bad labels keep a task unknown."""
+    task = row.get("task_id")
+    if not isinstance(task, str) or not task.strip():
+        return
+    scope = row.get("team"), row.get("project")  # organization is checked across the whole file
+    previous, label = tasks.get(task, (scope, None))
+    success, source = row.get("task_success"), row.get("task_source")
+    # Sinks and exports write booleans as 0/1. Never coerce a string, a float or an HTTP status.
+    if (scope != previous or any(v is not None and not isinstance(v, str) for v in scope)
+            or any(k in row for k in ("task_status", "task_outcome", "task_outcome_source", "task_success_source"))
+            or (source is not None and source not in TASK_SOURCES)
+            or (success is not None and (type(success) not in (bool, int) or success not in (0, 1)))):
+        label = (None, None)
+    elif success is not None or source is not None:
+        current = (success, source)
+        label = current if label is None or label == current else (None, None)
+    tasks[task] = (scope, label)
+
+
 def _ledger_record(row: dict, seen: set, gaps: Counter) -> dict:
     version = row.get("schema_version")  # None on rows from before schema 3
     _need(version is None or (_count(version) and version >= 1), "schema_version is not a ledger schema")
@@ -323,14 +348,22 @@ def _ledger_record(row: dict, seen: set, gaps: Counter) -> dict:
     return record
 
 
-def _attributes(holder: dict, what: str) -> dict:
+def _attributes(holder: dict, what: str, *, issues=None) -> dict:
     """Read scalars, with doubles restricted to explicit metrics and request settings.
     Reduce the cost and secondary causes to flags; never keep arrays or bytes."""
     items = holder.get("attributes", [])
+    # Even an observation-only reader must be able to inspect the container for organization labels.
     _need(isinstance(items, list), f"{what} attributes are not a list")
     out = {}
     for item in items:
         key = item.get("key") if isinstance(item, dict) else None
+        if issues is not None:
+            if not isinstance(key, str) or not key:
+                issues.add("attributes")
+                continue
+            if key in out and key not in _ORG_KEYS:
+                out[key] = _UNREAD  # never select a measurement by attribute order
+                continue
         _need(isinstance(key, str) and key not in out, f"{what} attributes are malformed or repeat a key")
         value = item.get("value")
         kind, x = next(iter(value.items())) if isinstance(value, dict) and len(value) == 1 else (None, None)
@@ -362,7 +395,7 @@ def _attributes(holder: dict, what: str) -> dict:
     return out
 
 
-def _spans(doc: dict):
+def _spans(doc: dict, *, check_scope: bool = False):
     """(span, its resource's attributes) for every span of one OTLP document."""
     _need(isinstance(doc["resourceSpans"], list), "resourceSpans is not a list")
     for resource_spans in doc["resourceSpans"]:
@@ -375,6 +408,11 @@ def _spans(doc: dict):
         for scope in scopes:
             spans = scope.get("spans", []) if isinstance(scope, dict) else None
             _need(isinstance(spans, list), "scopeSpans holds something that is not a list of spans")
+            if check_scope:
+                metadata = scope.get("scope", {})
+                _need(isinstance(metadata, dict), "invalid instrumentation scope")
+                _need(not _attributes(metadata, "scope").keys() & _ORG_KEYS,
+                      "organization labels must be on the resource or span, not the instrumentation scope")
             for span in spans:
                 _need(isinstance(span, dict), "a span is not an object")
                 yield span, resource
@@ -414,12 +452,17 @@ def _tool_label(record: dict, name, tools: dict, show: bool) -> None:
         record["tool"] = name
 
 
-def _span_record(span: dict, attrs: dict, gaps: Counter) -> dict:
-    layer, operation, evidence = _role(span, attrs)
+def _status_code(span: dict):
     status = span.get("status", {})
     code = status.get("code", 0) if isinstance(status, dict) else None
     _need((type(code) is int and code in (0, 1, 2)) or code in ("STATUS_CODE_UNSET", "STATUS_CODE_OK",
                                                               "STATUS_CODE_ERROR"), "invalid span status")
+    return code
+
+
+def _span_record(span: dict, attrs: dict, gaps: Counter) -> dict:
+    layer, operation, evidence = _role(span, attrs)
+    code = _status_code(span)
     _need(_count(span.get("droppedAttributesCount", 0)), "invalid dropped attribute count")
     record = _record(layer, operation, evidence, code in (2, "STATUS_CODE_ERROR") or "error.type" in attrs)
     if operation in _MODEL_CALLS and _count(attrs.get("gen_ai.usage.output_tokens")):
@@ -443,21 +486,24 @@ def _span_record(span: dict, attrs: dict, gaps: Counter) -> dict:
     return record
 
 
-def _join(records: list[dict], ids: list[tuple], gaps: Counter) -> int:
+def _join(records: list[dict], ids: list[tuple], gaps: Counter, *, allow_multiple_roots: bool = False,
+          isolate_missing: bool = False) -> int:
     """Give each span the index of its parent, found by trace id and span id only; the number of traces. A
-    parent may come after its child or in another resource's batch. A trace with a missing or repeated id, parent
-    links that loop or more than one root is left unjoined: nothing in it is matched by its values instead."""
+    parent may come after its child or in another resource's batch. Missing or repeated ids and parent loops
+    leave a trace unjoined. Multiple roots do too, unless the format permits independent top-level steps.
+    Observation-only readers may isolate a missing identity to that step rather than disabling valid links."""
     lookup, unjoined, roots = {}, set(), set()
     for i, (trace, span_id, parent_id) in enumerate(ids):
         if not trace or not span_id:
             gaps["missing_identity"] += 1
-            unjoined.add(trace)
+            if not isolate_missing:
+                unjoined.add(trace)
             continue
         if (trace, span_id) in lookup:
             gaps["duplicate_id"] += 1
             unjoined.add(trace)
         lookup[trace, span_id] = i
-        if not parent_id:
+        if not parent_id and not allow_multiple_roots:
             if trace in roots:
                 gaps["several_roots"] += 1
                 unjoined.add(trace)
@@ -476,8 +522,8 @@ def _join(records: list[dict], ids: list[tuple], gaps: Counter) -> int:
             chain.add(i)
             i = parents[i]
         walked.update(chain)
-    for i, (trace, _, _) in enumerate(ids):
-        if trace not in unjoined:
+    for i, (trace, span_id, _) in enumerate(ids):
+        if trace and span_id and trace not in unjoined:
             records[i]["parent"] = parents[i]
     return len({trace for trace, _, _ in ids if trace})
 
@@ -523,7 +569,8 @@ def load_bytes(raw: bytes, *, show_tool_names: bool = False) -> dict:
     return _load_bytes(raw, None, MAX_BYTES, MAX_RECORDS, show_tool_names)
 
 
-def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, show_tool_names: bool) -> dict:
+def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, show_tool_names: bool,
+                *, observe_span=None, documents=_documents) -> dict:
     expected = f"inspect reads {_FORMATS}" if path is not None else f"Expected {_FORMATS}"
     scope_hint = "inspect one scope at a time" if path is not None else "use one scope at a time"
     text = _decode(raw, path, max_bytes, expected)
@@ -534,21 +581,26 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
     scope = None
     groups = repeated.Groups()
     tools = {}
+    tasks = {}
 
     try:
-        for line, doc in _documents(text, expected):
+        for line, doc in documents(text, expected):
             kind = None
             if isinstance(doc, dict):
                 _need(not ("resourceSpans" in doc and _ROW_KEYS <= doc.keys()),
                       "one document looks like both a ledger row and an OTLP trace")
                 kind = "otlp" if "resourceSpans" in doc else "ledger" if _ROW_KEYS <= doc.keys() else None
+            if observe_span is not None:
+                _need(kind == "otlp", "expected OTLP JSON")
             _need(kind, f"neither a ledger row nor an OTLP trace document. {expected}")
             _need(source in (None, kind), "the file mixes ledger rows and OTLP trace documents")
             source = kind
-            for item, resource in _spans(doc) if kind == "otlp" else ((doc, None),):
+            items = _spans(doc, check_scope=observe_span is not None) if kind == "otlp" else ((doc, None),)
+            for item, resource in items:
                 _need(len(records) < max_records, f"more than {max_records:,} records: "
                                                   f"export a shorter window{hint}")
-                attrs = item if kind == "ledger" else _attributes(item, "span")
+                issues = set() if observe_span is not None else None
+                attrs = item if kind == "ledger" else _attributes(item, "span", issues=issues)
                 current = {}
                 for key in _ORG_KEYS:
                     inherited = (resource or {}).get(key)
@@ -563,7 +615,12 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
                 if kind == "ledger":
                     gaps["flat_ledger"] += 1
                     record = _ledger_record(item, seen, gaps)
+                    _task_label(tasks, item)
                     record.update(generation.read_ledger(item))
+                elif observe_span is not None:
+                    record, identity = observe_span(item, attrs, gaps, issues)
+                    ids.append(identity)
+                    clocks.append((_span_start(item, record), None))
                 else:
                     # A second span can carry the same verdict even when both span ids are unique.
                     if "prefixwise.request_id" in attrs:
@@ -586,9 +643,12 @@ def _load_bytes(raw: bytes, path: str | None, max_bytes: int, max_records: int, 
         raise TraceFileError(f"{path}{where}: {exc}.") from None
     if not records:
         raise TraceFileError(f"{path} holds no span.")
-    traces = _join(records, ids, gaps)
+    traces = _join(records, ids, gaps, isolate_missing=observe_span is not None)
     _relative_times(records, clocks)
-    return {"source": source, "records": records, "traces": traces, "gaps": gaps}
+    loaded = {"source": source, "records": records, "traces": traces, "gaps": gaps}
+    if tasks:
+        loaded["outcomes"] = metrics.outcome_counts(Counter(label or (None, None) for _, label in tasks.values()))
+    return loaded
 
 
 # -- the graph ----------------------------------------------------------------------------
@@ -740,9 +800,12 @@ def review_with_usage(loaded: dict) -> tuple[dict, dict]:
 
 
 def inspect_file(path: str, max_bytes: int = MAX_BYTES, max_records: int = MAX_RECORDS) -> dict:
-    """`prefixwise inspect PATH` as data: {"source", "graph", "review"} (see `graph` and `review`)."""
+    """`prefixwise inspect PATH` as data, with outcome counts when tasks are identified."""
     loaded = load(path, max_bytes, max_records)
-    return {"source": loaded["source"], "graph": graph(loaded), "review": review(loaded)}
+    report = {"source": loaded["source"], "graph": graph(loaded), "review": review(loaded)}
+    if "outcomes" in loaded:
+        report["outcomes"] = loaded["outcomes"]
+    return report
 
 
 # -- in the terminal ----------------------------------------------------------------------
@@ -752,7 +815,10 @@ def _n(n: int, noun: str) -> str:
 
 
 def render(report: dict) -> str:
-    return render_graph(report) + "\n\n" + render_review(report["review"])
+    sections = [render_graph(report)]
+    if "outcomes" in report:
+        sections.append(metrics.render_outcomes(report["outcomes"]))
+    return "\n\n".join([*sections, render_review(report["review"])])
 
 
 def render_graph(report: dict) -> str:

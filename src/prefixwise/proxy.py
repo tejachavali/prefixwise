@@ -32,8 +32,8 @@ forwarding), or the client's own x-session-id (forwarded unchanged: routers
 route on it). Prefixwise sends no x-session-id of its own. Client auth
 headers are passed through; PREFIXWISE_API_KEY, if set, overrides them. stream=true is relayed as SSE unchanged; its verdict is recorded when
 the stream ends and served at GET /requests/<X-Prefixwise-Request-Id>.
-Task outcomes: POST /tasks {"task_id": ..., "success": bool}; requests
-join a task via X-Prefixwise-Task-Id or a task_id body field.
+Task outcomes: POST /tasks with task_id, boolean success and optional source;
+requests join a task via X-Prefixwise-Task-Id or a task_id body field.
 
 Engine join (v2): the proxy sets X-Request-Id and session_id on
 forwarded requests. vLLM >= v0.30.0 (Sep 22, 2026) stamps session_id
@@ -86,7 +86,7 @@ from .ledger import Ledger, LedgerEntry
 from .collector import (Collector, LANE_THREADS, scoped, MAX_SESSIONS, _CONVERSATION, _Lane,  # noqa: F401 (re-exported)
                         _SessionMap, _best_parent, _identity)
 from . import __version__
-from .records import PARAM_KEYS, ROW_TAGS, OrgMismatch, TurnRecord, owner_label, prompt_params
+from .records import PARAM_KEYS, ROW_TAGS, OrgMismatch, TurnRecord, owner_label, prompt_params, ttft_ms_of
 from .threads import ThreadStore, fallback_entry, fallback_of, reply_of, thread_of
 
 
@@ -672,6 +672,18 @@ def _error(status: int, message: str, code: str | None = None) -> dict:
     return {"error": error}
 
 
+def stream_failure(acc: "StreamAccumulator") -> str | None:
+    """Why a stream that has ended is not a whole answer, or None when it is: the upstream's error event (its type),
+    `upstream_dropped` when it stopped before the model finished, `not_recorded` when an event was of a shape not
+    understood (relayed whole, but not classified). The one rule of every edge that reads a stream: the proxy, the vLLM
+    middleware (prefixwise.asgi) and prefixwise.wrap's stream tap (#184)."""
+    if acc.error:
+        return acc.error
+    if not acc.complete:
+        return "upstream_dropped"
+    return "not_recorded" if acc.unreadable else None
+
+
 class StreamAccumulator:
     """Reads an SSE stream line by line as it is relayed, and rebuilds the
     parts of a non-streaming payload the classifier needs: id, model, usage,
@@ -993,12 +1005,24 @@ def checked_upstream(url: str, name: str = "the upstream") -> str:
 
 # The headers that name a request's owner (GLOSSARY.md: Owner): never forwarded upstream (no x-prefixwise- header is).
 OWNER_HEADERS = {"team": "x-prefixwise-team", "org": "x-prefixwise-org", "project": "x-prefixwise-project"}
+# With the request's own tag (GLOSSARY.md: Tag), which says what the request is part of, not whose it is: every header
+# whose value is a plain label on the row.
+LABEL_HEADERS = {**OWNER_HEADERS, "tag": "x-prefixwise-tag"}
 
 
-def owner_of(headers: dict) -> dict:
-    """team, org and project from a request's (lower-cased) headers: each a plain label (records.owner_label), or None:
-    a value that is not one is dropped, and the request is recorded all the same."""
-    return {name: owner_label(headers.get(header)) for name, header in OWNER_HEADERS.items()}
+def _first_bytes_timed(lines, ctx: dict, sent: float):
+    """`lines`, as they come; ctx["ttft_ms"] set when the first line that is not blank arrives: the time to the first
+    bytes of a streamed answer, from `sent` (a perf_counter time)."""
+    for line in lines:
+        if "ttft_ms" not in ctx and line.strip():
+            ctx["ttft_ms"] = (time.perf_counter() - sent) * 1000
+        yield line
+
+
+def labels_of(headers: dict) -> dict:
+    """team, org, project and tag from a request's (lower-cased) headers: each a plain label (records.owner_label),
+    or None: a value that is not one is dropped, and the request is recorded all the same."""
+    return {name: owner_label(headers.get(header)) for name, header in LABEL_HEADERS.items()}
 
 
 class PrefixwiseProxy:
@@ -1013,7 +1037,8 @@ class PrefixwiseProxy:
                  upstreams: dict[str, str] | None = None, full_attention: bool | None = None,
                  otel: bool | str | None = None, collector_url: str | None = None,
                  collector_token: str | None = None, azure_deployments: str | None = None,
-                 collector: Collector | None = None):
+                 collector: Collector | None = None, registry: str | None = None):
+        self.registry = registry
         # The control plane (prefixwise.collector): classification, pricing, the ledger and all
         # conversation state. In this process the edge below calls it directly; with a collector
         # elsewhere (PREFIXWISE_COLLECTOR), records are sent to it and this process keeps no ledger.
@@ -1832,7 +1857,7 @@ class PrefixwiseProxy:
             # no conversation id at all, on an edge whose default session holds many conversations
             "session_shared": not given and self.default_session_shared and not self.check_mode,
             "ttl_seconds": cache_ttl_seconds(provider, judge_body if judge_body is not None else body, headers),
-            **owner_of(headers), "edge": self.edge,
+            **labels_of(headers), "edge": self.edge,
         }
 
     def _thread_conversation(self, key: tuple, is_thread: bool, mark: bool = True) -> bool:
@@ -1920,7 +1945,7 @@ class PrefixwiseProxy:
                 "model": _storable(str(body.get("model", "unknown"))), "compaction_event": False,
                 "stream": bool(body.get("stream")), "t0": t0, "fixes_applied": [],
                 "fork_of": None, "thread_key": None, "session_is_user": False, "ttl_seconds": None,
-                **owner_of(low), "edge": self.edge,
+                **labels_of(low), "edge": self.edge,
             }
 
     def finalize(self, ctx: dict, status: int, payload: dict) -> tuple[dict, LedgerEntry]:
@@ -2071,7 +2096,9 @@ class PrefixwiseProxy:
             thread_start_unseen=thread.get("kind") == "continue" and not thread.get("seen"),
             response_id=response_id,
             native_reason=native_reason_from(payload) if payload and provider != "gemini" else None,
-            latency_ms=ctx.get("upstream_ms"), overhead_ms=self._overhead_ms(ctx), done_at=facts.done_at)
+            latency_ms=ctx.get("upstream_ms"), overhead_ms=self._overhead_ms(ctx), done_at=facts.done_at,
+            # (a streamed answer's only: one sent whole arrives all at once, so it has no first bytes of its own)
+            ttft_ms=ttft_ms_of(ctx.get("ttft_ms")) if ctx.get("stream") else None)
 
     def finalize_safely(self, ctx: dict, status: int, payload: dict) -> tuple[dict, LedgerEntry | None]:
         """finalize(), failing open: the client already paid for this response,
@@ -3768,16 +3795,19 @@ def make_handler(proxy: PrefixwiseProxy):
                 ev = proxy.engine_events
                 return self._json(200, {"engine": proxy.engine,
                                         "kv_events": ev.snapshot() if ev else None})
-            if path.startswith(api.PREFIX + "/") or path == api.PREFIX or path == "/ledger" \
-                    or path.startswith("/requests/"):
+            apps = path == api.APPS or path.startswith(api.APPS + "/")
+            is_api = path.startswith(api.PREFIX + "/") or path == api.PREFIX
+            if not apps and (is_api or path == "/ledger" or path.startswith("/requests/")):
                 if self._no_ledger_here():
                     return
-            if path.startswith(api.PREFIX + "/") or path == api.PREFIX:
+            if is_api:
+                headers = {"Cache-Control": "no-store"} if apps else None
                 try:
-                    return self._json(*api.get(proxy, path, query, org=self._org))
+                    return self._json(*api.get(proxy, path, query, org=self._org), headers)
                 except Exception as exc:  # never drop the connection; never echo internals
-                    print(f"prefixwise: internal error on {path}: {type(exc).__name__}", file=sys.stderr)
-                    return self._json(500, _error(500, "internal error in the Prefixwise API"))
+                    route_name = api.APPS if apps else path
+                    print(f"prefixwise: internal error on {route_name}: {type(exc).__name__}", file=sys.stderr)
+                    return self._json(500, _error(500, "internal error in the Prefixwise API"), headers)
             if path == "/ledger":
                 return self._json(200, json.loads(proxy.ledger.to_json()))
             if path.startswith("/requests/"):
@@ -3944,12 +3974,12 @@ def make_handler(proxy: PrefixwiseProxy):
             return extra
 
         def _task(self, body: dict):
-            task_id, success = body.get("task_id"), body.get("success")
-            if not isinstance(task_id, str) or not task_id or not isinstance(success, bool):
-                return self._json(400, _error(400, 'expected {"task_id": "<id>", "success": true|false}'))
-            task_id = _storable(task_id)  # as a request's row stores it
-            proxy.ledger.set_task_outcome(task_id, success)
-            return self._json(200, {"ok": True, "task_id": task_id, "success": success})
+            if isinstance(body, dict) and isinstance(body.get("task_id"), str):
+                body = dict(body, task_id=_storable(body["task_id"]))  # as a request's row stores it
+            status, result = api.post(proxy, api.PREFIX + "/tasks", body, org=self._org)
+            if status != 200:
+                result = _error(status, result["error"]["message"])
+            return self._json(status, result)
 
         def _stream(self, provider: str, body: dict, api: str = "chat", google: dict | None = None,
                     azure: dict | None = None, gemini: dict | None = None):
@@ -3978,7 +4008,7 @@ def make_handler(proxy: PrefixwiseProxy):
             # upstream labels the body as JSON is its start read first, since that label can sit on a
             # real JSON body or on a stream (told by the body, not the label).
             ctype = ctx.get("upstream_content_type") or "text/event-stream"
-            source = iter(lines)
+            source = _first_bytes_timed(iter(lines), ctx, sent)
             held: list[bytes] = []  # lines read before the headers went out, relayed first
             failure = None
             plain = False
@@ -4058,15 +4088,13 @@ def make_handler(proxy: PrefixwiseProxy):
                         for chunk in payload:
                             whole.feed_event(chunk)
                         payload, failure = whole.payload, whole.error
+                    ctx.pop("ttft_ms", None)  # (a JSON body, not a stream: it arrived whole)
                     if failure is None and not isinstance(payload, dict):
                         failure = "upstream_dropped"  # a JSON body that does not parse was cut short
-                elif failure is None and acc.error:
-                    failure = acc.error  # the upstream ended the answer with an error event
-                elif failure is None and not acc.complete:
-                    # The upstream closed before the model finished: the client has part of an answer.
-                    failure = "upstream_dropped"
-                elif failure is None and acc.unreadable:
-                    failure = "not_recorded"  # relayed whole, but an event was of a shape not understood
+                elif failure is None:
+                    # An error event, a stream that closed before the model finished (the client has part of an
+                    # answer), or an event of a shape not understood (relayed whole, not classified).
+                    failure = stream_failure(acc)
                 ctx["upstream_ms"] = (time.perf_counter() - sent) * 1000
                 # A cut-off stream has partial usage at best, and a guess is worse than
                 # none: it is recorded as a failure. A stream that completed is a
@@ -4109,6 +4137,33 @@ def _auth_summary(chain, keys_file: str | None, unix_socket: str | None) -> str:
     return f"none: the socket file's permissions ({unix_socket})" if unix_socket else "none"
 
 
+def _server_auth(keys_file: str | None, auth_plugins: list[str] | None, auth_token: str | None = None,
+                 *, require_registry_auth: bool = False) -> auth.Chain:
+    """Load the server's authenticators once, before any registry-enabled startup touches the ledger."""
+    plugins = []
+    for name in auth_plugins or ():
+        try:
+            plugins.append(auth.load_plugin(name))
+        except auth.PluginError as exc:
+            raise SystemExit(f"prefixwise: --auth-plugin {name}: could not load it ({exc})") from None
+    keys_file = keys_file or os.environ.get("PREFIXWISE_KEYS_FILE") or None
+    keys = None
+    if keys_file:
+        from .keyfile import KeyFile, KeyFileError
+        try:
+            keys = KeyFile(keys_file)
+        except KeyFileError as exc:
+            raise SystemExit(f"prefixwise: --keys-file: {exc}") from None
+        warning = keys.mode_warning()
+        if warning:
+            print(f"prefixwise: {warning}", file=sys.stderr, flush=True)
+    chain = auth.Chain(plugins=plugins, keys=keys)
+    chain.set_legacy(auth_token or os.environ.get("PREFIXWISE_AUTH_TOKEN") or None)
+    if require_registry_auth and not chain.configured:
+        raise SystemExit("prefixwise: --registry requires --keys-file, --auth-plugin or PREFIXWISE_AUTH_TOKEN")
+    return chain
+
+
 def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None = None,
           upstream_url: str | None = None, mock: bool | None = None, quiet: bool = False,
           fixes: str | list[str] | None = None, auth_token: str | None = None,
@@ -4118,7 +4173,8 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
           ready=None, log_url: str | None = None, log_partitions: str | None = None,
           sinks: list[str] | None = None, intake_workers: int | str = 1, keys_file: str | None = None,
           auth_plugins: list[str] | None = None, tls_cert: str | None = None, tls_key: str | None = None,
-          tls_client_ca: str | None = None, unix_socket: str | None = None, unix_socket_mode: int = 0o600):
+          tls_client_ca: str | None = None, unix_socket: str | None = None, unix_socket_mode: int = 0o600,
+          registry: str | None = None, _registry_auth: auth.Chain | None = None):
     """Run the proxy until interrupted. Settings fall back to PREFIXWISE_* env vars.
     collect_only: `prefixwise collect`, a collector with no upstream; with log_url it also reads the
     record log's partitions (log_partitions: '0-7'; default all). ready: called with the bound port
@@ -4127,10 +4183,13 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
     $PREFIXWISE_KEYS_FILE) and auth_token ($PREFIXWISE_AUTH_TOKEN), tried in that order. tls_cert / tls_key serve
     TLS; tls_client_ca also requires client certificates. unix_socket: listen there (mode unix_socket_mode)
     instead of on host:port."""
+    # The CLI must perform this same check before its engine probe. Direct callers enter here.
+    if registry is not None and (_registry_auth is None or not _registry_auth.configured):
+        _registry_auth = _server_auth(keys_file, auth_plugins, auth_token, require_registry_auth=True)
     hmac_key = os.environ.get("PREFIXWISE_HMAC_KEY")
     ledger_path = ledger_path or os.environ.get("PREFIXWISE_LEDGER_PATH", ":memory:")
     # mock stays None when not asked for, so the proxy's own default applies: mock when no upstream is set.
-    proxy = PrefixwiseProxy(ledger_path=ledger_path, upstream_url=upstream_url,
+    proxy = PrefixwiseProxy(ledger_path=ledger_path, upstream_url=upstream_url, registry=registry,
                             mock=True if collect_only else mock,
                             hmac_key=hmac_key.encode() if hmac_key else None, fixes=fixes,
                             prices=prices, engine=engine, kv_events=kv_events, full_attention=full_attention,
@@ -4159,25 +4218,9 @@ def serve(host: str = "127.0.0.1", port: int = 8080, *, ledger_path: str | None 
         # Prefixwise is the application here: it sets up the exporter
         from .otel import install_provider
         otel_where = install_provider()
-    plugins = []
-    for name in auth_plugins or ():
-        try:
-            plugins.append(auth.load_plugin(name))
-        except auth.PluginError as exc:
-            raise SystemExit(f"prefixwise: --auth-plugin {name}: could not load it ({exc})") from None
-    keys_file = keys_file or os.environ.get("PREFIXWISE_KEYS_FILE") or None
-    keys = None
-    if keys_file:
-        from .keyfile import KeyFile, KeyFileError
-        try:
-            keys = KeyFile(keys_file)
-        except KeyFileError as exc:
-            raise SystemExit(f"prefixwise: --keys-file: {exc}") from None
-        warning = keys.mode_warning()
-        if warning:
-            print(f"prefixwise: {warning}", file=sys.stderr, flush=True)
-    proxy.auth = auth.Chain(plugins=plugins, keys=keys)
-    proxy.auth_token = auth_token or os.environ.get("PREFIXWISE_AUTH_TOKEN") or None
+    proxy.auth = _registry_auth or _server_auth(keys_file, auth_plugins, auth_token)
+    keys = proxy.auth.keys
+    keys_file = keys.path if keys is not None else None
     if (tls_key or tls_client_ca) and not tls_cert:
         raise SystemExit("prefixwise: --tls-key and --tls-client-ca need --tls-cert")
     if unix_socket and tls_cert:

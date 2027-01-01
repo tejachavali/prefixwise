@@ -62,3 +62,8 @@ _Avoid_: company, tenant
 The piece of work a request was for, where the caller or gateway names one. Independent of **Team**: one team can have
 many projects, and a project can span teams.
 _Avoid_: app, workload, product
+
+**Tag**:
+What the caller marks a request as being part of: an experiment, a prompt version, a rollout. One per request, and
+independent of its **Owner**, which says whose the request is. A request with none still counts; it shows as "(no tag)".
+_Avoid_: label, experiment id, metadata

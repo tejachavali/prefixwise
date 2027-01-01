@@ -45,7 +45,7 @@ pub struct Call {
     /// to; empty when there is none (an error status), sent as `null`.
     pub response: Bytes,
     /// Who the call belongs to, as Prefixwise's headers: `x-prefixwise-session-id`, `-agent-id`, `-task-id`,
-    /// `-team`, `-org`, `-project`, and `traceparent`. Never a provider credential: the intake does not need one.
+    /// `-team`, `-org`, `-project`, `-tag`, and `traceparent`. Never a provider credential: the intake does not need one.
     pub labels: Vec<(&'static str, String)>,
 }
 

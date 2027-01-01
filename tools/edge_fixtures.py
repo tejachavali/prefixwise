@@ -84,7 +84,8 @@ def inputs_of(case: dict) -> dict:
             "status": case["status"], "payload": case["payload"], "hmac_key": case.get("hmac_key", HMAC_KEY),
             "segment_salt": SEGMENT_SALT, "segment_salt_id": SEGMENT_SALT_ID, "edge": case.get("edge", EDGE),
             "request_id": REQUEST_ID, "sent_at": SENT_AT, "done_at": DONE_AT,
-            "latency_ms": case.get("latency_ms", LATENCY_MS), "stream": case.get("stream")}
+            "latency_ms": case.get("latency_ms", LATENCY_MS), "stream": case.get("stream"),
+            **({"ttft_ms": case["ttft_ms"]} if case.get("ttft_ms") is not None else {})}
 
 
 @contextlib.contextmanager
@@ -127,6 +128,8 @@ def run_case(inputs: dict) -> dict:
         # Prefixwise's own time (measured from ctx["t0"]) is left out: overhead_ms is null in every fixture.
         ctx.pop("t0", None)
         ctx["upstream_ms"] = inputs["latency_ms"]
+        if inputs.get("ttft_ms") is not None:  # (what the HTTP handler measures as a stream's first line arrives)
+            ctx["ttft_ms"] = inputs["ttft_ms"]
         status, payload = inputs["status"], copy.deepcopy(inputs["payload"])
         if inputs["stream"] is not None:
             # A streamed answer, read line by line as the HTTP handler reads it (proxy.make_handler): an error
@@ -505,12 +508,13 @@ def corpus() -> list[dict]:
                   headers={"x-api-key": "sk-ant-test-0001"}),
         anthropic("anthropic_no_session", "no conversation id at all: the shared default session",
                   {"messages": [{"role": "user", "content": "hi"}]}, headers={"x-api-key": "sk-ant-test-0001"}),
-        anthropic("anthropic_identity_headers", "agent, task, fork, compaction, owner and Codex-style headers",
+        anthropic("anthropic_identity_headers", "agent, task, fork, compaction, owner, tag and Codex-style headers",
                   {"messages": [{"role": "user", "content": "hi"}]},
                   headers={"authorization": "Bearer sk-ant-test-0003", "x-prefixwise-agent-id": "planner",
                            "x-prefixwise-task-id": "task-9", "x-prefixwise-fork-of": "req-1",
                            "x-prefixwise-compaction-event": "1", "x-prefixwise-team": "search",
                            "x-prefixwise-org": "acme", "x-prefixwise-project": "bad label!",
+                           "x-prefixwise-tag": "prompt-v2",
                            "thread-id": "codex-thread-1", "x-session-id": "routing-key"}),
         anthropic("anthropic_compaction_summary", "Claude Code's compaction summary opens the conversation: a "
                   "compaction, with no flag (#235)",
@@ -584,14 +588,15 @@ def corpus() -> list[dict]:
                    "messages": [{"role": "user", "content": "next"}]}),
         anthropic("anthropic_custom_edge", "an edge name of the gateway's own",
                   {"messages": [{"role": "user", "content": "hi"}]}, edge="nasiko-llm-router/0.3.1"),
-        anthropic("anthropic_stream", "a streamed answer: usage from message_start and message_delta",
+        anthropic("anthropic_stream", "a streamed answer: usage from message_start and message_delta, and the time "
+                  "to its first bytes",
                   {"stream": True, "messages": [{"role": "user", "content": "hi"}]}, payload=None,
                   stream=sse([{"type": "message_start", "message": {
                       "id": "msg_s1", "model": "claude-sonnet-5-5", "usage": usage(inp=5, read=1800, write=20, out=1)}},
                       {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hi"}},
                       {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
                        "usage": {"output_tokens": 9, "input_tokens": None}},
-                      {"type": "message_stop"}])),
+                      {"type": "message_stop"}]), ttft_ms=412.9),
         anthropic("anthropic_stream_cut", "a stream that ends before the model finished: upstream_dropped",
                   {"stream": True, "messages": [{"role": "user", "content": "hi"}]}, payload=None,
                   stream=sse([{"type": "message_start", "message": {"id": "msg_s2", "usage": usage()}}])[:2]),

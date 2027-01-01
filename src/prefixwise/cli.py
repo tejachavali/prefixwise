@@ -20,6 +20,7 @@ import os
 import shlex
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import __version__
@@ -143,8 +144,12 @@ def _listen_local(proxy, port: int):
 
 
 def cmd_serve(args) -> int:
-    from .proxy import serve
+    from .proxy import _server_auth, serve
 
+    server_options = _auth_args(args)
+    if getattr(args, "registry", None) is not None:
+        # A rejected registry must not contact the upstream, even to detect its engine.
+        server_options["_registry_auth"] = _server_auth(args.keys_file, args.auth_plugin, require_registry_auth=True)
     _pass_headers(args)
 
     ledger = args.ledger or os.environ.get("PREFIXWISE_LEDGER_PATH") or DEFAULT_LEDGER
@@ -167,12 +172,12 @@ def cmd_serve(args) -> int:
     for line in lines:
         print(line, file=sys.stderr, flush=True)
     try:
-        serve(host=args.host, port=args.port, ledger_path=ledger,
+        serve(host=args.host, port=args.port, ledger_path=ledger, registry=getattr(args, "registry", None),
               upstream_url=args.upstream, mock=True if args.mock else None,
               fixes=_fixes(args), allow_unauthenticated=args.allow_unauthenticated,
               prices=args.prices, engine=engine, kv_events=kv_events,
               full_attention=args.full_attention, otel=args.otel, collector_url=args.collector, sinks=args.sink,
-              **_auth_args(args))
+              **server_options)
     except (ValueError, OSError, OverflowError) as exc:  # unknown --fix, --engine, --otel, --sink; a bad port
         sys.exit(f"prefixwise: {_listen_error(exc, args.host, args.port)}")
     return 0
@@ -455,8 +460,10 @@ def cmd_report(args) -> int:
     incomplete = found.get("usage_only") and found["summary"]["cache_hit_rate"] is None
     if incomplete:
         summary["cache_hit_rate"] = None
+    from .metrics import ttft_by_cache
+    ttft = ttft_by_cache(led, since, until)
     if args.json:
-        print(json.dumps({"findings": found, "summary": summary, "by": args.by, "rows": rows}, indent=2))
+        print(json.dumps({"findings": found, "summary": summary, "by": args.by, "rows": rows, "ttft": ttft}, indent=2))
         return 0
     window = " ".join(f"{k} {v}" for k, v in (("since", args.since), ("until", args.until)) if v)
     if window and not (found["summary"]["requests"] or found["summary"]["requests_failed"]):
@@ -487,6 +494,8 @@ def cmd_report(args) -> int:
     print(f"Completion tokens   {_fmt_int(summary['completion_tokens'])}")
     print(f"Avoidable tokens    {_fmt_int(summary['avoidable_tokens'])}"
           f"   ({_fmt_pct(summary['avoidable_share'])} of prompt tokens)")
+    if ttft:
+        print(f"Time to first token {_fmt_ttft(ttft)}")
     tpst = summary["tokens_per_successful_task"]
     print(f"Tasks               {t['successful']} succeeded / {t['resolved']} resolved")
     print(f"Tokens per successful task  {_fmt_int(tpst) if tpst is not None else '- (no task outcomes recorded)'}")
@@ -517,9 +526,23 @@ def cmd_report(args) -> int:
     return 0
 
 
-# A row no team (org, project) was named for still counts, under this label (GLOSSARY.md: Owner); and a row from
+# A row no team (org, project, tag) was named for still counts, under this label (GLOSSARY.md: Owner); and a row from
 # before the edge was recorded.
-_EMPTY_GROUP = {"team": "(no team)", "org": "(no org)", "project": "(no project)", "edge": "(no edge)"}
+_EMPTY_GROUP = {"team": "(no team)", "org": "(no org)", "project": "(no project)", "tag": "(no tag)",
+                "edge": "(no edge)"}
+
+
+def _fmt_ttft(ttft: dict) -> str:
+    """'median 410 ms when most of the prompt came from the cache (12 streams), 1,930 ms when not (3)'."""
+    parts = []
+    if "hit" in ttft:
+        parts.append(f"{_fmt_int(round(ttft['hit']['ms']))} ms when most of the prompt came from the cache "
+                     f"({ttft['hit']['requests']:,} stream{'' if ttft['hit']['requests'] == 1 else 's'})")
+    if "miss" in ttft:
+        parts.append(f"{_fmt_int(round(ttft['miss']['ms']))} ms when "
+                     f"{'it did not' if parts else 'most of the prompt did not come from the cache'} "
+                     f"({ttft['miss']['requests']:,} stream{'' if ttft['miss']['requests'] == 1 else 's'})")
+    return "median " + ", ".join(parts)
 
 
 def _report_html_names(now: float | None = None):
@@ -713,19 +736,20 @@ def _until(r: dict) -> str:
 
 
 def cmd_outcomes(args) -> int:
+    import sqlite3
+
     from . import api, metrics
     from .findings import _small
 
     try:
         since = api._time(args.since, "--since")
         until = api._time(args.until, "--until")
-        led = _open_existing_ledger(args)
-        try:
-            r = metrics.outcomes(led, since, until)
-        finally:
-            led.close()
-    except (api.ApiError, ValueError) as exc:
-        print(f"prefixwise: {exc}", file=sys.stderr)
+        r = metrics.outcomes(_ledger_path(args), since, until)
+    except (OSError, sqlite3.Error):
+        print("prefixwise: cannot read task outcomes; check --ledger", file=sys.stderr)
+        return 2
+    except (ValueError, OverflowError):
+        print("prefixwise: invalid --since or --until; use an increasing, finite time range", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(r, indent=2, allow_nan=False))
@@ -734,6 +758,8 @@ def cmd_outcomes(args) -> int:
     print(f"Current task outcomes for requests {scope}")
     print(f"Task labels: {r['tasks_resolved']} of {r['tasks_total']} resolved "
           f"({r['tasks_successful']} successful, {r['tasks_failed']} failed), {r['tasks_unresolved']} unresolved")
+    if r["outcomes"]:
+        print(metrics.render_outcomes(r["outcomes"]))
     if r["tasks_cut"]:
         print(f"Tasks with requests outside the window: {r['tasks_cut']}")
     if r["tasks_mixed_scope"]:
@@ -755,9 +781,32 @@ def cmd_outcomes(args) -> int:
 
 
 def cmd_task(args) -> int:
-    led = _open_existing_ledger(args)  # an outcome is for a task the ledger holds: never make a ledger for it
-    led.set_task_outcome(args.task_id, args.outcome == "success")
-    print(f"task {args.task_id}: {args.outcome}")
+    import sqlite3
+
+    from .ledger import TASK_SOURCES
+
+    if args.source is not None and (len(args.source) != 1 or args.source[0] not in TASK_SOURCES):
+        print("prefixwise: supply one --source: test, ticket or human", file=sys.stderr)
+        return 2
+    source = args.source[0] if args.source else None
+    if args.outcome == "unknown" and (not args.replace or source is not None):
+        print("prefixwise: --unknown requires --replace without --source", file=sys.stderr)
+        return 2
+    led = _open_existing_ledger(args)
+    try:
+        success = None if args.outcome == "unknown" else args.outcome == "success"
+        led.set_task_outcome(args.task_id, success, source=source, replace=args.replace)
+    except ValueError:
+        reason = ("replacement requires a recorded result for a task in one scope" if args.replace else
+                  "conflicting task outcome or source; use --replace to correct it")
+        print(f"prefixwise: {reason}", file=sys.stderr)
+        return 2
+    except sqlite3.Error:
+        print("prefixwise: cannot record task outcome; check --ledger", file=sys.stderr)
+        return 2
+    finally:
+        led.close()
+    print(f"Task: {args.outcome}" + (f" (source: {source})" if source else ""))
     return 0
 
 
@@ -1086,8 +1135,22 @@ def _emit_check(rep, args) -> int:
     return rep.exit_code
 
 
-def _export_rows(conn, where, params):
-    cur = conn.execute(f"SELECT * FROM entries{where} ORDER BY id", params)
+def _export_rows(conn, where, params, *, with_outcomes=False):
+    if with_outcomes:
+        from . import ledger, metrics
+
+        # A separate snapshot, not a change to request rows, the default export or a live sink.
+        columns = ", ".join(f"e.{key}" for key in ledger._COLUMNS if key != "task_success")
+        cur = conn.execute(f"""SELECT e.id, {columns}, e.recorded_at, t.success AS task_success, t.source AS task_source
+                               FROM (SELECT * FROM entries{where}) e
+                               LEFT JOIN ({metrics._task_labels(conn)}) t ON t.task_id = e.task_id
+                                   AND t.task_id NOT IN (
+                                       SELECT task_id FROM (SELECT DISTINCT task_id, org, team, project
+                                                            FROM entries WHERE task_id IS NOT NULL)
+                                       GROUP BY task_id HAVING COUNT(*) > 1)
+                               ORDER BY e.id""", params)
+    else:
+        cur = conn.execute(f"SELECT * FROM entries{where} ORDER BY id", params)
     return [d[0] for d in cur.description], cur
 
 
@@ -1123,12 +1186,132 @@ def _register_export(args, where, params):
     return 0
 
 
+def _check_export_destination(ledger_path, name, info):
+    """Protect reserved paths even before SQLite creates them, and existing files under other names."""
+    # The writer appends .lock to the supplied name, even if the ledger is a
+    # symlink. Resolve its directory (including symlinks before '..') separately.
+    parent, leaf = os.path.split(ledger_path)
+    named = os.path.join(os.path.realpath(parent or ".", strict=True), leaf)
+    for base in {named, os.path.realpath(ledger_path)}:
+        for suffix in ("", "-wal", "-shm", "-journal", ".lock"):
+            protected = base + suffix
+            if name == protected:
+                raise OSError("output would overwrite the ledger or a sidecar")
+            try:
+                if info is not None and os.path.samestat(info, os.stat(protected)):
+                    raise OSError("output aliases the ledger or a sidecar")
+            except FileNotFoundError:
+                pass
+
+
+@contextmanager
+def _private_export(path, ledger_path):
+    """Stage private exports, keeping an explicitly requested stream or linked file intact."""
+    import shutil
+    import stat
+    import tempfile
+
+    # Let the OS check the original spelling before Path can turn file/ or
+    # file/. into file. Only a missing leaf in an existing directory is new.
+    if path is not None:
+        try:
+            original = os.lstat(path)
+        except FileNotFoundError:
+            parent, name = os.path.split(path)
+            if not name or not os.path.isdir(parent or "."):
+                raise
+            original = None
+    if path is None or Path(path) == Path("/dev/stdout"):
+        _check_export_destination(ledger_path, None, os.fstat(1))
+        yield sys.stdout  # the caller owns this descriptor and any redirection permissions
+        return
+    target = Path(path)
+    # A shell's >(command) is usually an inherited descriptor. Duplicate it, not
+    # its resolved filename: preserve the open file's offset, permissions and lifetime.
+    if target.parent in (Path("/dev/fd"), Path("/proc/self/fd")) and target.parent.is_dir():
+        import fcntl
+
+        if not (target.name.isascii() and target.name.isdecimal() and target.exists()):
+            raise OSError("expected an open file descriptor")
+        with os.fdopen(os.dup(int(target.name)), "w", newline="") as stream:
+            fd = stream.fileno()
+            info = os.fstat(fd)
+            _check_export_destination(ledger_path, None, info)
+            if (not (stat.S_ISREG(info.st_mode) or stat.S_ISFIFO(info.st_mode))
+                    or (fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE) == os.O_RDONLY):
+                raise OSError("expected a writable file or pipe descriptor")
+            yield stream
+        return
+    # Do not treat device or descriptor aliases as ordinary files. /dev/shm is
+    # a filesystem: apply the same private-file rules there as in any other directory.
+    info = os.stat(path) if original else None  # validate the full chain; a dangling link is not a new file
+    resolved = target
+    # Inspect the terminal entry as well as up to 40 symlinks (the Linux limit).
+    for _ in range(41):
+        resolved = Path(os.path.realpath(resolved.parent, strict=True)) / resolved.name
+        if str(resolved).startswith(("/dev/", "/proc/")) and not resolved.is_relative_to("/dev/shm"):
+            raise OSError("use /dev/stdout or a writable descriptor for stream output")
+        if not resolved.is_symlink():
+            break
+        resolved = resolved.parent / os.readlink(resolved)
+    else:
+        raise OSError("too many links in export path")
+    _check_export_destination(ledger_path, str(resolved), info)
+    if info is not None:
+        if stat.S_ISFIFO(info.st_mode):
+            # Open only the resolved pipe. While waiting for a reader either the
+            # chosen link or the pipe can change; check both before writing.
+            if not os.path.samestat(info, resolved.lstat()):
+                raise OSError("pipe changed during export")
+            fd = os.open(resolved, os.O_WRONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "w", newline="") as stream:
+                if (not os.path.samestat(original, os.lstat(path)) or not os.path.samestat(info, os.fstat(fd))
+                        or not os.path.samestat(info, os.stat(path))):
+                    raise OSError("pipe changed during export")
+                yield stream
+            return
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise OSError("expected an owned regular output file")
+        if stat.S_ISLNK(original.st_mode) or info.st_nlink > 1:
+            # Renaming over a link would break it. Pin the chosen inode without truncating,
+            # then copy only after a complete export and an identity check.
+            fd = os.open(resolved, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "w", newline="") as dest, tempfile.TemporaryFile(mode="w+", newline="") as staged:
+                yield staged
+                staged.seek(0)
+                if not os.path.samestat(info, os.fstat(fd)) or not os.path.samestat(info, os.stat(path)):
+                    raise OSError("linked output changed during export")
+                os.fchmod(fd, 0o600)
+                os.ftruncate(fd, 0)
+                shutil.copyfileobj(staged, dest)
+            return
+    # tempfile normalizes '..' lexically. Stage beside the actual output even
+    # when a directory symlink crosses filesystems, then publish via the original path.
+    staged = tempfile.NamedTemporaryFile(mode="w", newline="", dir=resolved.parent, suffix=".tmp", delete=False)
+    try:
+        with staged:
+            os.fchmod(staged.fileno(), 0o600)
+            yield staged
+        if original is None:
+            os.link(staged.name, path)  # publish without overwriting a name that just appeared
+        else:
+            current = os.lstat(path)
+            if current.st_nlink != 1 or not os.path.samestat(original, current):
+                raise OSError("output changed during export")
+            os.replace(staged.name, path)
+    finally:
+        Path(staged.name).unlink(missing_ok=True)
+
+
 def cmd_export(args) -> int:
     """Raw ledger rows (facts, never prompt text) as JSONL or CSV, oldest first."""
     import csv
 
     from . import api, metrics
 
+    if args.with_outcomes and (not args.output or args.baseline or args.format != "jsonl" or args.register is not None):
+        print("prefixwise: --with-outcomes requires JSONL -o FILE without --baseline or --register", file=sys.stderr)
+        return 2
     if args.register is not None:
         if not args.ledger or args.baseline or args.format != "jsonl" or args.output is not None:
             print("prefixwise: --register requires explicit --ledger and JSONL without --baseline or -o", file=sys.stderr)
@@ -1149,9 +1332,9 @@ def cmd_export(args) -> int:
             print(f"prefixwise: {exc}", file=sys.stderr)
             return 2
         base = baseline_from_ledger(led, since)
-        out = args.output or BASELINE_FILE
+        out = BASELINE_FILE if args.output is None else args.output
         try:
-            with open(out, "w") as fh:
+            with _private_export(out, led.path) as fh:
                 json.dump(base, fh, indent=2)
                 fh.write("\n")
         except OSError as exc:
@@ -1169,33 +1352,30 @@ def cmd_export(args) -> int:
         filters = dict(f.split("=", 1) for f in args.where)
         where, params = metrics._where(filters, since, None)
     except (ValueError, api.ApiError, OverflowError) as exc:
-        message = "invalid --since or --where filter" if args.register is not None else exc
+        message = "invalid --since or --where filter" if args.register is not None or args.with_outcomes else exc
         print(f"prefixwise: {message}", file=sys.stderr)
         return 2
     if args.register is not None:
         return _register_export(args, where, params)
-    if args.output:  # owner-only, like the ledger itself
-        try:
-            out = os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", newline="")
-        except OSError as exc:
-            print(f"prefixwise: cannot write {args.output}: {exc.strerror or exc}", file=sys.stderr)
-            return 2
-    else:
-        out = sys.stdout
-    with led.reader() as conn:
-        names, cur = _export_rows(conn, where, params)
-        writer = csv.writer(out) if args.format == "csv" else None
-        if writer:
-            writer.writerow(names)
-        n = 0
-        for row in cur:
-            n += 1
+    try:
+        with _private_export(args.output, led.path) as out, led.reader() as conn:
+            names, cur = _export_rows(conn, where, params, with_outcomes=args.with_outcomes)
+            writer = csv.writer(out) if args.format == "csv" else None
             if writer:
-                writer.writerow(row)
-            else:
-                out.write(_json_line(names, row))
+                writer.writerow(names)
+            n = 0
+            for row in cur:
+                n += 1
+                if writer:
+                    writer.writerow(row)
+                else:
+                    out.write(_json_line(names, row))
+    except BrokenPipeError:
+        raise  # preserve normal handling of a closed stdout pipe
+    except OSError as exc:
+        print(f"prefixwise: cannot write {args.output or 'stdout'}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
     if args.output:
-        out.close()
         print(f"wrote {n} rows to {args.output}", file=sys.stderr)
     return 0
 
@@ -1379,7 +1559,7 @@ def _import_gateway(log_path: str, ledger_path: str, args, since: float | None) 
     if since is not None:
         led = Ledger(ledger_path)
         conn = led.conn  # before the lock: it commits what other Ledgers on the file have queued
-        with led._lock:
+        with led._lock, conn:
             out = (before, since)
             gone = [r[0] for r in conn.execute("SELECT DISTINCT task_id FROM entries WHERE id > ? AND "
                                                "recorded_at < ? AND task_id IS NOT NULL", out)]
@@ -1387,7 +1567,6 @@ def _import_gateway(log_path: str, ledger_path: str, args, since: float | None) 
             for task in gone:  # a task only the dropped requests named goes with them
                 conn.execute("DELETE FROM tasks WHERE task_id = ? AND NOT EXISTS "
                              "(SELECT 1 FROM entries WHERE task_id = ?)", (task, task))
-            conn.commit()
     bare = record_usage_only(usage, ledger_path, prices=prices)
     entries = in_window
     if bad:
@@ -1470,6 +1649,27 @@ def cmd_explain(args) -> int:
     return fail
 
 
+def cmd_setup(args) -> int:
+    from . import setup, trace_file
+
+    metadata = None
+    if args.metadata:
+        try:
+            metadata = trace_file._parse(args.metadata[0])
+            if len(args.metadata) != 1 or not isinstance(metadata, dict):
+                raise ValueError
+        except (ValueError, RecursionError, OverflowError):
+            print("prefixwise: supply one --metadata JSON object with unique keys", file=sys.stderr)
+            return 2
+    try:
+        report = setup.setup_v1(args.manifests, metadata=metadata)
+    except setup.SetupError as exc:
+        print(f"prefixwise: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else setup.render(report))
+    return 0
+
+
 def cmd_inspect(args) -> int:
     """Read one trace file (a ledger export or OTLP JSON), read-only: its calls, how they connect, and what it
     supports saying about cache misses. An abstention is an answer (exit 0); a file it cannot read is exit 2."""
@@ -1485,6 +1685,19 @@ def cmd_inspect(args) -> int:
         print(f"prefixwise: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(report, indent=2) if args.json else render(report))
+    return 0
+
+
+def cmd_filter_trace(args) -> int:
+    from . import trace_filter
+    from .trace_file import TraceFileError
+
+    try:
+        trace_filter.register(args.path, args.registry, args.app)
+    except TraceFileError as exc:
+        print(f"prefixwise: {exc}", file=sys.stderr)
+        return 2
+    print("Saved a structural copy. Timing and call patterns remain; it is not anonymous.")
     return 0
 
 
@@ -1521,7 +1734,15 @@ def cmd_registered(args) -> int:
 
 # -- parser -----------------------------------------------------------------------------
 
-def build_parser() -> argparse.ArgumentParser:
+def _listen_port(value: str) -> int:
+    # argparse converts string defaults only for the selected command, unless overridden.
+    try:
+        return int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("provide an integer port") from None
+
+
+def build_parser(*, setup_only: bool = False) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="prefixwise",
                                  description="Name why prompt caches miss, and price the miss.")
     ap.add_argument("--version", action="version", version=f"prefixwise {__version__}")
@@ -1534,6 +1755,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("optimize", add_help=False,
                    help="use a separately installed optimizer (requires PREFIXWISE_OPTIMIZE_PROVIDER)")
+
+    p = sub.add_parser("setup", allow_abbrev=False, exit_on_error=False,
+                       help="offline: identify stack candidates from supplied declarations, without making changes",
+                       formatter_class=argparse.RawDescriptionHelpFormatter,
+                       epilog="Examples:\n  prefixwise setup requirements.txt package.json\n"
+                              "  prefixwise setup --metadata '{\"api_host\":\"api.openai.com\"}' --json")
+    p.add_argument("manifests", nargs="*", metavar="MANIFEST", help="credential-free requirements.txt, "
+                   "pyproject.toml (Python 3.11+) or package.json; no directory search")
+    p.add_argument("--metadata", action="append", metavar="JSON", help="one object with framework, gateway, provider, "
+                   "engine or api_host names only; never pass credentials, URLs or raw config")
+    p.add_argument("--json", action="store_true", help="the prefixwise.setup.v1 report on stdout")
+    p.set_defaults(func=cmd_setup)
+
+    if setup_only:  # Do not consult server settings to read an offline manifest.
+        _order_commands(sub)
+        return ap
 
     def ledger_opt(p):
         p.add_argument("--ledger", help=f"SQLite ledger file (default: $PREFIXWISE_LEDGER_PATH or ./{DEFAULT_LEDGER})")
@@ -1563,7 +1800,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default=os.environ.get("PREFIXWISE_HOST", "127.0.0.1"),
                    help="address to listen on (default: $PREFIXWISE_HOST or 127.0.0.1; beyond localhost it needs "
                         "a token, see --allow-unauthenticated)")
-    p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8081")),
+    p.add_argument("--port", type=_listen_port, default=os.environ.get("PORT", "8081"),
                    help="port to listen on (default: $PORT or 8081)")
     p.add_argument("--prices", metavar="FILE", help="extra or overriding rates (default: $PREFIXWISE_PRICES)")
     p.add_argument("--allow-unauthenticated", action="store_true",
@@ -1591,12 +1828,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_collect)
 
     p = sub.add_parser("serve", help="run the proxy")
+    p.add_argument("--registry", metavar="DIR", help="expose named trace exports to authenticated, "
+                   "unbound readers of this server (off by default)")
     p.add_argument("--host", default=os.environ.get("PREFIXWISE_HOST", "127.0.0.1"),
                    help="address to listen on (default: $PREFIXWISE_HOST or 127.0.0.1). Beyond localhost, set "
                         "--keys-file or PREFIXWISE_AUTH_TOKEN: without one, anyone who can reach the port can use the "
                         "proxy and read the ledger (it starts with a warning; with PREFIXWISE_API_KEY set it refuses, "
                         "see --allow-unauthenticated), and --tls-cert, or tokens travel in clear text")
-    p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")),
+    p.add_argument("--port", type=_listen_port, default=os.environ.get("PORT", "8080"),
                    help="port to listen on (default: $PORT or 8080)")
     p.add_argument("--upstream", help="upstream base URL, e.g. https://api.openai.com "
                                       "(default: $PREFIXWISE_UPSTREAM_URL; none = mock mode). "
@@ -1687,7 +1926,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("report", help="summarise the ledger")
     p.add_argument("--by", default=None, choices=["cause", "session_id", "agent_id", "model",
-                                                  "provider", "task_id", "team", "org", "project", "edge"],
+                                                  "provider", "task_id", "team", "org", "project", "tag", "edge"],
                    help="print the per-group table, grouped by this (implies --detail)")
     p.add_argument("--limit", type=int, default=20, help="rows in the --by breakdown (default 20)")
     p.add_argument("--json", action="store_true", help="the report as JSON on stdout")
@@ -1729,6 +1968,11 @@ def build_parser() -> argparse.ArgumentParser:
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--success", dest="outcome", action="store_const", const="success", help="the task succeeded")
     g.add_argument("--failure", dest="outcome", action="store_const", const="failure", help="the task failed")
+    g.add_argument("--unknown", dest="outcome", action="store_const", const="unknown",
+                   help="reopen the task (requires --replace, without --source)")
+    p.add_argument("--replace", action="store_true", help="correct an existing result, saving the old label locally")
+    p.add_argument("--source", action="append", metavar="{test,ticket,human}",
+                   help="category that supplied the result; never a name or ticket number")
     ledger_opt(p)
     p.set_defaults(func=cmd_task)
 
@@ -1800,6 +2044,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("export", help="raw ledger rows as JSONL or CSV (facts, never prompt text)")
+    p.add_argument("--with-outcomes", action="store_true", help="include current task outcomes and sources for "
+                   "inspect (private JSONL -o FILE; includes IDs)")
     p.add_argument("--baseline", action="store_true",
                    help=f"instead: write ./{BASELINE_FILE} for `prefixwise check` (per model: turns per month, "
                         "eligible turns per month, mean reusable prefix tokens; counts only, no ids or text)")
@@ -1882,6 +2128,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-records", type=int, metavar="N", help="refuse a file with more rows or spans (default 20000)")
     p.set_defaults(func=cmd_inspect)
 
+    p = sub.add_parser("filter-trace", help="save a structural copy of a trace in a local registry",
+                       allow_abbrev=False, description="Keep call structure, relative timing, status and counts. "
+                       "Drop text and names, replace ids. The result is not anonymous. Nothing is sent.")
+    p.add_argument("path", metavar="PATH", help="finished OTLP JSON or ledger JSON Lines export")
+    p.add_argument("--registry", required=True, metavar="DIR", help="existing local registry you control")
+    p.add_argument("--app", required=True, metavar="NEW", help="new name for DIR/NEW/trace.jsonl")
+    p.set_defaults(func=cmd_filter_trace)
+
     for name, help_text in (
         ("discover", "list named exports in a local registry"),
         ("describe", "show the source, layers and operations in a named export"),
@@ -1916,7 +2170,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 # The order `prefixwise --help` lists the commands in: what a new user reaches for first, the
 # collector (for a fleet) last. A command missing from here keeps its place after these.
-COMMAND_ORDER = ("demo", "run", "import", "serve", "report", "fixes", "check", "explain", "inspect",
+COMMAND_ORDER = ("demo", "setup", "run", "import", "serve", "report", "fixes", "check", "explain", "inspect",
+                 "filter-trace",
                  "discover", "describe", "doctor", "observe", "diagnose", "optimize", "prices", "request",
                  "export", "task", "outcomes", "prune", "collect", "keys")
 
@@ -1992,8 +2247,18 @@ def main(argv: list[str] | None = None) -> int:
         return demo.run(argv[1:])
     if argv[:1] == ["optimize"]:
         return _optimize(argv[1:])
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    if argv[:1] == ["setup"]:  # argparse normally echoes invalid arguments, including paths and metadata.
+        parser = build_parser(setup_only=True)
+        parser.exit_on_error = False
+        try:
+            args, extra = parser.parse_known_args(argv)
+            if extra:
+                raise argparse.ArgumentError(None, "unexpected arguments")
+        except argparse.ArgumentError:
+            print("prefixwise: invalid setup arguments; see `prefixwise setup --help`", file=sys.stderr)
+            return 2
+    else:
+        args = build_parser().parse_args(argv)
     if getattr(args, "func", None) is None:
         print(GETTING_STARTED)
         return 0

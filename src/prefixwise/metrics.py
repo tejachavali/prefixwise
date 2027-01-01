@@ -18,6 +18,8 @@ import math
 import sys
 from dataclasses import asdict, dataclass
 
+from .ledger import TASK_SOURCES, read_only
+
 OK = "error IS NULL"
 PLACEMENT = f"{OK} AND cause IN ('routing_miss', 'evicted')"
 
@@ -110,6 +112,11 @@ CATALOG: tuple[Metric, ...] = (
            percentile=("latency_ms", 0.95)),
     Metric("gap_seconds_p50", "s", "Median time since the conversation's previous response, to this request's "
            "send (how long the cache entry had to survive).", percentile=("gap_seconds", 0.50)),
+    Metric("ttft_ms_p50", "ms", "Median time to the first bytes of a streamed answer, of requests with a verdict "
+           "(by cache: when most of the prompt was read from the cache, and when it was not).",
+           percentile=("ttft_ms", 0.50)),
+    Metric("ttft_ms_p95", "ms", "95th percentile time to the first bytes of a streamed answer.",
+           percentile=("ttft_ms", 0.95)),
     Metric("overhead_ms_p50", "ms", "Median time Prefixwise itself added.", percentile=("overhead_ms", 0.50)),
     Metric("overhead_ms_p95", "ms", "95th percentile time Prefixwise itself added.",
            percentile=("overhead_ms", 0.95)),
@@ -132,17 +139,22 @@ DEFAULT = ("requests", "requests_failed", "prompt_tokens", "cached_tokens", "cac
 
 # Groupings. Time buckets use the row's recorded time (UTC); rows from before
 # 0.3.1 have none and fall in a null bucket.
+CACHE_HALF = ("CASE WHEN COALESCE(prompt_tokens, 0) <= 0 THEN NULL "
+              "WHEN 2 * COALESCE(cached_tokens, 0) >= prompt_tokens THEN 'hit' ELSE 'miss' END")
 DIMENSIONS = {
     "cause": "cause", "session": "session_id", "agent": "agent_id", "model": "model",
     "provider": "provider", "task": "task_id", "api": "api", "status": "COALESCE(status, 200)", "error": "error",
     "divergence": "divergence_role", "detail": "detail", "waited_on": "waited_on",
-    # who a request belongs to (GLOSSARY.md: Owner), and the edge that recorded it: null where nothing named one
-    "team": "team", "org": "org", "project": "project", "edge": "edge",
+    # who a request belongs to (GLOSSARY.md: Owner), its own tag (GLOSSARY.md: Tag), and the edge that
+    # recorded it: null where nothing named one
+    "team": "team", "org": "org", "project": "project", "tag": "tag", "edge": "edge",
+    # whether at least half the prompt was read from the cache ("hit") or not ("miss"); null with no prompt tokens
+    "cache": CACHE_HALF,
     "day": "strftime('%Y-%m-%d', recorded_at, 'unixepoch')",
     "hour": "strftime('%Y-%m-%dT%H:00Z', recorded_at, 'unixepoch')",
 }
 FILTERS = {"cause", "session", "agent", "model", "provider", "task", "api", "error", "status", "detail",
-           "team", "org", "project", "edge"}
+           "team", "org", "project", "tag", "edge"}
 
 
 def catalog() -> list[dict]:
@@ -201,6 +213,27 @@ def _cost_per_success(cost, successful, priced, requests):
     return cost / successful if cost is not None and math.isfinite(cost) else None
 
 
+def _task_labels(conn) -> str:
+    """The tasks table, not labels on earlier attempts, holds the current result."""
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+    source = "source COLLATE BINARY" if "source" in columns else "NULL"
+    return f"""SELECT task_id, success, {source} AS source FROM tasks t
+               GROUP BY task_id HAVING COUNT(*) = 1 AND typeof(success) = 'integer' AND success IN (0, 1)
+                 AND ({source} IS NULL OR {source} IN {TASK_SOURCES})"""
+
+
+def outcome_counts(counts: dict) -> list[dict]:
+    """Only fixed labels and counts leave either the ledger or trace reader."""
+    return [{"status": status, "source": source or "unknown", "tasks": n}
+            for success, status in ((1, "success"), (0, "failure"), (None, "unknown"))
+            for source in (*TASK_SOURCES, None) if (n := counts.get((success, source)))]
+
+
+def render_outcomes(rows: list[dict]) -> str:
+    return "Task outcomes by source: " + ", ".join(
+        f"{r['tasks']:,} {r['status']} ({r['source']})" for r in rows)
+
+
 def outcomes(ledger, since: float | None = None, until: float | None = None) -> dict:
     """Audit the whole selection, not just the resolved subset in query().
 
@@ -218,27 +251,44 @@ def outcomes(ledger, since: float | None = None, until: float | None = None) -> 
     inside = where.removeprefix(" WHERE ") or "1"
     names = ("requests_all", "requests_failed", "requests_priced", "cost_usd")
     sums = ", ".join(BY_NAME[name].sql for name in names)
-    with ledger.reader() as conn:
-        successful, resolved, total, split, mixed, unassigned, calls, failed, priced, cost = conn.execute(
+    with (read_only(ledger) if isinstance(ledger, str) else ledger.reader()) as conn:
+        # A read-only ledger saved before schema 15 may have no ownership columns yet.
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
+        owner = ", ".join(k for k in ("task_id", "org", "team", "project") if k in columns)
+        rows = conn.execute(
             f"""WITH owners AS (
                     SELECT task_id, MIN(CASE WHEN {inside} THEN 1 ELSE 0 END) AS inside
                     FROM entries WHERE task_id IS NOT NULL AND task_id != ''
-                    GROUP BY task_id, org, team, project
+                    GROUP BY {owner}
                 ), scope AS (
                     SELECT task_id, MIN(inside) AS whole, COUNT(*) AS owners FROM owners GROUP BY task_id
+                ), selected AS (
+                    SELECT NULLIF(task_id, '') AS task_id, error, {_TASK_COST} AS cost FROM entries{where}
+                ), totals AS (
+                    SELECT COUNT(*) - COUNT(task_id), {sums} FROM selected
+                ), labels AS (
+                    SELECT s.whole, s.owners, t.success, t.source FROM scope s
+                    LEFT JOIN ({_task_labels(conn)}) t ON t.task_id = s.task_id
+                    WHERE s.task_id IN (SELECT task_id FROM selected)
                 )
-                SELECT {_TASK_COUNTS}, COUNT(DISTINCT e.task_id),
-                       COUNT(DISTINCT CASE WHEN s.whole = 0 THEN e.task_id END),
-                       COUNT(DISTINCT CASE WHEN s.owners > 1 THEN e.task_id END),
-                       COUNT(*) - COUNT(e.task_id), {sums}
-                FROM (SELECT NULLIF(task_id, '') AS task_id, error,
-                             {_TASK_COST} AS cost
-                      FROM entries{where}) e
-                LEFT JOIN scope s ON s.task_id = e.task_id
-                LEFT JOIN tasks t ON t.task_id = e.task_id AND t.success IN (0, 1)""",
-            args + args).fetchone()
+                SELECT totals.*, success, source, COUNT(whole), SUM(whole = 0), SUM(owners > 1)
+                FROM totals LEFT JOIN labels ON 1 GROUP BY success, source""", args + args).fetchall()
+    unassigned, calls, failed, priced, cost = rows[0][:5]
+    # Preserve the existing coverage counts of ledger labels. A label shared across
+    # owners cannot establish the result or its source for either owner's task.
+    counts = {}
+    successful = resolved = total = split = mixed = 0
+    for *_, ok, source, n, cut, ambiguous in rows:
+        total += n
+        successful += n if ok == 1 else 0
+        resolved += n if ok is not None else 0
+        split += cut or 0
+        mixed += ambiguous or 0
+        counts[ok, source] = n - (ambiguous or 0)
+    counts[None, None] = counts.get((None, None), 0) + mixed
     failed, priced = failed or 0, priced or 0
-    result = {"since": since, "until": until, "tasks_total": total, "tasks_resolved": resolved,
+    result = {"since": since, "until": until, "outcomes": outcome_counts(counts),
+              "tasks_total": total, "tasks_resolved": resolved,
               "tasks_successful": successful, "tasks_failed": resolved - successful,
               "tasks_unresolved": total - resolved, "tasks_cut": split, "tasks_mixed_scope": mixed,
               "requests_all": calls, "requests_failed": failed, "requests_unassigned": unassigned,
@@ -346,3 +396,17 @@ def summary(ledger, **kw) -> dict:
     """Every metric in the catalog for the whole ledger (or a filter / time window)."""
     rows = query(ledger, [m.name for m in CATALOG], **kw)
     return rows[0] if rows else {m.name: None for m in CATALOG}
+
+
+def ttft_by_cache(led, since: float | None = None, until: float | None = None) -> dict:
+    """The median time to the first bytes of a streamed answer, when most of its prompt was read from the cache and
+    when it was not: {"hit": {"ms": median, "requests": n}, "miss": {...}}, a side with no such request left out;
+    {} when no row has one (answers sent whole, older rows)."""
+    medians = {r["cache"]: r["ttft_ms_p50"] for r in query(led, ["ttft_ms_p50"], by="cache", since=since, until=until)}
+    where, args = _where(None, since, until)
+    with led.reader() as conn:
+        counts = dict(conn.execute(
+            f"SELECT {CACHE_HALF}, COUNT(*) FROM entries{where}"
+            f"{' AND' if where else ' WHERE'} {OK} AND ttft_ms IS NOT NULL GROUP BY 1", args).fetchall())
+    return {k: {"ms": medians[k], "requests": counts[k]} for k in ("hit", "miss")
+            if medians.get(k) is not None and counts.get(k)}

@@ -13,7 +13,8 @@ Design note, 2026-11-07, with the schema kept current (16).
    biases every rate (survivorship). Failed requests get a row with their status and no
    verdict: an upstream error (`error` holds its type, or `http_<status>`), an unreachable or
    broken-off upstream (502), a stream cut off by the upstream before the model finished
-   (`upstream_dropped`) or ended by its error event (the event's type), a stream the client left
+   (`upstream_dropped`) or ended by its error event (the event's type), on every edge that reads the
+   stream (the proxy, the vLLM middleware and `prefixwise.wrap`; through `wrap` with status 502), a stream the client left
    (`client_disconnected`, status 499), and a request or response Prefixwise itself could not
    read or record (`not_recorded`: the client still got its answer). A response that arrived
    without usage is not a failure: it is a verdict row (`unknown`), streamed or not.
@@ -32,14 +33,14 @@ Design note, 2026-11-07, with the schema kept current (16).
    in the tools teams already run. Prefixwise is not a second observability platform; it
    is the part that knows *why* a cache missed.
 7. **Never prompt text.** Rows hold counts, causes, hashes, the caller's own labels (session, task, agent, and the
-   owner: team, org, project), the edge's name and version and, in `waited_on`, the name of a tool the conversation
+   owner: team, org, project; and the request's tag), the edge's name and version and, in `waited_on`, the name of a tool the conversation
    called (never its input or output).
    Exports never include block hashes. Prompt text is held in memory in three cases only, never in a row, a record,
    a sink, a span or a log (SECURITY.md has the bounds): an Anthropic message thread's conversation, on the edge
    that judges it; the body the LiteLLM callback is about to classify; and a copy a gateway sent the copy intake
    (`POST /api/v1/copies` on `prefixwise collect`), from when it arrives until its response is judged.
 
-## Facts per request (schema 16; a field says the schema it came with when later than 3)
+## Facts per request (schema 18; a field says the schema it came with when later than 3)
 
 Already recorded: session, agent, task, provider, model, cause, legit, prompt/cached/
 completion tokens, avoidable tokens and cost, cost and price date, native reason, fixes
@@ -52,7 +53,8 @@ Added (observed today, previously dropped):
 | `status`, `error` | failed requests are rows too: error rates, unbiased denominators |
 | `api`, `stream` | chat / responses / messages / generate_content (Gemini); streamed or not |
 | `uncached_tokens`, `cache_write_tokens` | the token breakdown behind cost and hit rate |
-| `latency_ms`, `overhead_ms` | upstream time; Prefixwise's own processing time |
+| `latency_ms`, `overhead_ms` | upstream time (to the last byte); Prefixwise's own processing time |
+| `ttft_ms` (schema 18) | a streamed answer's time to its first bytes, in whole milliseconds from the request's send: they come once the prompt has been read, from the cache or not, so beside `cached_tokens` it shows what a cache hit is worth in time. Measured by `serve`, `run`, `wrap` (the SDK's first event), the vLLM middleware and the Rust edge's layer; from LiteLLM's `completion_start_time`; and from a gateway log's or a copy's `ttft_ms`, `time_to_first_token_ms` or `completion_start_time`. Empty for an answer sent whole (it arrives at once), on failed and shed rows, for Bedrock's streams through `wrap`, and on older rows |
 | `gap_seconds` | idle time: from the end of the turn this request was compared with to this request being sent. A stated TTL is compared with the entry's age instead (`cache_age_seconds`) |
 | `evidence`, `secondary_causes` | why the verdict was given, in Prefixwise's own words |
 | `divergence_role`, `divergence_index` | where the prompt first changed (system, tools, messages, ...) |
@@ -69,15 +71,16 @@ Added (observed today, previously dropped):
 | `waited_on` (schema 14) | what the conversation was waiting on before this request, from what came in since its previous response: `tool:<name>` (tool results, named by the tool call the last one answers; `tool` alone when that call is not in the request or its name is not a plain identifier of at most 64 letters, digits, `_`, `.` or `-`), `message` (a user message: a person, another agent or a notice, which a request does not tell apart). From Claude Code's logs, which do: `person`, `parent_agent` (a parent agent's message to a subagent), `agent` (another agent's message, a subagent reporting back) or `background_task` (a background job's notification); a reminder Claude Code adds itself is not counted. A label or a tool's name, never text: the ledger now holds the names of the tools a conversation called (never their inputs or results; SECURITY.md). Live, on an OpenAI Responses request that continues a stored response (`previous_response_id`), the call is not in the request, so the label is `tool` alone. `report` groups the `ttl_expired` rows by it. Empty where nothing says, and on older rows |
 | `team`, `org`, `project` (schema 15) | who the request belongs to (the owner, in GLOSSARY.md), as the edge knew it. Through the LiteLLM proxy: the virtual key's team (`user_api_key_team_alias`, else `user_api_key_team_id`), organization (`user_api_key_org_alias`, else `user_api_key_org_id`) and project (`user_api_key_project_alias`, else `user_api_key_project_id`), from the call's metadata; never the key, its hash or `user_api_key_alias`. Through `serve`, `wrap`, `import gateway` and the copy intake: the `X-Prefixwise-Team`, `X-Prefixwise-Org` and `X-Prefixwise-Project` headers (a gateway log entry's or a copy's own `team`, `org` and `project` fields where its headers name none). Labels the customer chose, stored and sent as given, like session ids (SECURITY.md); one that is not a plain label (64 characters at most of letters, digits, `_`, `.`, `-`) is dropped, and a LiteLLM alias that is not one (`ML Platform`, with a space) falls back to the id, so the report shows that team's id. Empty when nothing named one (`prefixwise report --by team` shows "(no team)"), and on older rows. A dimension and filter in `/api/v1`. A failure record sent to a collector elsewhere has no prompt blocks, so these travel on one block made to carry them (`records.CARRIER_ROLE`) |
 | `edge` (schema 15) | the edge that recorded the request, with its version: `litellm/<version>` (the LiteLLM callback, LiteLLM's installed version), `prefixwise-proxy/<version>` (`serve`, `run`), `prefixwise-wrap/<version>` (`prefixwise.wrap` and `Recorder`), `prefixwise-asgi/<version>` (the vLLM middleware), `import-gateway`, `prefixwise-intake/<version>` (the copy intake on `prefixwise collect`, unless the copy names its sender: `my-router/1.4.0`), `import-claude-code`, `import-codex`. Gateways do not log their own version, so the edge records it; grouped by day it shows whether caching changed when the edge did. Empty on older rows. A dimension and filter in `/api/v1` |
+| `tag` (schema 17) | what the caller marked the request as (Tag, in GLOSSARY.md): an experiment, a prompt version, a rollout. From the `X-Prefixwise-Tag` header, through `serve`, `run`, `wrap` (in a call's `extra_headers`), the vLLM middleware, the Rust edge, `import gateway` and the copy intake (a log entry's or a copy's own `tag` field where its headers name none), and the LiteLLM proxy (the client's header). One per request; a plain label, stored and sent as given, by the owner's rules above: any other value is dropped. It changes no verdict. Empty when the request had none, for LiteLLM used in process, and on older rows. A dimension and filter in `/api/v1` |
 | `cache_write_12h_tokens` (schema 16) | of `cache_write_tokens`, those OpenAI's usage reports as written with 12-hour retention (`cache_write_tokens_details.ttl_12h_tokens`, under `input_tokens_details` on the Responses API, or `prompt_tokens_details` from a compatible server or LiteLLM); the 30-minute part is `cache_write_tokens` less this. What the 12-hour writes were priced as, so a reader can tell how long a write lives without working it back from `cost_cache_write` (which is exact only at the rates it was priced with). Empty when the usage gives no split, which is not the same as 0 (a split with no 12-hour writes): OpenAI's Chat Completions usage, LiteLLM 1.108 on the Responses API, `import codex` (Codex's session logs keep only the total, `cache_write_input_tokens`), Anthropic and Gemini rows, and older rows |
-| `lifetime_evidence` (schema 8) | on a provider that states no cache lifetime: 1 when this turn's unchanged prefix was still read after its idle gap, 0 when it came back short (under half, and not explained by a changed cache key); empty otherwise. What the observed cache lifetime per model is learned from (`prefixwise report`) |
+| `lifetime_evidence` (schema 8) | on a provider that states no cache lifetime: 1 when this turn's unchanged prefix was still read after its idle gap, 0 when it came back short (under half, and not explained by a changed cache key); empty otherwise, and on a turn a server-side fallback model wrote (another model's cache). What the observed cache lifetime per model is learned from (`prefixwise report`) |
 | `cost_cache_read`, `cost_input`, `cost_cache_write`, `cost_output` (schema 7) | the request's cost split by what it paid for: tokens read from the cache, new uncached input, cache writes, output. They sum to `cost`; empty when unpriced, and on rows written before schema 7. The report's "Where the bill went" line, and the share that re-reads context already cached (a floor a better hit rate does not lower) |
 | `detail` (schema 4) | the why behind the cause, where the evidence allows: `ttl_shortened`, `lookback_exceeded`, `markers_ignored`, `sent_before_cache_written`, `shared_prefix_not_reused`, `thinking_stripped`, `cache_key_changed`, `host_restored`, `output_rerendered`, `session_header_dropped`, `volatile_prefix_at_start`, `wait_tool_added`, `wait_outlasted_cache` (`prefixwise.details`), `whitespace_only` and `read_step_inferred` (`prefixwise.classifier`, from the blocks alone and from the smallest read seen) and `provider_switched` (`prefixwise.collector`, from the model each response names); `shed_under_load` on a turn an edge did not fingerprint because its queue was full (cause `unknown`, its tokens and cost kept, the shedding rate in its evidence; left out of the unexplained share); `usage_only` on a request `import gateway` read from a usage log's line, which holds no request body (cause `unknown`, its tokens and cost kept, what the usage shows in its evidence; not judged, and left out of the unexplained share); a dimension and filter in `/api/v1` |
 
 ## Metrics (v1 catalog)
 
 Defined once in `prefixwise.metrics`, groupable by cause, detail, session, agent, model, provider,
-task, api, status, error, divergence, waited_on, team, org, project, edge, day/hour:
+task, api, status, error, divergence, waited_on, team, org, project, tag, edge, cache (`hit` when at least half the prompt was read from the cache, else `miss`), day/hour:
 
 - requests, failed requests, error rate
 - `placement_confirmed` and `placement_inferred`: successful `routing_miss` and `evicted` requests
@@ -92,21 +95,38 @@ task, api, status, error, divergence, waited_on, team, org, project, edge, day/h
 - waste requests (verdict says the miss was avoidable)
 - tokens per successful task, cost per successful task (the report's "Tasks" lines add what the failed tasks
   took of it, what was avoidable on those tasks and the cause that wasted most; `tasks` in `report --json`)
-- latency p50/p95, Prefixwise overhead p50/p95 (requests with a verdict; exact, computed in
+- latency p50/p95, time to first token p50/p95 (streamed answers), Prefixwise overhead p50/p95 (requests with a verdict; exact, computed in
   SQLite, so a query never loads a whole column)
 - native agreement (where a provider gives its own reason)
 
 ## Task outcome coverage
 
-Use the original SQLite ledger, not an export of requests. Give every call for one unit of work the same
+Use the original SQLite ledger to check cost and coverage. Give every call for one unit of work the same
 `X-Prefixwise-Task-Id`, unique across the ledger. Record whether the work met **your** acceptance criterion
 (for example, whether a fix passed its tests). A model grade, successful HTTP response or cache hit is not
-that outcome. For two IDs already in the ledger:
+that outcome. Optionally say where it came from: `test` (an explicit test result), `ticket` (a ticket
+status) or `human` (a person's assessment). These are categories, not names, links or ticket numbers.
+
+Try it offline with two made-up tasks and three calls, including a retry:
 
 ```sh
-prefixwise task fix-1 --success --ledger work.db
-prefixwise task fix-2 --failure --ledger work.db
-prefixwise outcomes --ledger work.db --json
+work=$(mktemp -d)
+python - "$work/work.db" <<'PY'
+import sys
+from prefixwise.ledger import Ledger, LedgerEntry
+led = Ledger(sys.argv[1])
+for i, (task, cost) in enumerate([("fix-1", 0.10), ("fix-1", 0.20), ("fix-2", 0.20)]):
+    led.record(LedgerEntry(session_id="sample", agent_id="demo", provider="example", model="demo",
+                           cause="none", prompt_tokens=10, cached_tokens=0, avoidable_tokens=0,
+                           avoidable_cost=0, task_id=task, cost=cost, api="chat", request_id=f"call-{i}"))
+led.close()
+PY
+prefixwise task fix-1 --success --source test --ledger "$work/work.db"
+prefixwise outcomes --ledger "$work/work.db"  # the other task is still unknown
+prefixwise task fix-2 --failure --source human --ledger "$work/work.db"
+prefixwise outcomes --ledger "$work/work.db" --json
+prefixwise export --ledger "$work/work.db" --with-outcomes -o "$work/private.jsonl"
+prefixwise inspect "$work/private.jsonl"
 ```
 
 If those tasks account for all calls and cost $0.30 and $0.20 respectively, the estimate is **$0.50 per
@@ -115,7 +135,7 @@ It returns only aggregates, also available as `prefixwise.metrics.outcomes(ledge
 
 - `tasks_total` counts distinct nonempty IDs with selected requests, once across sessions and providers.
   `tasks_resolved` = `tasks_successful` + `tasks_failed`; the rest are `tasks_unresolved`. These count **current
-  ledger labels**, not independently verified results. Re-recording replaces a label. An outcome without a
+  ledger labels**, not independently verified results. An outcome without a
   selected request does not count. IDs spanning different (org, team, project) tuples, including missing
   labels, count once in `tasks_mixed_scope`: their actual business outcomes are indeterminate. Reuse within
   one tuple cannot be detected.
@@ -129,6 +149,66 @@ It returns only aggregates, also available as `prefixwise.metrics.outcomes(ledge
 - `cost_per_successful_task_usd` divides that sum by `tasks_successful` only with an empty `blockers` list.
   Otherwise it is `null`: look for unresolved, cut or mixed-scope IDs, unassigned, failed or unpriced calls,
   `no_success` or `cost_overflow`. Even complete coverage cannot detect missing or pruned requests.
+
+`outcomes` and `inspect` show counts by `status` and `source` (the `outcomes` array in JSON), not
+identifiers. Missing status is `unknown`. Old results retain their success or failure with source `unknown`.
+The ledger's current task label determines `report`, `outcomes` and `export --with-outcomes`. A different
+result on a previous attempt does not override it. Two unsourced labels still allow a retry to replace
+the first result. You can add a source to an agreeing label. Conflicting writes involving a source are
+refused unless you [correct the result locally](#correct-or-reopen-a-task). `outcomes` reads without
+migrating the file. Opening it for writing adds a nullable `tasks.source` column, a `task_history` table and
+three triggers; the request schema is unchanged. Use the same version for all writers: 0.19.0 and older don't
+check sources, so they can still change a sourced result. The triggers then leave the new result with source
+`unknown` and, if the task still has requests, archive the old one.
+Python: `led.set_task_outcome(task_id, True, source="test")`. On request rows, `task_success` accepts
+booleans or integer 0 and 1, as written by SQLite and JSONL.
+
+**Keep the export private:** unlike the reports, the file contains IDs. `--with-outcomes` takes a JSONL
+snapshot with current `task_success` (1, 0 or null) and `task_source` on each selected call. Add
+`--where task=fix-1` to inspect just one task. Without this option, raw exports and live sinks contain only the
+outcome, if any, recorded on the call itself. Later labels don't update old files. `inspect` groups by
+nonempty task ID in that file; it can't detect missing calls or labels outside the file. Malformed or
+contradictory labels and IDs spanning teams or projects give an unknown result and source; as before,
+`inspect` refuses files mixing organizations. A mixed-scope ID also appears as unknown in the ledger's
+source breakdown, even if the coverage counts include its label. Neither HTTP nor tool status is a task
+outcome. OTLP spans don't carry these ledger labels.
+
+For JSONL, CSV and baseline exports, choose a trusted output directory. Ordinary files are published
+atomically with owner-only permissions (0600). A symlink to an existing regular file you own, or a file
+with multiple hard links, keeps its identity. After staging the export, Prefixwise sets that file to 0600
+and copies the data in place. All names for it see the new data; that last copy is not atomic. Regular
+files under Linux `/dev/shm` get the same protections. The ledger and its sidecars are never destinations,
+including the writer lock beside the name passed to `--ledger` when that name is a symlink.
+Give `-o` a file name: `report/` and `report/.` require a directory and won't overwrite `report`,
+even through a link. For `--baseline`, omit `-o` to use the default file; an empty name is an error.
+
+For streaming, `-o` accepts `/dev/stdout`, an existing named pipe or a symlink to one (waits for a reader),
+or an open writable file or pipe descriptor named directly as `/dev/fd/N` or `/proc/self/fd/N` where supported.
+This works with shell process substitution, for example `prefixwise export -o >(gzip -c > private.jsonl.gz)`
+in Bash. Prefixwise does not truncate streams or change their permissions. Protect the pipe and any
+redirected file yourself, for example by running in a private directory with `umask 077`.
+
+### Correct or reopen a task
+
+Continuing the example above, correct the failed task, then reopen it if the work needs another review:
+
+```sh
+prefixwise task fix-2 --replace --success --source ticket --ledger "$work/work.db"
+prefixwise task fix-2 --replace --unknown --ledger "$work/work.db"
+prefixwise outcomes --ledger "$work/work.db"  # one resolved, one unknown
+```
+
+A correction needs a current result and requests in a single scope. Supply the new source explicitly;
+omitting it clears the old one. `--unknown` takes no source and removes the current result. Record the
+next result normally. In Python pass `replace=True` and use `None` as the result to reopen.
+
+Each changed `--replace` saves the prior result, source and recording time in the same transaction.
+`led.task_outcome_history(task_id)` returns these prior labels oldest first, not a log of ordinary retries.
+It also holds a sourced result that an older version overwrote.
+History is **private ledger data**: it is keyed by task ID locally, never included in HTTP responses or
+exports, and unavailable for a task spanning multiple scopes. Pruning the last request in a scope removes
+history and clears source attribution for that ID so a different owner cannot inherit it. This also holds
+when an older version prunes a ledger this version has opened for writing.
 
 ## Interfaces
 
@@ -188,7 +268,7 @@ CREATE TABLE prefixwise.entries (
     compaction_shrink_tokens Nullable(Int64), compaction_saving_cost Nullable(Float64),
     rebuild_basis Nullable(String), cache_markers_from Nullable(String), waited_on Nullable(String),
     team Nullable(String), org Nullable(String), project Nullable(String), edge Nullable(String),
-    cache_write_12h_tokens Nullable(Int64),
+    cache_write_12h_tokens Nullable(Int64), tag Nullable(String), ttft_ms Nullable(Int64),
     schema_version Int64, recorded_at Float64
 ) ENGINE = MergeTree ORDER BY (model, recorded_at);
 ```
@@ -214,6 +294,8 @@ and NULL when it is off):
 | `team`, `org`, `project` | 15 | rows whose edge was told an owner: a LiteLLM proxy key's team, organization or project, or the `X-Prefixwise-Team`, `-Org` and `-Project` headers |
 | `edge` | 15 | every row recorded since the upgrade |
 | `cache_write_12h_tokens` | 16 | OpenAI rows whose usage splits its cache writes by retention (the Responses API) |
+| `tag` | 17 | rows whose request had an `X-Prefixwise-Tag` header (or a log entry or copy with a `tag` field) |
+| `ttft_ms` | 18 | streamed rows with a verdict whose first bytes the edge saw |
 
 So a table needs every column of the first version, and each later column before the first row with a value for
 it arrives. What happens to a row that names a column the table lacks depends on ClickHouse's
@@ -223,7 +305,7 @@ after you add it. Off, ClickHouse refuses the whole insert (error 117, "Unknown 
 JSONEachRow format"), which the sink treats as a permanent error: it drops the batch and counts it (`dropped`),
 every row in it, also those that had no such value. Those rows are still in the ledger (`prefixwise export`).
 
-To bring a table from any earlier version of the statement to schema 16:
+To bring a table from any earlier version of the statement to schema 18:
 
 ```sql
 ALTER TABLE prefixwise.entries
@@ -243,11 +325,12 @@ ALTER TABLE prefixwise.entries
     ADD COLUMN IF NOT EXISTS waited_on Nullable(String),
     ADD COLUMN IF NOT EXISTS team Nullable(String), ADD COLUMN IF NOT EXISTS org Nullable(String),
     ADD COLUMN IF NOT EXISTS project Nullable(String), ADD COLUMN IF NOT EXISTS edge Nullable(String),
-    ADD COLUMN IF NOT EXISTS cache_write_12h_tokens Nullable(Int64);
+    ADD COLUMN IF NOT EXISTS cache_write_12h_tokens Nullable(Int64),
+    ADD COLUMN IF NOT EXISTS tag Nullable(String), ADD COLUMN IF NOT EXISTS ttft_ms Nullable(Int64);
 ```
 
 The JSONL sink writes every key on every line, null when empty, except `priced_model`, `divergence_offset`,
-`divergence_span`, `instructions_uncached_tokens`, `instructions_uncached_cost`, the rebuild columns of schema 13, `waited_on`, schema 15's `team`, `org`, `project` and `edge`, and schema 16's `cache_write_12h_tokens`, which are written only with a value. A sink of your own (a `LedgerSink` passed to `Ledger.add_sink`) still receives every field of the
+`divergence_span`, `instructions_uncached_tokens`, `instructions_uncached_cost`, the rebuild columns of schema 13, `waited_on`, schema 15's `team`, `org`, `project` and `edge`, schema 16's `cache_write_12h_tokens`, schema 17's `tag`, and schema 18's `ttft_ms`, which are written only with a value. A sink of your own (a `LedgerSink` passed to `Ledger.add_sink`) still receives every field of the
 entry, the later columns included as None when empty, so if it inserts into a table it must handle the newer
 columns itself: add them to the table, or leave them out of its rows while they are None.
 

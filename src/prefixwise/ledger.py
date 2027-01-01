@@ -34,7 +34,8 @@ import weakref
 from collections import deque
 from dataclasses import astuple, dataclass, fields
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 18
+TASK_SOURCES = ("test", "ticket", "human")
 # Seconds the ledger's writer thread waits for another row before it ends (the next row starts it
 # again); the most rows one commit takes; and the most rows queued: past it, `record` commits the
 # queue itself (a disk that stalls slows the caller down, as before the writer, rather than fill memory).
@@ -54,7 +55,7 @@ class LedgerEntry:
     cached_tokens: int
     avoidable_tokens: int
     avoidable_cost: float | None
-    task_success: bool | None = None  # if set with task_id, records the task outcome
+    task_success: bool | int | None = None  # bool or 0/1 with task_id records the task outcome
     legit: bool | None = None
     native_reason: str | None = None
     classifier_version: str = "2.0"
@@ -177,6 +178,14 @@ class LedgerEntry:
     # cache_write_tokens less this. None when the usage gives no split (not reported, which is not 0), and on
     # older rows.
     cache_write_12h_tokens: int | None = None
+    # Schema 17: what the caller marked the request as (GLOSSARY.md: Tag), an experiment, a prompt version or a
+    # rollout, from the X-Prefixwise-Tag header: a plain label, stored as given (records.owner_label). None when
+    # the request had none, and on older rows.
+    tag: str | None = None
+    # Schema 18: a streamed answer's milliseconds from the request's send to the first bytes of its answer
+    # (records.TurnRecord.ttft_ms), so what a cache hit is worth in time shows beside latency_ms, which runs to the
+    # last byte. None for an answer sent whole, where the edge did not see its first bytes, and on older rows.
+    ttft_ms: int | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -350,9 +359,86 @@ _MIGRATIONS = {"task_id": "TEXT", "request_id": "TEXT", "completion_tokens": "IN
                "rebuild_basis": "TEXT", "cache_markers_from": "TEXT",  # schema 13
                "waited_on": "TEXT",  # schema 14
                "team": "TEXT", "org": "TEXT", "project": "TEXT", "edge": "TEXT",  # schema 15
-               "cache_write_12h_tokens": "INTEGER"}  # schema 16
+               "cache_write_12h_tokens": "INTEGER",  # schema 16
+               "tag": "TEXT",  # schema 17
+               "ttft_ms": "INTEGER"}  # schema 18
 
 _COLUMNS = [f.name for f in fields(LedgerEntry)]
+
+
+# Stored in the ledger so writers that know nothing about source and history also obey them.
+_TASK_GUARDS = {
+    # A deliberate correction (also on older next builds) archives the old row before the upsert.
+    # Detach its source in that same transaction. The upsert supplies the new source, even when
+    # it is the same. A previous history row, or a repeated wall-clock time, is not this event.
+    "task_history_archived": """AFTER INSERT ON task_history
+       WHEN NEW.source IS NOT NULL
+       BEGIN
+           UPDATE tasks SET source = NULL WHERE task_id = NEW.task_id
+               AND success = NEW.success AND source = NEW.source AND recorded_at IS NEW.recorded_at;
+       END""",
+    # An old writer changes success but leaves source untouched. The old result differs from
+    # the current one, so appending here cannot match the row in task_history_archived.
+    "tasks_unarchived_change": """AFTER UPDATE OF success ON tasks
+       WHEN NEW.success <> OLD.success AND OLD.source IS NOT NULL AND NEW.source IS OLD.source
+       BEGIN
+           INSERT INTO task_history (task_id, success, source, recorded_at)
+           SELECT OLD.task_id, OLD.success, OLD.source, OLD.recorded_at
+           WHERE EXISTS (SELECT 1 FROM entries WHERE task_id = OLD.task_id);
+           UPDATE tasks SET source = NULL WHERE task_id = OLD.task_id;
+       END""",
+    # An owner's last call on a task goes: a reused ID may then name one other owner, who must not
+    # inherit the source or the history. Look for those first: the search for the owner's other calls can
+    # pass every call another owner has on the task.
+    "entries_owner_gone": """AFTER DELETE ON entries
+       WHEN (EXISTS (SELECT 1 FROM task_history WHERE task_id = OLD.task_id)
+             OR EXISTS (SELECT 1 FROM tasks WHERE task_id = OLD.task_id AND source IS NOT NULL))
+            AND NOT EXISTS (SELECT 1 FROM entries WHERE task_id = OLD.task_id
+                 AND org IS OLD.org AND team IS OLD.team AND project IS OLD.project)
+       BEGIN
+           DELETE FROM task_history WHERE task_id = OLD.task_id;
+           UPDATE tasks SET source = NULL WHERE task_id = OLD.task_id AND source IS NOT NULL;
+       END""",
+}
+
+
+def _install_task_guards(conn) -> None:
+    """Upgrade even a ledger with all schema-16 columns but missing or older triggers."""
+    def stale():
+        installed = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' "
+                                      "AND tbl_name IN ('tasks', 'task_history', 'entries')"))
+        for name, body in _TASK_GUARDS.items():
+            sql = f"CREATE TRIGGER {name} {body}"
+            if installed.get(name) != sql:
+                yield name, sql
+
+    # Do not take the writer lock on every open. After waiting for a concurrent installer,
+    # recheck under the lock and replace only our own out-of-date definitions.
+    if not conn.in_transaction and any(stale()):
+        conn.execute("BEGIN IMMEDIATE")
+    conn.execute("CREATE INDEX IF NOT EXISTS task_history_task ON task_history(task_id)")
+    # Without the owner key, each deleted row can scan every surviving call on a shared task.
+    conn.execute("CREATE INDEX IF NOT EXISTS entries_task_owner ON entries(task_id, org, team, project) "
+                 "WHERE task_id IS NOT NULL")
+    if conn.in_transaction:
+        for name, sql in stale():
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+            conn.execute(sql)
+
+
+def _add_columns(conn, table: str, columns: dict) -> None:
+    """Avoid taking a write lock on a current ledger. Recheck after acquiring it on an upgrade."""
+    def existing():
+        return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+    if columns.keys() <= existing():
+        return
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    present = existing()
+    for col, typ in columns.items():
+        if col not in present:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
 
 
 _SCRUB_WHERE = ("session_id >= '{' AND session_id < '|' AND json_valid(session_id) "
@@ -578,10 +664,7 @@ class Ledger:
                     native_reason TEXT, classifier_version TEXT
                 )"""
             )
-            cols = {row[1] for row in self._conn.execute("PRAGMA table_info(entries)")}
-            for col, typ in _MIGRATIONS.items():
-                if col not in cols:
-                    self._conn.execute(f"ALTER TABLE entries ADD COLUMN {col} {typ}")
+            _add_columns(self._conn, "entries", _MIGRATIONS)
             self._conn.execute("CREATE INDEX IF NOT EXISTS entries_task ON entries(task_id)")
             self._conn.execute("CREATE INDEX IF NOT EXISTS entries_request ON entries(request_id)")
             self._conn.execute("CREATE INDEX IF NOT EXISTS entries_session ON entries(session_id)")
@@ -589,10 +672,22 @@ class Ledger:
             scrubbed = _scrub_claude_code_ids(self._conn, path)
             self._conn.execute(
                 """CREATE TABLE IF NOT EXISTS tasks (
-                    task_id TEXT PRIMARY KEY, success INTEGER NOT NULL, recorded_at REAL
+                    task_id TEXT PRIMARY KEY, success INTEGER NOT NULL, recorded_at REAL, source TEXT
                 )"""
             )
-            self._conn.commit()
+            _add_columns(self._conn, "tasks", {"source": "TEXT"})
+            self._conn.execute(
+                """CREATE TABLE IF NOT EXISTS task_history (
+                    id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, success INTEGER NOT NULL,
+                    source TEXT, recorded_at REAL
+                )"""
+            )
+            try:
+                _install_task_guards(self._conn)
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
             if scrubbed:
                 _purge_freed_pages(self._conn, path, scrubbed)
 
@@ -650,6 +745,9 @@ class Ledger:
         WRITE_QUEUE queued rows it commits the queue itself (`throttle()`) before returning; a caller
         that holds a lock of its own passes throttle=False and calls `throttle()` once it has let go,
         so the commit and the sinks never run under that lock."""
+        flag = entry.task_success  # SQLite and JSONL rows use integer booleans.
+        if flag is not None and (type(flag) not in (bool, int) or flag not in (0, 1)):
+            raise ValueError("task_success must be a boolean, 0, 1 or None")
         at = time.time() if at is None else at
         with self._queue_cv:
             self._queue.append((entry, at))
@@ -824,29 +922,79 @@ class Ledger:
         with self._lock:
             cutoff = time.time() - older_than_seconds
             where = "recorded_at < ?" + (" OR recorded_at IS NULL" if undated else "")
-            n = self._conn.execute(f"DELETE FROM entries WHERE {where}", (cutoff,)).rowcount
-            self._conn.execute("DELETE FROM tasks WHERE task_id NOT IN "
-                               "(SELECT task_id FROM entries WHERE task_id IS NOT NULL)")
-            self._conn.commit()
+            with self._conn:
+                n = self._conn.execute(f"DELETE FROM entries WHERE {where}", (cutoff,)).rowcount
+                self._conn.execute("DELETE FROM tasks WHERE task_id NOT IN "
+                                   "(SELECT task_id FROM entries WHERE task_id IS NOT NULL)")
             if n:
                 self._conn.execute("VACUUM")
             return n
 
-    def _set_task_outcome_locked(self, task_id: str, success: bool) -> None:
-        import time
+    @staticmethod
+    def _task_scope(conn, task_id: str) -> bool:
+        owners = conn.execute("SELECT DISTINCT org, team, project FROM entries WHERE task_id = ? LIMIT 2",
+                              (task_id,)).fetchall()
+        if len(owners) > 1:
+            raise ValueError("task spans multiple scopes")
+        return bool(owners)
 
-        self._conn.execute(
-            """INSERT INTO tasks (task_id, success, recorded_at) VALUES (?,?,?)
-               ON CONFLICT(task_id) DO UPDATE SET success=excluded.success,
-                                                 recorded_at=excluded.recorded_at""",
-            (task_id, int(success), time.time()))
+    def _set_task_outcome_locked(self, task_id: str, success: bool | int | None,
+                                 source: str | None = None, replace: bool = False) -> bool:
+        # The entry insert already holds the writer lock for embedded labels. Take it
+        # before reading a stand-alone label so competing corrections serialize too.
+        conn = self._conn
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute("SELECT success, source, recorded_at FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+        if replace:
+            if not old or not self._task_scope(conn, task_id):
+                raise ValueError("replacement needs an existing task and result")
+            if old[:2] == (success, source):
+                return True
+            conn.execute("INSERT INTO task_history(task_id, success, source, recorded_at) VALUES (?,?,?,?)",
+                         (task_id, *old))
+        elif old:
+            if old[0] == success and (source is None or old[1] == source):
+                return True  # idempotent: keep the original timestamp and source
+            if old[1] is not None or (source is not None and old[0] != success):
+                return False  # only unsourced retries can change the result implicitly
+        if success is None:
+            conn.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
+        else:
+            conn.execute("""INSERT INTO tasks (task_id, success, recorded_at, source) VALUES (?,?,?,?)
+                            ON CONFLICT(task_id) DO UPDATE SET success=excluded.success,
+                                recorded_at=excluded.recorded_at, source=excluded.source""",
+                         (task_id, int(success), time.time(), source))
+        return True
 
-    def set_task_outcome(self, task_id: str, success: bool) -> None:
-        """Resolve a task. Re-recording an outcome overwrites it."""
+    def set_task_outcome(self, task_id: str, success: bool | None, *, source: str | None = None,
+                         replace: bool = False) -> None:
+        """Set a result. Explicit replacement archives the previous label; None reopens the task."""
+        if not isinstance(replace, bool) or (source is not None and source not in TASK_SOURCES):
+            raise ValueError("expected a boolean replace flag and an optional test, ticket or human source")
+        if not isinstance(success, bool) and not (success is None and replace and source is None):
+            raise ValueError("expected a boolean outcome or an explicit reopening without a source")
         self._before_read()
-        with self._lock:
-            self._set_task_outcome_locked(task_id, success)
-            self._conn.commit()
+        with self._lock, self._conn:
+            if not self._set_task_outcome_locked(task_id, success, source, replace):
+                raise ValueError("conflicting task outcome or source; use --replace to correct it")
+
+    def task_outcome_history(self, task_id: str) -> list[dict]:
+        """Prior results saved by deliberate replacements, oldest first. Local ledger only."""
+        with self.reader() as conn:
+            if self.path != ":memory:":  # one snapshot for scope and history; memory holds the ledger lock
+                conn.execute("BEGIN")
+            if not self._task_scope(conn, task_id):
+                return []
+            rows = conn.execute("SELECT success, source, recorded_at FROM task_history WHERE task_id = ? ORDER BY id",
+                                (task_id,))
+            history = []
+            for ok, src, at in rows:
+                if (ok not in (0, 1) or (src is not None and src not in TASK_SOURCES)
+                        or (at is not None and not isinstance(at, (int, float)))):
+                    raise ValueError("invalid stored task history")
+                history.append({"success": bool(ok), "source": src, "recorded_at": at})
+            return history
 
     def task_counts(self) -> dict:
         """Resolved and successful tasks. Defined in prefixwise.metrics."""
@@ -970,7 +1118,8 @@ class Ledger:
                 "avoidable_cost": (m["avoidable_cost_usd"] or 0) if priced else None,
                 "cost_per_successful_task": m["cost_per_successful_task_usd"]}
 
-    ROLLUP_KEYS = ("cause", "session_id", "agent_id", "model", "provider", "task_id", "team", "org", "project", "edge")
+    ROLLUP_KEYS = ("cause", "session_id", "agent_id", "model", "provider", "task_id", "team", "org", "project", "tag",
+                   "edge")
 
     def rollup(self, by: str = "cause", since: float | None = None, until: float | None = None) -> list[dict]:
         """Requests and tokens grouped by one column, most avoidable first.

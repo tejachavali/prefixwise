@@ -435,6 +435,20 @@ def test_govcloud_and_unknown_prefixes():
     assert T.rates_for("gpt-5.6-sol@20261107") is None
 
 
+def test_the_india_profile_is_priced_as_aws_lists_it_in_mumbai():
+    """AWS price list for ap-south-1, published 2026-12-22: the regional (not global) rates. Bedrock's
+    India geographic profiles are in.anthropic.... (AWS's model cards, read 2026-12-28)."""
+    listed = {"in.anthropic.claude-haiku-5-5": {"input": 0.11, "output": 0.55, "cache_read": 0.011,
+                                                "cache_write_5m": 0.1375, "cache_write_1h": 0.22},
+              "arn:aws:bedrock:ap-south-1:111122223333:inference-profile/in.anthropic.claude-sonnet-5-6":
+                  {"input": 2.2, "output": 11.0, "cache_read": 0.11, "cache_write_5m": 2.75, "cache_write_1h": 4.4},
+              "in.anthropic.claude-haiku-4-5-20251001-v1:0": {"input": 1.1},
+              "in.anthropic.claude-opus-5": {"input": 5.5}, "in.anthropic.claude-sonnet-5": {"input": 2.2}}
+    for model, rates in listed.items():
+        got = T.rates_for(model)
+        assert {k: got[k] for k in rates} == pytest.approx(rates), model
+
+
 def test_a_bedrock_answer_is_priced_on_the_endpoint_that_was_called():
     """invoke_model's answer names the model only (claude-sonnet-4-5-20250929): the price must still
     be the regional one when a regional endpoint was called."""

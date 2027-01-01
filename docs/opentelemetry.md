@@ -112,12 +112,14 @@ Links (a span to its direct children, by span id)
   app / invoke_agent -> provider / chat           3
 Layers not seen: sdk, gateway, engine, retrieval. Not seen in this file is not the same as absent.
 
-Cache review: REVIEW
-  1. the same tools were sent in a different order or format (1 request, 3,000 tokens marked avoidable)
-     To test: Send the same tools in the same order, written the same way, on every request.
-  Listed by the tokens the verdicts in this file mark avoidable. The order says what to test first, not what a fix would save.
-  This covers prompt caching. It says nothing about waiting time or whether the tasks came out right.
+Cache review: ABSTAIN
+  There is not enough evidence to rank a cause or rule out avoidable tokens.
+  Left out, a count or verdict is incomplete, malformed or contradictory: 1 request.
 ```
+
+Here a span marks 3,000 tokens avoidable, but omits the cache-read count needed to check that amount.
+The graph still includes the span. To read [OpenInference observations in Python](export-readers.md)
+without importing cache verdicts, use the separate byte reader.
 
 **The calls and how they connect.** Records are grouped by layer (`app`, `sdk`, `gateway`, `provider`, `engine`,
 `retrieval`, or `unknown`) and operation, and each group says how it is known:
@@ -130,7 +132,7 @@ Cache review: REVIEW
 
 A link is a span's direct parent, found by trace id and span id, in any order and across batches. Nothing is
 joined by time, name, model or session. A ledger row has no parent link, so a ledger shows calls and not how they
-connect. A layer that is "not seen" is one this file does not show; today no file shows `engine`. Under "Gaps" it
+connect. A layer that is "not seen" is one this file does not show; `inspect` does not assign `engine`. Under "Gaps" it
 lists what the file cannot show: parents that are not in the file, repeated ids, loops, a trace with more than one
 root, rows without a request id, spans whose exporter dropped attributes.
 
@@ -138,7 +140,7 @@ root, rows without a request id, spans whose exporter dropped attributes.
 
 | Status | When | What it says |
 |---|---|---|
-| `review` | The file holds Prefixwise verdicts that mark tokens avoidable: ledger rows, or spans Prefixwise exported in either mode | Each such cause with its requests and tokens, most tokens first, in the report's words for the cause and the fix. The order says what to test first. It is not a saving, and no dollars are shown. |
+| `review` | Ledger rows or spans mark tokens avoidable and include both input and cache-read counts supporting the amounts | Each such cause with its requests and tokens, most tokens first, in the report's words for the cause and the fix. The order says what to test first. It is not a saving, and no dollars are shown. |
 | `observe` | Token counts without a verdict (another instrumentation's GenAI spans), or every request judged and nothing avoidable | Without verdicts: how many input tokens were not read from the cache. No cause and no fix is named, since first writes and new content are uncached too. |
 | `abstain` | Neither | Why: no model call with a verdict or counts, every request the first of its conversation, requests that could not be weighed, or ids that cannot be trusted |
 
@@ -150,6 +152,13 @@ read as zero. If a request id or span identity is missing or repeated, parent li
 than one root, the review abstains, because a call could be counted twice or not at all. On spans,
 `prefixwise.request_id` is optional, but when present must be nonempty and unique across the file. A cause without
 its avoidable-token count is an incomplete verdict, not evidence of zero avoidable tokens.
+
+A positive avoidable amount must fit within input minus cache reads **on the same record**. This checks
+arithmetic, not the stated cause. If either count is missing, the review excludes that claim as `invalid`;
+it does not assume zero reads or borrow a count from another span. This includes `cause` mode, which keeps
+usage private, and GenAI spans with omitted zero reads. Use the ledger export for a review with measured
+counts. An explicit zero avoidable amount needs no such bound, but a `model_switch` marked `legit=false`
+is contradictory even when the amount is zero.
 
 Usage-only requests and requests shed under load were not judged. Their counts can support observation only.
 A zero stored in place of a missing cached count is excluded, as is a zero on a shed row where the file cannot
@@ -183,6 +192,47 @@ read, how many had a verdict, and how many were left out, by why), `findings` an
 `support` (`review` or `observe`), so a consumer can tell a cause Prefixwise named from a bare count. From Python:
 `prefixwise.trace_file.inspect_file(path)` returns the same dict and raises `TraceFileError` for a file it refuses.
 
+## Application map (Python v1)
+
+Use `application_map(raw: bytes) -> ApplicationMap` to see individual spans and their direct parents rather
+than `inspect`'s grouped graph. Supply one trusted, single-scope OTLP JSON or JSON Lines export in memory.
+The same organization checks and default limits as `inspect` apply; invalid input, including a ledger, raises
+`prefixwise.trace_file.TraceFileError`. No files, services or devices are queried.
+
+```python
+import json
+from prefixwise.application_map import application_map
+
+call = {"traceId": "1" * 32, "spanId": "2" * 16, "attributes": [
+    {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
+    {"key": "gen_ai.request.max_tokens", "value": {"intValue": "512"}},
+]}
+export = {"resourceSpans": [{"scopeSpans": [{"spans": [call]}]}]}
+result = application_map(json.dumps(export).encode())
+assert result["nodes"][0]["max_tokens"] == 512
+assert result["layers"]["model"] == ["span 1"]
+assert result["layers"]["engine"] is None  # unknown, not evidence of no engine
+```
+
+The JSON result has `version: "v1"`, `nodes`, `layers` and `gaps`. `null` means unknown or not applicable.
+
+- `nodes` has one entry per span in export order, including failures and disconnected spans. `alias` and
+  `parent` are local span aliases; a null parent means root **or** unjoined. `gaps` counts `inspect`'s gaps
+  by code, including missing parents, duplicate IDs and dropped attributes. Links are not network routes,
+  and nested spans can describe the same call. `duration_ns` is elapsed span time from valid clocks.
+- `operation` is a recognized `gen_ai.operation.name`. `layers` indexes span aliases by `model` (chat,
+  generate_content, text_completion, embeddings), `tool` (execute_tool), `retrieval`, `provider`, `gateway`,
+  `engine` and `accelerator`. A span can occur in several lists. `provider` uses only known API names such as
+  `openai` from `gen_ai.provider.name` or legacy `gen_ai.system`; conflicting values are unknown. This does
+  not identify the serving backend.
+- To identify infrastructure, your instrumentation can set a **span** string attribute `prefixwise.layer`
+  to exactly `gateway`, `engine` or `accelerator`. This optional map convention is not an automatic detection
+  or an attribute emitted by the standard Prefixwise exporter. Names, endpoints and metrics never establish it.
+- `model` and `tool` are aliases for equal request model and tool names within this result only. On generation
+  spans `max_tokens` reads `gen_ai.request.max_tokens` (positive 32-bit signed integer, canonical decimal or
+  JSON integer in `intValue`); `stream` reads only an explicit `gen_ai.request.stream` boolean. These are
+  request settings, not output counts or evidence that an option took effect.
+
 ## Diagnose a trace file
 
 `prefixwise diagnose run.json` (or `prefixwise diagnose --file run.json`) adds [execution and latency](#execution-and-latency)
@@ -191,6 +241,57 @@ export, not a link. The limits are 8 MiB and 20,000 rows or spans. Nothing is re
 The report says `file` instead of the path (`"app": "file"` in `--json`). `PREFIXWISE_REGISTRY` is ignored;
 use `--app` and `--registry` only for named exports. In Python, `prefixwise.registry.diagnose_file(path)`
 returns the same dict as `--json`.
+
+## Save a structural copy
+
+For a **single scope** of OTLP JSON or Prefixwise ledger JSON Lines, filter the export in memory before
+saving it. `filter_bytes` returns new bytes in the same format or raises `TraceFileError` without quoting
+input values. It does not open files, send data or retain a copy for later use.
+
+```python
+from prefixwise.trace_filter import filter_bytes
+
+structural_export = filter_bytes(export_bytes)  # save only the result, not export_bytes
+```
+
+For a file you already have, `prefixwise filter-trace PATH --registry DIR --app NEW` registers only the
+finished structural copy. Both options are required. The source file remains unchanged. This does not
+change proxy, collector, `export --register` or upstream storage behavior. Try the synthetic example:
+
+```sh
+work=$(mktemp -d)
+mkdir -m 700 "$work/registry"
+python examples/agent_trace.py > "$work/source.jsonl"
+prefixwise filter-trace "$work/source.jsonl" --registry "$work/registry" --app sample
+prefixwise diagnose --registry "$work/registry" --app sample
+```
+
+The six failed tool calls still occupy 180 of 399 seconds. Their name is gone, even with `--show-tool-names`.
+
+- OTLP keeps local trace, span and parent links, recognized operations, failure status, dropped-attribute
+  counts, durations, relative start and valid reply offsets, recognized token counts and normalized cache
+  verdicts. A `PREFIXWISE_OTEL=cause` call without a verdict keeps an empty `prefixwise.provider`
+  attribute to mark the call type, not a provider name or an invented verdict. Each trace starts at
+  **1 ns**, not wall time. Tools are numbered within each trace.
+- Ledger rows keep local request numbers, known edge and API categories, status, failure, positive measured
+  latency, token counts and normalized verdicts. Missing counts stay absent or `null`; measured zeroes stay zero.
+- Both formats omit personal labels, original identifiers, names, models, hashes, messages, tool arguments
+  and results, events and other unlisted fields. This loses provider-only labels, exact-input comparisons,
+  prices, secondary causes, embedding grades, CPU and generation timings. Do not merge, replay or re-ingest
+  the copy. **Not anonymous:** counts, timing and call patterns can identify a run or encode sensitive values.
+- The [reader limits](#reading-a-trace-file-prefixwise-inspect) apply to input and output (8 MiB and 20,000
+  records each). Inconsistent scope labels, ambiguous identities, contradictory verdicts, invalid
+  core counts and malformed span clocks are refused. Unlabelled tenant boundaries cannot be detected.
+  Use trusted local directories and a new non-sensitive name. The [registry rules](#named-exports) apply:
+  private app directory (0700), owner-only file (0600), no replacement. Protect the copy too.
+
+**What survives diagnosis?** In the [paired synthetic tests](../tests/test_trace_filter.py), `diagnose`
+reported failures in 4/4 failure cases before and after, and made no alerts on eight healthy cases,
+including four permitted repeat calls. The failed record positions also matched. `diagnose` did not flag
+wrong amounts in either view. A separate test-only check found 4/4 wrong amounts from the original tool
+arguments and had to abstain on all four copies. A matching-input finding also disappeared when its hashes
+were removed. Ledger cache reviews matched on both a planted miss and a healthy row; pricing and generation
+measurements disappeared. These are constructed examples, not estimates of accuracy or privacy.
 
 ## Named exports
 
@@ -292,10 +393,53 @@ None changes the cache review. `diagnose` can suggest a check based on paired ti
   including zero, out of `eligible` cache-review calls. Both pricing and retry counts use the same
   exclusions and innermost calls as `inspect`. No prices are inferred; for amounts see `prefixwise report`.
 
+### Separate observations in one request (Python)
+
+To see which steps failed and which exceeded **your** duration limits in the same trace, pass the
+result of `trace_file.load` or `load_bytes` to `step_observations.report`. For example, with the
+synthetic export from `python examples/agent_trace.py > run.json`:
+
+```python
+import json
+from prefixwise import step_observations, trace_file
+
+loaded = trace_file.load("run.json")
+result = step_observations.report(loaded, latency_limits_ns={"chat": 100_000_000_000})
+print(json.dumps(result, indent=2))
+```
+
+This returns six `failure` observations (steps 2–7) and one `latency_over_limit` (step 8, 129 s).
+The first chat took 90 s, within the example limit. Step numbers index `loaded["records"]` from zero
+in **export order**, not clock order. For example, the last observation is:
+
+```json
+{"step": 8, "parent_step": 0, "operation": "chat", "kind": "latency_over_limit",
+ "start_ns": 270000000000, "duration_ns": 129000000000}
+```
+
+- `latency_limits_ns` echoes the supplied limits. Use `request`, `invoke_agent`, `execute_tool`,
+  `retrieval`, `chat`, `generate_content`, `text_completion`, `embeddings` or `cache`, with nonnegative
+  integer nanoseconds below 2⁶⁴ (`ValueError` otherwise). `{}` checks only failures. A nonfailed span must
+  strictly exceed its operation's limit and have no dropped attributes. An explicit failure is still
+  reported without timing and is never also flagged for latency. `latency` retains the [execution
+  report's](#execution-and-latency) file-wide coverage, even when the request cannot be identified.
+- `observations` keeps spans separate, even with matching names or nested calls. `parent_step` is the
+  direct parent or `null` at `root_step`. `start_ns` is relative to the root. Within `root_ns`,
+  `occupied_ns` counts time covered by at least one flagged span, `shared_ns` the subset covered by
+  at least two. For example, intervals [3, 8) and [6, 22) seconds cover 19 seconds, sharing 2.
+  Even a three-way overlap counts once. Don't add durations or infer independent failures, server
+  concurrency, a cause or removable time.
+- Read `unknowns` before interpreting an empty list. A `null` step means the report can't isolate one
+  trace: `flat_ledger`, `multiple_traces` or a loader identity or parent-link gap. No observations or
+  root times are assigned then. Step-specific reasons are `dropped_attributes`, `unknown_operation`,
+  `missing_timing`, `invalid_timing` or `unplaced_interval` (zero length or not placed within its
+  parent). Without complete, positive, contained timings, root and overlap measurements and all starts
+  are `null`; usable individual durations remain. No signal means only that none met these checks.
+
 ### Agent findings
 
 `diagnose` checks OTLP spans before presenting the workload and the independent cache review. Try the
-[offline example](../README.md#diagnose-a-slow-agent-run-offline-unreleased). An abstention on cache
+[offline example](../README.md#diagnose-a-slow-agent-run-offline). An abstention on cache
 causes doesn't rule out a tool failure. In `--json`, look in the top-level `findings`, not `review.findings`.
 Each of these checks adds a `kind` alongside `what` and `next`:
 

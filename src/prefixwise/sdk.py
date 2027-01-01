@@ -43,7 +43,7 @@ import time
 
 from . import __version__
 from .ledger import LedgerEntry
-from .proxy import OWNER_HEADERS
+from .proxy import LABEL_HEADERS, stream_failure
 from .records import valid_edge
 
 _session: contextvars.ContextVar[str | None] = contextvars.ContextVar("prefixwise_session", default=None)
@@ -93,7 +93,7 @@ class Recorder:
                vertex_location: str | None = None, azure_deployment: str | None = None,
                stream: bool | None = None, cache_markers_from: str | None = None,
                gateway_note: str | None = None, owner: dict | None = None,
-               edge: str | None = None) -> LedgerEntry | None:
+               edge: str | None = None, ttft_ms: float | None = None) -> LedgerEntry | None:
         """provider: "anthropic", "openai" (any OpenAI-compatible server) or "gemini" (Gemini's
         generateContent, with the model in the body's `model` and the response as Google sends it):
         whose caching rules apply; api: "chat", "responses" (OpenAI Responses), "chat" for Anthropic
@@ -111,8 +111,9 @@ class Recorder:
         ("litellm": LiteLLM's cache_control_injection_points). gateway_note: added to the evidence when the verdict
         is on an unchanged prompt that was written to the cache again, and only when the verdict is made in this
         process (not by a remote collector, PREFIXWISE_COLLECTOR). owner: the request's {"team", "org", "project"}
-        (GLOSSARY.md: Owner), each kept only when it is a plain label. edge: the edge to record the row as, when it is
-        not this Recorder's own (the LiteLLM callback: litellm/<version>). Returns the row, or None if recording failed
+        (GLOSSARY.md: Owner) and {"tag"} (GLOSSARY.md: Tag), each kept only when it is a plain label. edge: the edge to
+        record the row as, when it is not this Recorder's own (the LiteLLM callback: litellm/<version>). ttft_ms: a streamed call's
+        milliseconds from its send to the first bytes of its answer (recorded only when the call was streamed). Returns the row, or None if recording failed
         (it never raises)."""
         ctx = None
         try:
@@ -148,6 +149,8 @@ class Recorder:
                 ctx["span_start"] = sent
             self.proxy.response_started(ctx)
             ctx["upstream_ms"] = latency_ms if latency_ms is not None else 0.0
+            if ttft_ms is not None:
+                ctx["ttft_ms"] = ttft_ms
             _, entry = self.proxy.finalize(ctx, 200, _plain(response))
             return entry
         except Exception as exc:  # never break the caller's request
@@ -164,7 +167,7 @@ class Recorder:
 
     def _headers(self, session_id, agent_id, task_id, owner: dict | None = None) -> dict:
         headers = {"x-prefixwise-agent-id": agent_id or self.agent_id}
-        for name, header in OWNER_HEADERS.items():  # read and checked where every edge's are: proxy.owner_of
+        for name, header in LABEL_HEADERS.items():  # read and checked where every edge's are: proxy.labels_of
             if (owner or {}).get(name) is not None:
                 headers[header] = owner[name]
         sid = session_id or _session.get()
@@ -279,10 +282,15 @@ class _Tap:
         """True if the item goes on to the caller (only an usage chunk Prefixwise asked for does not)."""
         if self.broken or self.finished:
             return True
+        if self.call.first is None:  # the first event of the answer: its first bytes had arrived
+            self.call.first = time.perf_counter()
         try:
             if self.kind == "chat":
+                # Each choice's finish_reason, as a dict the accumulator reads (the SDK's choices are objects): the
+                # stream is whole once one arrives (proxy.stream_failure). Never the content.
                 event = {"id": getattr(item, "id", None), "model": getattr(item, "model", None),
-                         "choices": getattr(item, "choices", None) or []}
+                         "choices": [{"index": _field(c, "index"), "finish_reason": _field(c, "finish_reason")}
+                                     for c in getattr(item, "choices", None) or []]}
                 usage = getattr(item, "usage", None)
                 if usage is not None:
                     event["usage"] = _as_dict(usage)
@@ -300,7 +308,9 @@ class _Tap:
     def stopped(self, exc: BaseException) -> None:
         """The stream raised: the server or the network broke it (an Exception), or the caller
         stopped it (cancelled, interrupted, generator closed)."""
-        self.end(False, "upstream_dropped" if isinstance(exc, Exception) else "client_disconnected")
+        # (an error event the SDK raised: named by its type, as the proxy names it)
+        self.end(False, (self.acc.error or _error_event_type(exc, self.call) or "upstream_dropped")
+                 if isinstance(exc, Exception) else "client_disconnected")
 
     def end(self, completed: bool, error: str = "client_disconnected") -> None:
         """Record the call: completed, from what was read; otherwise as a failure row."""
@@ -310,7 +320,12 @@ class _Tap:
         if self.broken:
             return
         try:
-            if completed:
+            failure = stream_failure(self.acc) if completed else None
+            if failure == "not_recorded":  # read whole, but an event was of a shape not understood
+                self.call.fail(200, failure)
+            elif failure is not None:  # the stream ended without the model finishing, or on an error event (#184)
+                self.call.fail(502, failure)
+            elif completed:
                 self.call.record(self.acc.payload)
             else:
                 self.call.fail(499 if error == "client_disconnected" else 502, error)
@@ -325,12 +340,13 @@ class _Call:
     def __init__(self, recorder: Recorder, provider: str, api: str, request: dict, agent_id: str | None,
                  location: str | None = None, azure: dict | None = None, owner: dict | None = None):
         self.recorder, self.provider, self.api, self.agent_id = recorder, provider, api, agent_id
-        self.owner = owner  # the X-Prefixwise-Team, -Org and -Project headers of the call (_take_owner)
+        self.owner = owner  # the X-Prefixwise-Team, -Org, -Project and -Tag headers of the call (_take_owner)
         self.request = request
         self.location = location  # Google Cloud: the client's region
         self.azure = azure  # Azure: the client's deployment, if it is fixed
         self.session_id, self.task_id = _session.get(), _task.get()
         self.started = time.perf_counter()
+        self.first: float | None = None  # perf_counter time of a stream's first event (_Tap.see)
 
     def _ms(self) -> float:
         return (time.perf_counter() - self.started) * 1000
@@ -338,7 +354,8 @@ class _Call:
     def record(self, payload: dict) -> None:
         self.recorder.record(self.provider, self.request, payload, api=self.api, agent_id=self.agent_id,
                              session_id=self.session_id, task_id=self.task_id, latency_ms=self._ms(),
-                             vertex_location=self.location, owner=self.owner, **_azure_kw(self.azure, self.request))
+                             vertex_location=self.location, owner=self.owner, **_azure_kw(self.azure, self.request),
+                             ttft_ms=(self.first - self.started) * 1000 if self.first is not None else None)
 
     def fail(self, status: int, error: str) -> None:
         self.recorder.record_failure(self.provider, self.request, status=status, error=error, api=self.api,
@@ -469,6 +486,11 @@ def _ask_for_usage(kwargs: dict) -> tuple[dict, bool]:
     return {**kwargs, "stream_options": {**base, "include_usage": True}}, True
 
 
+def _field(obj, name):
+    """A field of an SDK object or of a dict (a choice comes as either)."""
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
 def _refused_usage(exc: Exception, kwargs: dict) -> bool:
     """A server that rejects stream_options (some OpenAI-compatible ones do): 400 naming it. Retried
     only when the caller sent none, so the retry is the caller's own request and can succeed."""
@@ -477,17 +499,18 @@ def _refused_usage(exc: Exception, kwargs: dict) -> bool:
 
 
 def _take_owner(kwargs: dict) -> tuple[dict, dict | None]:
-    """The call's arguments without the X-Prefixwise-Team, -Org and -Project headers in its extra_headers, and the
-    owner they name (None when they name none). Those headers are Prefixwise's, so the provider is not sent them."""
+    """The call's arguments without the X-Prefixwise-Team, -Org, -Project and -Tag headers in its extra_headers,
+    and the labels they name (None when they name none). Those headers are Prefixwise's, so the provider
+    is not sent them."""
     headers = kwargs.get("extra_headers")
     if not isinstance(headers, dict):
         return kwargs, None
-    owner_headers = set(OWNER_HEADERS.values())
+    owner_headers = set(LABEL_HEADERS.values())
     found = {str(k).lower(): v for k, v in headers.items() if str(k).lower() in owner_headers}
     if not found:
         return kwargs, None
     rest = {k: v for k, v in headers.items() if str(k).lower() not in owner_headers}
-    owner = {name: found.get(header) for name, header in OWNER_HEADERS.items()}
+    owner = {name: found.get(header) for name, header in LABEL_HEADERS.items()}
     return {**kwargs, "extra_headers": rest}, owner
 
 
@@ -629,6 +652,25 @@ class _ManagerTap(_Proxy):
                              exc[1] if len(exc) > 1 else None)
 
 
+def _error_event_type(exc: BaseException, call: "_Call") -> str | None:
+    """The type of the error event an SDK raised from a stream, or None. The SDKs raise it before any tap sees the
+    event, keeping its data as the exception's `body` (OpenAI: the error object; Anthropic: the whole event); it is
+    read as the proxy reads the event (proxy.stream_failure), so the failure gets the same name. An error without
+    such a body (a broken connection) has none: it stays `upstream_dropped`."""
+    from .proxy import StreamAccumulator
+
+    body = getattr(exc, "body", None)
+    if not isinstance(body, dict):
+        return None
+    event = body if body.get("type") == "error" and isinstance(body.get("error"), dict) else {"error": body}
+    acc = StreamAccumulator(call.provider, api=call.api)
+    try:
+        acc.feed_event(event)
+    except Exception:  # noqa: BLE001 - a body of another shape: no name from it
+        return None
+    return acc.error
+
+
 def _from_the_stream(exc) -> bool:
     """An error the SDK or its HTTP client raised (an error event mid-stream, a dropped connection),
     not one from the caller's own code in the `with` block, nor a cancellation."""
@@ -647,7 +689,7 @@ def _record_snapshot(call: _Call, stream, exc=None) -> None:
         if payload and payload.get("stop_reason"):
             call.record(payload)
         elif _from_the_stream(exc):
-            call.fail(502, "upstream_dropped")
+            call.fail(502, _error_event_type(exc, call) or "upstream_dropped")
         else:
             call.fail(499, "client_disconnected")
     except Exception:  # noqa: BLE001 - recording never breaks the caller's stream
