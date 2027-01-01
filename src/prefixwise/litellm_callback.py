@@ -92,7 +92,7 @@ from .bedrock import converse_request
 from .fingerprint import cache_markers
 from .gemini import base_model as gemini_base_model, field as gemini_field, is_gemini_body
 from .otel import provider_name
-from .records import owner_label, valid_edge
+from .records import PARAM_KEYS, owner_label, valid_edge
 from .sdk import Recorder
 
 try:  # subclass LiteLLM's base when it is installed; plain object otherwise (tests, import checks)
@@ -521,16 +521,26 @@ def _conversation(model, messages, kwargs) -> tuple | None:
 
 
 def _sent_body(value) -> dict | None:
-    """LiteLLM's `complete_input_dict`: a dict, or (Anthropic streams) the JSON it sent."""
-    if isinstance(value, dict):
-        return dict(value)
+    """LiteLLM's `complete_input_dict`: a dict, or (Anthropic streams) the JSON it sent, as it went on the wire."""
     if isinstance(value, (str, bytes)):
         try:
-            parsed = json.loads(value)
+            value = json.loads(value)
         except ValueError:
             return None
-        return parsed if isinstance(parsed, dict) else None
-    return None
+    return _on_the_wire(value) if isinstance(value, dict) else None
+
+
+def _on_the_wire(body: dict) -> dict:
+    """The body with its `extra_body` merged in, as the OpenAI and Anthropic SDKs send it (as `sdk._request_body`
+    does for wrap). LiteLLM keeps a call's extra_body nested in complete_input_dict, and on hosted_vllm moves the
+    engine's own fields there (chat_template_kwargs, mm_processor_kwargs, lora_path...) even when they were passed
+    at the top (LiteLLM 1.111.0, checked 2027-01-01): left nested, no change to them was ever compared."""
+    extra = body.get("extra_body")
+    if not isinstance(extra, dict):
+        return dict(body)
+    out = {k: v for k, v in body.items() if k != "extra_body"}
+    out.update(extra)
+    return out
 
 
 def _fetches_image(messages) -> bool:
@@ -928,10 +938,16 @@ class PrefixwiseCallback(_Base):
             messages = list(kwargs.get("messages") or [])
             tools = kwargs.get("tools") or (kwargs.get("optional_params") or {}).get("tools")
             # With no body sent in hand, the rest of what the chat body is rebuilt from (#370): the older
-            # `functions` list (tool blocks, as `tools`), and the tool choice in either name (compared params).
-            # LiteLLM keeps them at the top of kwargs and in optional_params (1.111.0).
-            chosen = {key: value for key in ("functions", "function_call", "tool_choice")
-                      if (value := kwargs.get(key) or (kwargs.get("optional_params") or {}).get(key)) is not None}
+            # `functions` list (tool blocks, as `tools`) and every compared parameter (records.PARAM_KEYS: the tool
+            # choice in either name, response_format, reasoning_effort...). LiteLLM keeps them at the top of kwargs
+            # and in optional_params (1.111.0), and an engine's own fields in optional_params' extra_body, which
+            # goes on the wire merged into the body (_on_the_wire).
+            optional = kwargs.get("optional_params") or {}
+            chosen = {key: value for key in ("functions", *PARAM_KEYS)
+                      if (value := kwargs.get(key) or optional.get(key)) is not None}
+            extra = optional.get("extra_body") or kwargs.get("extra_body")
+            if isinstance(extra, dict):
+                chosen.update(extra)
             latency = ended = None
             try:
                 latency = (end_time - start_time).total_seconds() * 1000

@@ -2582,3 +2582,78 @@ def test_a_change_to_functions_without_a_body_is_named(second, cause):
     c._record(_no_body_kwargs("a", functions=FUNCTIONS), _response(usage, model="gpt-5.6-terra"), None, None)
     c._record(_no_body_kwargs("b", **second), _response(usage, model="gpt-5.6-terra"), None, None)
     assert [r[4] for r in rows(c, 2)] == ["first_write", cause]
+
+
+# -- #370 follow-up: extra_body as it went on the wire, and every compared parameter without a body -----------
+# LiteLLM 1.111.0 (checked 2027-01-01, through a local OpenAI-compatible server): complete_input_dict keeps a call's
+# extra_body nested, while the OpenAI SDK sends its fields at the top of the body; on hosted_vllm LiteLLM puts the
+# engine's own fields there even when they were passed at the top. Without a body, optional_params holds the
+# compared parameters, and the engine's fields in its extra_body.
+def _thinking(on):
+    return {"chat_template_kwargs": {"enable_thinking": on}}
+
+
+@pytest.mark.parametrize("model,how", [("openai/gpt-4o", "extra_body"), ("hosted_vllm/qwen3", "extra_body"),
+                                       ("hosted_vllm/qwen3", "top")])
+def test_an_engine_field_sent_in_extra_body_is_compared(base, cb, model, how):
+    msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "hi"}]
+    sid = f"ctk-{model}-{how}"
+    kw = (lambda on: {"extra_body": _thinking(on)}) if how == "extra_body" else _thinking
+    call(base, model, msgs, litellm_session_id=sid, **kw(True))
+    call(base, model, msgs + [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "go"}],
+         litellm_session_id=sid, **kw(False))
+    assert [r[4] for r in rows(cb, 2)] == ["first_write", "param_rendered"]  # was routing_miss: never compared
+
+
+def test_the_same_engine_field_every_turn_changes_nothing(base, cb):
+    msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "hi"}]
+    call(base, "hosted_vllm/qwen3", msgs, litellm_session_id="ctk-same", extra_body=_thinking(False))
+    call(base, "hosted_vllm/qwen3", msgs + [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "go"}],
+         litellm_session_id="ctk-same", extra_body=_thinking(False))
+    assert [r[4] for r in rows(cb, 2)] == ["first_write", "none"]
+
+
+def test_extra_body_is_merged_into_the_body_sent():
+    from prefixwise.litellm_callback import _sent_body
+
+    sent = {"model": "qwen3", "messages": [], "tool_choice": "auto",
+            "extra_body": {"chat_template_kwargs": {"enable_thinking": False}, "tool_choice": "none"}}
+    assert _sent_body(sent) == {"model": "qwen3", "messages": [], "tool_choice": "none",  # as the SDK: extra wins
+                                "chat_template_kwargs": {"enable_thinking": False}}
+    assert _sent_body(json.dumps(sent)) == _sent_body(sent)
+    assert _sent_body({"model": "m", "extra_body": None}) == {"model": "m", "extra_body": None}  # not a dict: as sent
+    assert "extra_body" in sent  # the caller's dict is not changed
+
+
+def test_the_no_body_fallback_keeps_every_compared_parameter():
+    spy = _Spy()
+    c = PrefixwiseCallback(recorder=spy)
+    kw = _no_body_kwargs("a", response_format={"type": "json_object"}, reasoning_effort="low")
+    kw["optional_params"]["extra_body"] = {**_thinking(False), "mm_processor_kwargs": {"max_pixels": 1024}}
+    c._record(kw, _response({"prompt_tokens": 2000, "completion_tokens": 1}, model="gpt-5.6-terra"), None, None)
+    [(_, body, _, _)] = spy.calls
+    assert body["response_format"] == {"type": "json_object"} and body["reasoning_effort"] == "low"
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["mm_processor_kwargs"] == {"max_pixels": 1024}
+    assert "extra_body" not in body and "optional_params" not in body
+
+
+@pytest.mark.parametrize("first,second", [
+    ({"response_format": {"type": "text"}}, {"response_format": {"type": "json_object"}}),
+    ({"reasoning_effort": "low"}, {"reasoning_effort": "high"}),
+    ({"extra_body": _thinking(True)}, {"extra_body": _thinking(False)}),
+], ids=["response_format", "reasoning_effort", "extra_body"])
+def test_a_changed_parameter_without_a_body_is_named(first, second):
+    def kwargs(call, params):
+        params = dict(params)
+        extra = params.pop("extra_body", None)
+        kw = _no_body_kwargs(call, top=False, **params)
+        if extra is not None:
+            kw["optional_params"]["extra_body"] = extra
+        return kw
+
+    c = PrefixwiseCallback(recorder=Recorder(":memory:"))
+    usage = {"prompt_tokens": 2000, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 0}}
+    c._record(kwargs("a", first), _response(usage, model="gpt-5.6-terra"), None, None)
+    c._record(kwargs("b", second), _response(usage, model="gpt-5.6-terra"), None, None)
+    assert [r[4] for r in rows(c, 2)] == ["first_write", "param_rendered"]

@@ -2,9 +2,15 @@
 
 ## Unreleased
 
+**Before you upgrade:**
+
+- **Verdicts that change:** through the LiteLLM callback, a change to a self-hosted engine's own request fields (`chat_template_kwargs` such as Qwen3's `enable_thinking`, `mm_processor_kwargs`, `lora_path`, `documents`, `continue_final_message`, `extra_key`) is now `param_rendered`, where it read as whatever else the turn showed (`routing_miss` on a miss with equal blocks). A `cache_salt` sent in `extra_body` now keeps two salts' prefixes apart, as it does through `serve`.
+
 **Fixed:**
 
-- **The LiteLLM callback keeps `functions`, `function_call` and `tool_choice` when LiteLLM passed on no body** (#370). With no `complete_input_dict` (and no stream body kept), the callback rebuilds the chat body from the call's arguments, and took only `messages` and `tools`. A call using the older `functions` list was recorded with no tool blocks and no tool choice, so a changed function list or tool choice read as a change elsewhere, or as none. They are now taken from the call's arguments, or from `optional_params`, where LiteLLM 1.111.0 keeps them too. **Verdicts that change**, on that path only: a changed `functions` list is `tool_catalog_change` (or `tool_reserialize`), and a changed `function_call` or `tool_choice` is `param_rendered`, as with the body in hand.
+- **The LiteLLM callback reads `extra_body` as it went on the wire** (#370). LiteLLM keeps a call's `extra_body` nested in the body it passes a callback (`complete_input_dict`), while the OpenAI SDK sends its fields at the top of the request; on `hosted_vllm/` LiteLLM puts the engine's own fields there even when they were passed at the top (LiteLLM 1.111.0). Left nested, none of them was compared: turning Qwen3's thinking off between two turns read as `routing_miss`. The callback now merges `extra_body` into the body, as `wrap` already does for the SDK.
+
+- **The LiteLLM callback keeps `functions` and every compared parameter when LiteLLM passed on no body** (#370). With no `complete_input_dict` (and no stream body kept), the callback rebuilds the chat body from the call's arguments, and took only `messages` and `tools`. A call using the older `functions` list was recorded with no tool blocks and no tool choice, so a changed function list or tool choice read as a change elsewhere, or as none, and so did every other compared parameter (`response_format`, `reasoning_effort` and the rest). They are now taken from the call's arguments, or from `optional_params`, where LiteLLM 1.111.0 keeps them too, with the engine's own fields from its `extra_body`. **Verdicts that change**, on that path only: a changed `functions` list is `tool_catalog_change` (or `tool_reserialize`), and a changed parameter is `param_rendered`, as with the body in hand.
 
 ## 0.20.1: 2027-01-01
 
