@@ -19,8 +19,8 @@ process as `rust`): each edge remembers the first session's write, so both rows 
 It passes when, for each session, every turn's ledger row has the cause the scenario is built to produce
 (EXPECTED), the three sessions' rows are the same (cause, legitimacy, token counts, avoidable tokens and cost, error,
 status), and the records the two edges sent for the same turn are the same, field by field, apart from what names
-the session, the request and the edge, the clock, and segment digests (keyed with a salt each process makes for
-itself).
+the session, the request and the edge, the clock (a time to first token is compared as present or not), and segment
+digests (keyed with a salt each process makes for itself).
 """
 
 from __future__ import annotations
@@ -274,6 +274,9 @@ def comparable(record: dict) -> dict:
     for b in r["blocks"]:
         # (segment digests are keyed with a salt each process makes for itself: never comparable across edges)
         b["volatile"] = [v for v in b["volatile"] if not v.startswith(("edge:", "segments:"))]
+        # (a streamed answer's time to its first bytes is the clock, like latency_ms: whether it is there, not its
+        # milliseconds, which differ by one between two edges timing the same stream)
+        b["volatile"] = ["ttft:" if v.startswith("ttft:") else v for v in b["volatile"]]
     return r
 
 
