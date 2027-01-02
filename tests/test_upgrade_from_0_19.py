@@ -439,10 +439,12 @@ def test_schema_15_upgrade_preserves_rows_tokens_costs_causes_and_migrates_in_pl
             k: (
                 [{wk: wv for wk, wv in w.items() if wk not in ("example", "requests_avoidable", "requests_avoidable_priced")}
                  for w in v]
-                if k == "waste" else v
+                if k == "waste" else
+                [{ek: ev for ek, ev in e.items() if ek != "ended_by"} for e in v]  # new in #429
+                if k == "history_edits" else v
             )
             for k, v in rep["findings"].items()
-            if k not in ("first", "covers", "cached_count_missing", "impossible_counts")
+            if k not in ("first", "covers", "cached_count_missing", "impossible_counts", "edit_batching")
         },
     }
     before_json = tmp_path / "report-0.19.0.json"
@@ -678,13 +680,15 @@ def test_end_to_end_upgrade_from_real_0_19_0_to_next(tmp_path):
     assert rep_next["ttft"] == {}
 
     f0, f1 = rep_019["findings"], rep_next["findings"]
-    assert set(f1) - set(f0) == {"cached_count_missing", "covers", "first", "impossible_counts"}
+    assert set(f1) - set(f0) == {"cached_count_missing", "covers", "edit_batching", "first", "impossible_counts"}
     assert set(f0) - set(f1) == set()
     for k in f0:
         if k == "waste":
             for w0, w1 in zip(f0["waste"], f1["waste"]):
                 assert {wk: wv for wk, wv in w1.items()
                         if wk not in ("example", "requests_avoidable", "requests_avoidable_priced")} == w0
+        elif k == "history_edits":  # each edit gains ended_by (#429)
+            assert [{ek: ev for ek, ev in e.items() if ek != "ended_by"} for e in f1[k]] == f0[k]
         else:
             assert f1[k] == f0[k], f"unexpected findings diff on {k!r}"
 

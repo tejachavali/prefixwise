@@ -658,6 +658,14 @@ The tier is in the evidence text; it is not a separate field.
   shorten the prompt has nothing to pay it back ("no shrink"); a row with no session id has no later
   turns known to be its own ("unknown"). Known limits: another conversation of the session on the same
   model (a subagent) counts as a later turn; the turns are counted, not the tokens each would have read.
+  - **Edits too close together** (#429). The break-even is the rule of "Mark Now, Sweep Later"
+    (arXiv:2612.28038): with `k` the write rate over the read rate, `A` the tokens rewritten and `g` the
+    tokens removed, an edit pays back after `(k - 1) * A / g` later turns. An edit whose account the next
+    history edit closed short of it (`ended_by` "edit") was overtaken. A session with 2 or more overtaken
+    edits on one model gets the advice to batch them (`edit_batching`): the count, and what those rebuilds
+    cost above a read less what each had saved, an estimate as they are. Closed by an expiry, an edit is
+    not counted: nothing sooner would have paid it back. Report only: Prefixwise never edits a
+    conversation.
 - **Avoidable dollars**: those tokens at the difference between the rate actually paid for them and
   the cache-read rate, from a dated price table (the input rate when the request's usage does not say
   what was paid). With no usage on the previous turn, nothing is avoidable: how much was reusable is

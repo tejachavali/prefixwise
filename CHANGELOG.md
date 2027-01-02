@@ -6,6 +6,10 @@
 
 - **Verdicts that change:** through the LiteLLM callback, a change to a self-hosted engine's own request fields (`chat_template_kwargs` such as Qwen3's `enable_thinking`, `mm_processor_kwargs`, `lora_path`, `documents`, `continue_final_message`, `extra_key`) is now `param_rendered`, where it read as whatever else the turn showed (`routing_miss` on a miss with equal blocks). A `cache_salt` sent in `extra_body` now keeps two salts' prefixes apart, as it does through `serve`.
 
+**New:**
+
+- **History edits too close together** (#429). When an agent clears or shortens old tool results so often that the next edit rebuilds the cache before the last one has paid back, `prefixwise report` now says so for each session, with the count and what those rebuilds cost and did not get back, and advises batching the edits. `report --json` lists them under `edit_batching`, and each `history_edits` entry gains `ended_by` (what closed its account: the next edit, an expiry, or not yet). The break-even it builds on (`break_even_turns`, priced at the write rate, from block sizes and labelled an estimate) was already there. Verdicts, causes and avoidable tokens are unchanged.
+
 **Fixed:**
 
 - **The LiteLLM callback reads `extra_body` as it went on the wire** (#370). LiteLLM keeps a call's `extra_body` nested in the body it passes a callback (`complete_input_dict`), while the OpenAI SDK sends its fields at the top of the request; on `hosted_vllm/` LiteLLM puts the engine's own fields there even when they were passed at the top (LiteLLM 1.111.0). Left nested, none of them was compared: turning Qwen3's thinking off between two turns read as `routing_miss`. The callback now merges `extra_body` into the body, as `wrap` already does for the SDK.

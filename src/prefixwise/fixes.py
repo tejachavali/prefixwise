@@ -320,6 +320,12 @@ FINDING_ADVICE: dict[str, dict] = {
                "message at the beginning of input. Those models append top-level instructions after input and "
                "bill them uncached on every request, even on a cache hit; keep top-level instructions for "
                "guidance that changes per request."},
+    "edit_batching": {
+        "toggle": None,
+        "fix": "Batch the edits: leave stale tool results in place and remove them together, once what they "
+               "cost in cache reads since the last edit reaches what one rebuild costs above a read. Each edit "
+               "then pays for itself before the next one rebuilds the cache again (the break-even above).",
+    },
     "rebuild_overhang": {
         "toggle": None,
         "fix": "Put a cache_control breakpoint just before the part that gets compacted, and keep it there on "

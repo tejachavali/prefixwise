@@ -478,3 +478,62 @@ def test_on_a_wasteful_edit_the_rebuild_and_its_cost_never_exceed_the_avoidable_
     assert edit.cause == "tool_result_mutation" and edit.rebuild_basis == "estimate"
     assert 0 < edit.rebuild_tokens == edit.avoidable_tokens  # capped
     assert edit.rebuild_cost <= edit.avoidable_cost
+
+
+# Edits too close together (#429). Every edit below rewrites at $0.0012 above a read and saves $0.0005 on every
+# later turn that reads the cache: break-even after ceil(0.0012 / 0.0005) = 3 later turns. That is the paper's
+# (k - 1) * A / g, with k the write rate over the read rate, A the tokens rewritten and g the tokens removed.
+OFTEN = dict(EDIT, rebuild_cost=0.0012, compaction_saving_cost=0.0005)
+
+
+def lane(*causes, session="s", model=HAIKU, start=1):
+    return [(at, row(c, session_id=session, model=model, **(OFTEN if c == "tool_result_mutation" else {})))
+            for at, c in enumerate(causes, start=start)]
+
+
+def test_a_session_that_edits_every_other_turn_is_told_to_batch_with_the_count_and_the_cost():
+    """Edits on turns 2, 4 and 6, one read of the cache between them. The first two are each overtaken by the
+    next after 1 later turn: $0.0005 saved of $0.0012, so $0.0007 each, $0.0014 in all, not recovered. The
+    third is still within its cache's lifetime (pending), so it is not counted; once the cache has expired it
+    is "not paid back" by the expiry, not by an edit, and the count stays at 2."""
+    E = "tool_result_mutation"
+    led = ledger_of(*lane("none", E, "none", E, "none", E, "none"))
+    f = findings(led, until=100)
+    assert [(c["status"], c["ended_by"]) for c in f["history_edits"]] == [
+        ("not paid back", "edit"), ("not paid back", "edit"), ("pending", None)]
+    (b,) = f["edit_batching"]
+    assert (b["session"], b["model"], b["edits"], b["overtaken"], b["turns"]) == ("s", HAIKU, 3, 2, [2, 4])
+    assert b["unrecovered_usd"] == pytest.approx(0.0014)
+    assert b["labels"]["unrecovered_usd"] == "estimate"
+    text = render(f)
+    assert ("History edits too close together, s on claude-haiku-5-5: 2 of its 3 edits were rebuilt again by "
+            "the next edit before they paid back, about $0.0014 of rebuilds not recovered (an estimate).") in text
+    assert "Fix: Batch the edits" in text
+    later = findings(led, until=1000)
+    assert later["history_edits"][2]["ended_by"] == "expiry"
+    assert (later["edit_batching"][0]["overtaken"], later["edit_batching"][0]["unrecovered_usd"]) == (
+        2, pytest.approx(0.0014))
+
+
+def test_one_overtaken_edit_or_edits_spaced_past_break_even_get_no_batching_advice():
+    """One edit overtaken by the next is not a habit. Edits 3 reads apart reach break-even before the next
+    edit (3 x $0.0005 = $0.0015 >= $0.0012): paid back, nothing to batch."""
+    E = "tool_result_mutation"
+    once = findings(ledger_of(*lane("none", E, "none", E, "none")), until=100)
+    assert [c["ended_by"] for c in once["history_edits"]] == ["edit", None] and once["edit_batching"] == []
+    spaced = findings(ledger_of(*lane("none", E, "none", "none", "none", E, "none", "none", "none", E)), until=100)
+    assert [(c["status"], c["paid_back_after"]) for c in spaced["history_edits"]][:2] == [
+        ("paid back", 3), ("paid back", 3)]
+    assert spaced["edit_batching"] == [] and "too close together" not in render(spaced)
+
+
+def test_batching_is_counted_per_session_and_model_and_never_without_a_session():
+    """Two overtaken edits split across two models, or across two sessions, are one in each: no advice. Edits
+    with no session id have no later turns known to be their own, so they are never counted."""
+    E = "tool_result_mutation"
+    models = lane("none", E, "none", E, "none") + lane(E, "none", E, "none", model="claude-opus-5-5", start=10)
+    assert findings(ledger_of(*models), until=100)["edit_batching"] == []
+    sessions = lane("none", E, "none", E, "none") + lane(E, "none", E, session="t", start=10)
+    assert findings(ledger_of(*sessions), until=100)["edit_batching"] == []
+    alone = findings(ledger_of(*lane(E, "none", E, "none", E, "none", session=None)), until=100)
+    assert {c["ended_by"] for c in alone["history_edits"]} == {None} and alone["edit_batching"] == []

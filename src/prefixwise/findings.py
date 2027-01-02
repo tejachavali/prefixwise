@@ -406,7 +406,7 @@ def history_edits(ledger, since: float | None = None, until: float | None = None
         after = lanes[lane][at[lane] + 1:] if r["session_id"] is not None else []
         settled = settle(r, after, now, learned.get((r["provider"], r["model"])))
         if r["session_id"] is None and settled["status"] in ("paid back", "not paid back", "pending"):
-            settled = {**settled, "status": UNKNOWN, "paid_back_after": None}
+            settled = {**settled, "status": UNKNOWN, "paid_back_after": None, "ended_by": None}
         free = r["cause"] == "ttl_expired"
         visible = r["rebuild_overhang_tokens"] is not None and not free
         litellm = r["cache_markers_from"] == "litellm"
@@ -420,6 +420,36 @@ def history_edits(ledger, since: float | None = None, until: float | None = None
                     "fix": (fix + (FINDING_ADVICE["rebuild_overhang"]["litellm"] if litellm else ""))
                     if visible else None})
     return out
+
+
+BATCH_FROM = 2  # overtaken edits in one session, on one model, before the report says to batch them
+
+
+def edit_batching(edits: list[dict]) -> list[dict]:
+    """Sessions that edit their history too often (#429), from `history_edits`: per session and model, the
+    edits that were overtaken (rebuilt again by the next history edit before they had paid back: settled
+    "not paid back" with `ended_by` "edit"), listed once a session has `BATCH_FROM` of them. Each gives the
+    edits made there, how many were overtaken, and `unrecovered_usd`: what those rebuilds cost above a read
+    and did not get back (each one's premium less what it had saved). An estimate, as the premiums and
+    savings are. Gathering the removals and making them once, after the stale results have cost about one
+    rebuild in reads, pays each rebuild back before the next (the LazySweep rule, arXiv:2612.28038).
+    Report only: Prefixwise never edits a conversation. Biggest first."""
+    lanes: dict = {}
+    for c in edits:
+        if c["session"] is not None:
+            lanes.setdefault((c["session"], c["model"]), []).append(c)
+    out = []
+    for (session, model), lane in lanes.items():
+        over = [c for c in lane if c["status"] == "not paid back" and c.get("ended_by") == "edit"
+                and c["premium_usd"] is not None]
+        if len(over) < BATCH_FROM:
+            continue
+        lost = sum(max(0.0, c["premium_usd"] - (c["saved_usd"] or 0.0)) for c in over)
+        out.append({"session": session, "model": model, "edits": len(lane), "overtaken": len(over),
+                    "unrecovered_usd": round(lost, 8), "turns": [c["turn"] for c in over],
+                    "labels": {"unrecovered_usd": "estimate", "edits": "measured", "overtaken": "estimate"},
+                    "fix": FINDING_ADVICE["edit_batching"]["fix"]})
+    return sorted(out, key=lambda b: (-b["unrecovered_usd"], -b["overtaken"], str(b["session"]), b["model"]))
 
 
 _AZURE_PRICED = re.compile(r"^azure/(?:global|us|eu|apac)/")
@@ -638,7 +668,8 @@ def findings(ledger, since: float | None = None, until: float | None = None,
             "ttl": ttl_advice(ledger, prices=table, **window),
             "unread_writes": unread_writes(ledger, **window),
             "instructions_uncached": instructions_uncached(ledger, **window),
-            "history_edits": history_edits(ledger, **window),
+            "history_edits": (edits := history_edits(ledger, **window)),
+            "edit_batching": edit_batching(edits),
             "expiry_waits": expiry_waits(ledger, **window),
             "unpriced_models": sorted(unpriced), "approximate_prices": sorted(approximate),
             "expired_prices": sorted(expired),  # (model, valid_until) of the rows whose rate has ended
@@ -1223,6 +1254,15 @@ f"{n:,} request{'' if n == 1 else 's'} on {m} (recorded before the table of {sin
             lines.append(f"{head}{cost}: {verdict}")
         if len(shrunk) > 5:
             lines.append(f"  ... and {len(shrunk) - 5} more (prefixwise report --json)")
+    batching = f.get("edit_batching") or []
+    for b in batching[:5]:
+        lines.append(f"History edits too close together, {b['session']} on {b['model']}: {b['overtaken']} of its "
+                     f"{b['edits']} edits were rebuilt again by the next edit before they paid back, about "
+                     f"{_usd(b['unrecovered_usd'])} of rebuilds not recovered (an estimate).")
+    if batching:
+        if len(batching) > 5:
+            lines.append(f"  ... and {len(batching) - 5} more sessions (prefixwise report --json)")
+        lines.append(f"  Fix: {batching[0]['fix']}")
     for t in f.get("ttl") or []:
         n = t["misses"]
         head = (f"{n} {t['model']} request{'s' if n != 1 else ''} missed because the 5-minute cache had expired, "
