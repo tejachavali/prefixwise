@@ -34,7 +34,7 @@ Hashes are stored, never raw prompts, by default. (The one exception, added afte
 
 ### 3. Classifier: 19 causes, one per miss, legitimacy separate
 
-First divergence in prefix order wins; the rest are recorded as secondary. UNKNOWN when evidence is absent, never a guess. Legitimacy is a separate column: a legitimate change still costs tokens, but it is not waste.
+First divergence in prefix order wins; a later change in the same request is not checked. Secondary causes hold a change the cache's own figures showed cost nothing (the entry had expired, the request was too short to cache, the cache served the whole reusable prefix), plus three notes: a changed parameter that renders into the prompt (`param_rendered`), a changed user block (`history_edit`) and a misplaced breakpoint (`breakpoint_misplaced`). UNKNOWN when evidence is absent, never a guess. Legitimacy is a separate column: a legitimate change still costs tokens, but it is not waste.
 
 `FIRST_WRITE`, `MODEL_SWITCH`, `VOLATILE_SYSTEM`, `SYSTEM_EDIT`, `TOOL_RESERIALIZE`, `TOOL_CATALOG_CHANGE`, `COMPACTION_REWRITE`, `HISTORY_EDIT`, `TOOL_RESULT_MUTATION`, `FORK_BOUNDARY`, `PARAM_RENDERED`, `BELOW_MIN_PREFIX`, `BREAKPOINT_MISPLACED`, `TTL_EXPIRED`, `EVICTED`, `ROUTING_MISS`, `RETRY_REPLAY`, `NONE`, `UNKNOWN`
 

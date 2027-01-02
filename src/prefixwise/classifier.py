@@ -15,8 +15,13 @@ Provider order (verified, not assumed, except where said):
   verified: an assumption until the probe (#170) measures it, kept in
   one place (prefixwise.gemini.PREFIX_ORDER).
 
-Rules run in v2 order; the first that fires wins, the rest are recorded
-as secondary. Provider native reasons (Anthropic 6, OpenAI 9) map onto
+Rules run in v2 order; the first that fires wins. The first part of the
+prompt that changed names the miss, and a later change in the same request
+is not checked. `secondary` holds a change the response's figures showed
+cost nothing (an expired entry, a request too short to cache, a hit on the
+whole reusable prefix) and three notes: PARAM_RENDERED, HISTORY_EDIT from
+a changed user block, and BREAKPOINT_MISPLACED. Callers rely on that
+meaning (compaction.rebuild_for_turn, _stable_uncached_tail). Provider native reasons (Anthropic 6, OpenAI 9) map onto
 this taxonomy in diagnostics.py; they are a partial agreement signal,
 not ground truth: providers report the earliest divergence only, in a
 coarse taxonomy, and neither names TTL expiry, routing, or eviction.
