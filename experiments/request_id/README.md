@@ -91,7 +91,32 @@ run with identical inputs and settings. Check for 12,672 unique completed
 requests, 1,584 cold first turns with zero cached tokens and 6,336 pairs.
 Verify client TTFT, engine TTFT, queue time and cached tokens on every call.
 
-`summary.json` pools the pairs for each turn and for turns 2–8. For the
-[trajectory breakdown](runs/2027-01-02-a10.md#results-by-trajectory),
-use `pairs.csv` locally. Group turns 2–8 by ID and policy, verify 28 pairs
-per group and apply the paired formulas in the report before taking medians.
+If a request fails, the client exits nonzero and reports how many turn pairs
+are missing or invalid and how many pairs are unusable after group checks.
+One failed turn invalidates the entire eight-turn comparison because later
+turns depend on the cache history. Inspect `calls.csv` and resume using the
+same command. A failed run does not write new aggregate files.
+
+`summary.json` pools the pairs for each turn and for turns 2–8.
+`trajectories.csv` contains one numeric row per trajectory, numbered from
+1 in sample order, with both ID policies side by side. Each metric is the
+median of 28 follow-up pairs (turns 2–8 across four repetitions). Compute
+the percentage saved on each pair before taking the median.
+
+To verify the [reported result](runs/2027-01-02-a10.md#results-by-trajectory)
+from the [published table](runs/2027-01-02-a10-trajectories.csv), run this
+from the experiment directory. No model or GPU is needed.
+
+```sh
+python - <<'PY'
+import csv
+from statistics import median
+
+with open('runs/2027-01-02-a10-trajectories.csv', newline='') as f:
+    rows = list(csv.DictReader(f))
+assert [int(r['trajectory']) for r in rows] == list(range(1, 100))
+for policy in ('changing', 'fixed'):
+    gains = [float(r[f'{policy}_ttft_gain_pct']) for r in rows]
+    print(f'{policy}: {median(gains):.2f}%')
+PY
+```

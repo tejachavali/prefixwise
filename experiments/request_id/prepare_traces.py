@@ -113,7 +113,8 @@ def pilot_rows(count, offset, revision):
         ) as response:
             if response.headers.get("x-revision") != revision:
                 raise SystemExit(
-                    "Dataset revision mismatch. Check the pinned shard in TRACES.md."
+                    "Dataset revision mismatch. See experiments/request_id/README.md "
+                    "for the pinned inputs."
                 )
             items = json.load(response)["rows"]
         if [item["row_idx"] for item in items] != list(range(start, start + size)):

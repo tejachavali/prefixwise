@@ -1,10 +1,6 @@
 import json
 import sys
 
-sys.path.insert(0, '/swe')
-
-from transformers import AutoTokenizer
-
 from prepare_traces import conversation, encode
 from protocol import lcp, render
 
@@ -31,6 +27,8 @@ def lengths(per):
 
 
 def main():
+    from transformers import AutoTokenizer
+
     tok = AutoTokenizer.from_pretrained(sys.argv[1])
     recs = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
 

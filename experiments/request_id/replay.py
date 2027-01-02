@@ -1,18 +1,20 @@
 import argparse
 import csv
 import json
+import math
 import os
 import re
 import statistics
 import tempfile
 import time
 import urllib.request
-
-from transformers import AutoTokenizer
+from collections import Counter
+from itertools import product
 
 import protocol
 
 MODEL = 'qwen3-4b'
+POLICIES = ('changing', 'fixed')
 
 
 def post_json(base, path, payload, timeout=600):
@@ -117,19 +119,20 @@ def group_key(rec):
     return (rec['id'], rec['policy'], rec['rep'], rec['layout'])
 
 
+def valid_call(rec):
+    ttft = rec.get('ttft_ms')
+    cached = rec.get('cached_tokens')
+    return (rec.get('status') == 'COMPLETE' and rec.get('live') is True
+            and type(ttft) in (int, float) and math.isfinite(ttft) and ttft > 0
+            and type(cached) is int and cached >= 0
+            and (rec['round'] != 1 or cached == 0))
+
+
 def group_complete(grows):
     if len(grows) != protocol.CALLS:
         return False
-    by_round = {}
-    for rec in grows:
-        if rec['status'] != 'COMPLETE':
-            return False
-        if rec.get('live') is not True:
-            return False
-        by_round[rec['round']] = rec
-    if sorted(by_round) != list(range(1, protocol.CALLS + 1)):
-        return False
-    return by_round[1].get('cached_tokens') == 0
+    return (all(valid_call(rec) for rec in grows)
+            and sorted(rec['round'] for rec in grows) == list(range(1, protocol.CALLS + 1)))
 
 
 def _incomplete_object(error):
@@ -246,16 +249,22 @@ def main():
     if args.reps < 1:
         ap.error('--reps must be a positive integer')
 
+    with open(args.sample) as fh:
+        records = [json.loads(line) for line in fh if line.strip()]
+    ids = [r['id'] for r in records]
+    if not ids or len(set(ids)) != len(ids):
+        ap.error('--sample must contain nonempty, unique trajectories')
+
+    from transformers import AutoTokenizer
+
     os.makedirs(args.outdir, exist_ok=True)
     check_model(args.base_url)
     records_path = os.path.join(args.outdir, 'records.jsonl')
     done = load_done(records_path)
     tok = AutoTokenizer.from_pretrained(args.tokenizer)
-    with open(args.sample) as fh:
-        records = [json.loads(line) for line in fh if line.strip()]
     rendered = {}
     for serial, rec in enumerate(records, start=1):
-        for policy in ('changing', 'fixed'):
+        for policy in POLICIES:
             rendered[(rec['id'], policy)] = protocol.render(
                 tok, rec, serial, policy)
 
@@ -268,7 +277,7 @@ def main():
     print('warmup cold/hot check passed')
 
     with open(records_path, 'a') as out:
-        for policy in ('changing', 'fixed'):
+        for policy in POLICIES:
             for rep in range(1, args.reps + 1):
                 for rec in records:
                     for layout in ('A', 'B') if rep % 2 == 1 else ('B', 'A'):
@@ -299,11 +308,41 @@ def main():
                                 row['error'] = str(exc)[:300]
                             out.write(json.dumps(row, ensure_ascii=False) + '\n')
                             out.flush()
-    summarize(records_path, args.outdir)
+    try:
+        summarize(records_path, args.outdir, ids=ids, reps=args.reps)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     print('done')
 
 
-def summarize(records_path, outdir):
+def _write_trajectories(outdir, ids, pairs):
+    # Use only the sample ordinal and numeric medians. Never export trace IDs.
+    follow = {}
+    for p in pairs:
+        if p['round'] > 1:
+            follow.setdefault((p['id'], p['policy']), []).append(p)
+    header = ['trajectory']
+    for policy in POLICIES:
+        header.extend([f'{policy}_ttft_saved_ms', f'{policy}_ttft_gain_pct',
+                       f'{policy}_cached_gain_tokens'])
+    with open(os.path.join(outdir, 'trajectories.csv'), 'w', newline='') as fh:
+        writer = csv.writer(fh, lineterminator='\n')
+        writer.writerow(header)
+        for ordinal, tid in enumerate(ids, 1):
+            row = [ordinal]
+            for policy in POLICIES:
+                group = follow[tid, policy]
+                row.extend([
+                    statistics.median(p['ttft_diff_a_minus_b_ms'] for p in group),
+                    statistics.median(100 * p['ttft_diff_a_minus_b_ms'] / p['ttft_a_ms']
+                                      for p in group),
+                    statistics.median(p['cached_diff_b_minus_a'] for p in group),
+                ])
+            writer.writerow(row)
+
+
+def summarize(records_path, outdir, *, ids=None, reps=None):
+    """The CLI passes the full plan so even wholly absent groups are detected."""
     rows = []
     with open(records_path) as fh:
         for line in fh:
@@ -322,25 +361,40 @@ def summarize(records_path, outdir):
     by_group = {}
     for r in rows:
         by_group.setdefault(group_key(r), []).append(r)
-    good_groups = set()
-    for key, grows in by_group.items():
-        if all(rec.get('live') for rec in grows) and group_complete(grows):
-            good_groups.add(key)
+    if ids is None:
+        ids = list(dict.fromkeys(r['id'] for r in rows))
+    if reps is None:
+        reps = max((r['rep'] for r in rows), default=0)
+    if not ids or len(set(ids)) != len(ids) or reps < 1:
+        raise ValueError('Expected unique trajectories and at least one repetition')
+
+    planned = set(product(ids, POLICIES, range(1, reps + 1)))
+    unexpected = {key for key in by_group
+                  if key[:3] not in planned or key[3] not in ('A', 'B')}
+    complete = {key for key in planned
+                if all(group_complete(by_group.get((*key, layout), [])) for layout in 'AB')}
+    if complete != planned or unexpected:
+        # One failed call invalidates all eight pairs in a warm-cache sequence.
+        missing = 0
+        for key in planned - complete:
+            counts = [Counter(r['round'] for r in by_group.get((*key, layout), [])
+                              if valid_call(r)) for layout in 'AB']
+            missing += sum(any(c[turn] != 1 for c in counts)
+                           for turn in range(1, protocol.CALLS + 1))
+        expected = len(planned) * protocol.CALLS
+        usable = len(complete) * protocol.CALLS
+        raise ValueError(
+            f'Incomplete replay: {expected - usable} of {expected} pairs missing '
+            f'after group checks ({missing} missing or invalid turn pairs, '
+            f'{len(unexpected)} unexpected groups). Check calls.csv and the run settings.')
+
     grouped = {}
     for r in rows:
-        if r['status'] != 'COMPLETE' or not r.get('live'):
-            continue
-        if group_key(r) not in good_groups:
-            continue
         key = (r['id'], r['policy'], r['rep'], r['round'])
         grouped.setdefault(key, {})[r['layout']] = r
     pairs = []
     for (tid, policy, rep, rnd), both in sorted(grouped.items()):
-        if 'A' not in both or 'B' not in both:
-            continue
         a, b = both['A'], both['B']
-        if a['cached_tokens'] is None or b['cached_tokens'] is None:
-            continue
         pairs.append({
             'id': tid, 'policy': policy, 'rep': rep, 'round': rnd,
             'cached_a': a['cached_tokens'], 'cached_b': b['cached_tokens'],
@@ -349,12 +403,12 @@ def summarize(records_path, outdir):
             'ttft_diff_a_minus_b_ms': a['ttft_ms'] - b['ttft_ms'],
         })
     with open(os.path.join(outdir, 'pairs.csv'), 'w', newline='') as fh:
-        w = csv.DictWriter(fh, fieldnames=list(pairs[0].keys()) if pairs else
-                           ['id', 'policy', 'rep', 'round'])
+        w = csv.DictWriter(fh, fieldnames=list(pairs[0]))
         w.writeheader()
         w.writerows(pairs)
+    _write_trajectories(outdir, ids, pairs)
     summary = {}
-    for policy in ('changing', 'fixed'):
+    for policy in POLICIES:
         summary[policy] = {}
         for rnd in range(1, protocol.CALLS + 1):
             sel = [p for p in pairs if p['policy'] == policy and p['round'] == rnd]
