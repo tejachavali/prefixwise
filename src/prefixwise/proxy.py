@@ -3883,7 +3883,8 @@ def make_handler(proxy: PrefixwiseProxy):
                 if path == api.PREFIX + "/ingest" and getattr(proxy.collector, "remote", False):
                     return self._json(404, _error(404, "this is an edge, not a collector: records go to "
                                                       f"{proxy.collector.url}; POST there"))  # before reading the body
-                if path != api.PREFIX + "/ingest" and path != api.PREFIX + "/explain" and self._no_ledger_here():
+                if (path not in (api.PREFIX + "/ingest", api.PREFIX + "/explain", api.PREFIX + "/diagnose")
+                        and self._no_ledger_here()):
                     return
                 try:
                     return self._json(*api.post(proxy, path, self._read_json(), org=self._org))

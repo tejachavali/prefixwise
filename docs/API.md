@@ -94,6 +94,22 @@ Use a single name matching `[a-z][a-z0-9-]{0,62}`. Invalid names and query param
 There is no file path or GPU CSV option. A disabled registry or missing app returns 404. An unreadable,
 incomplete or malformed export returns 422. Discovery checks the layout, not the contents.
 
+### `GET /api/v1/apps/{app}/diagnose`
+
+Diagnose one registered export: the JSON object from `prefixwise diagnose --app NAME --json`, with the
+same credential and rules as `observe` above (an enabled registry, an unbound `read` or `admin` key, one
+valid name, no query parameters). `review` is the cache review (its `status`, the requests read and
+judged, ranked findings and notes), and `findings` the agent patterns with what to test next; the rest
+is as in `observe`. Tool names are never shown (the CLI's `--show-tool-names` has no HTTP form), and there
+is no GPU CSV option. The app is not run, and nothing is written to the registry or the ledger.
+
+```python
+report = client.diagnose("checkout")
+print(report["review"]["status"], [f["what"] for f in report["findings"]])
+```
+
+To diagnose a trace that is not registered, send it: [`POST /api/v1/diagnose`](#post-apiv1diagnose).
+
 ### `GET /api/v1/metrics`
 The catalog: every metric's `name`, `unit`, `kind` (sum, ratio, percentile, task) and
 `description`, plus the `dimensions` you can group by and the `filters` you can apply.
@@ -232,6 +248,21 @@ A gateway's copies of its calls, sent after each response (`prefixwise.intake`; 
 `{"previous": <request body>, "current": <request body>, "current_usage": {...}?}`: why would
 (or did) the cache miss between two requests? The same classifier as the proxy, offline.
 
+### `POST /api/v1/diagnose`
+`{"trace": "<export>"}`: diagnose one export you already hold, sent as text in the body: one OTLP JSON
+document, or JSONL of spans or ledger rows. The answer is the JSON object from
+`prefixwise diagnose FILE --json` for the same bytes (`app` is `"file"`). Only `trace` is accepted, never
+a path, a name or an option (400 otherwise). The trace is read in memory within the offline reader's
+limits and not kept: over 8 MiB is a 413, and input that is not one finished export of one scope, or has
+too many records, a 422 with a fixed message that names no path and repeats nothing of the trace. Tool
+names are never shown. It needs no registry and no ledger here, and the `read` scope; a key bound to an
+org may use it, since the answer holds only what it sent.
+
+```python
+from pathlib import Path
+report = client.diagnose_trace(Path("trace.jsonl").read_text())
+```
+
 ### `POST /api/v1/check/scenario`
 `{"name": "<scenario>"}`: under `prefixwise check` only (404 otherwise), names the scenario that
 requests without a session id of their own are recorded under from now on. The bundled pytest plugin
@@ -299,8 +330,10 @@ to the provider may not hold a backslash (raw or `%5C`), an encoded slash (`%2F`
 | `GET /api/v1/findings` | read | refuse |
 | `GET /api/v1/apps` | read | refuse |
 | `GET /api/v1/apps/{id}/observe` | read | refuse |
+| `GET /api/v1/apps/{id}/diagnose` | read | refuse |
 | `GET /api/v1/*` | read | refuse |
 | `POST /api/v1/explain` | read | none |
+| `POST /api/v1/diagnose` | read | none |
 | `POST /api/v1/ingest` | ingest | bind |
 | `POST /api/v1/copies` | ingest | bind |
 | `POST /api/v1/tasks` | ingest | refuse |

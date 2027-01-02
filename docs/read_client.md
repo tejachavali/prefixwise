@@ -47,7 +47,8 @@ use `help(Client.requests)` to inspect a signature.
 | `prices()` | `/prices` | `as_of`, `sources`, `models` |
 
 The existing `discover()` and `observe(app)` read [registered trace exports](API.md#get-apiv1apps),
-not the live ledger.
+not the live ledger, and so does `diagnose(app)`. `diagnose_trace(text)` diagnoses an export you hold
+([`POST /api/v1/diagnose`](API.md#post-apiv1diagnose)): the server reads it in memory and keeps nothing.
 
 - `summary`, `breakdown`, `timeseries`, `requests` and `findings` take `since` (inclusive) and
   `until` (exclusive): Unix seconds or a duration back from the server's current time (`30m`, `24h`,

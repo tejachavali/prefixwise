@@ -219,8 +219,10 @@ ROUTES: tuple[tuple[str, str, str | None, str], ...] = (
     ("GET", API + "/findings", "read", "refuse"),
     ("GET", API + "/apps", "read", "refuse"),
     ("GET", API + "/apps/{id}/observe", "read", "refuse"),
+    ("GET", API + "/apps/{id}/diagnose", "read", "refuse"),
     ("GET", API + "/*", "read", "refuse"),
     ("POST", API + "/explain", "read", "none"),
+    ("POST", API + "/diagnose", "read", "none"),  # the caller's own trace: nothing of any org's is answered
     ("POST", API + "/ingest", "ingest", "bind"),
     ("POST", API + "/copies", "ingest", "bind"),
     ("POST", API + "/tasks", "ingest", "refuse"),

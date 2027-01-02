@@ -151,6 +151,15 @@ def diagnose_file(path: str | os.PathLike, *, gpu_csv: str | os.PathLike | None 
     return _report(loaded, "file", "diagnose", gpu_csv)
 
 
+def diagnose_bytes(raw: bytes) -> dict:
+    """Diagnose one export held in memory, as diagnose_file does one on disk: the same report, labelled "file".
+
+    Nothing is kept or written, and tool names stay hidden. TraceFileError for input that is not one finished
+    export, or is over the size or record limits."""
+    loaded = trace.load_bytes(raw)
+    return _report(loaded, "file", "diagnose", None)
+
+
 def _report(loaded, app, view, gpu_csv):
     review, usage = trace.review_with_usage(loaded)
     graph = trace.graph(loaded)

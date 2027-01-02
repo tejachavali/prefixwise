@@ -6,6 +6,10 @@
 
 - **Verdicts that change:** through the LiteLLM callback, a change to a self-hosted engine's own request fields (`chat_template_kwargs` such as Qwen3's `enable_thinking`, `mm_processor_kwargs`, `lora_path`, `documents`, `continue_final_message`, `extra_key`) is now `param_rendered`, where it read as whatever else the turn showed (`routing_miss` on a miss with equal blocks). A `cache_salt` sent in `extra_body` now keeps two salts' prefixes apart, as it does through `serve`.
 
+**New:**
+
+- **Diagnose over HTTP** (#465). `GET /api/v1/apps/{app}/diagnose` gives a registered export's diagnosis, and `POST /api/v1/diagnose` with `{"trace": "<export>"}` the diagnosis of a trace sent in the request: the same report as `prefixwise diagnose --json` (`app` is `"file"` for a sent trace). Python: `Client.diagnose(app)` and `Client.diagnose_trace(text)`. The registered form follows `observe`'s rules (a registry enabled with `serve --registry`, an unbound `read` or `admin` key, no query parameters). A sent trace is read in memory within the offline reader's limits (8 MiB, 413 over it) and never kept; only `trace` is accepted, never a path or an option, and a trace that cannot be read is a 422 whose message repeats nothing of it. Tool names are never shown. Both are in the OpenAPI file, which now shares the workload, execution, latency and observations schemas between the two reports.
+
 **Fixed:**
 
 - **The LiteLLM callback reads `extra_body` as it went on the wire** (#370). LiteLLM keeps a call's `extra_body` nested in the body it passes a callback (`complete_input_dict`), while the OpenAI SDK sends its fields at the top of the request; on `hosted_vllm/` LiteLLM puts the engine's own fields there even when they were passed at the top (LiteLLM 1.111.0). Left nested, none of them was compared: turning Qwen3's thinking off between two turns read as `routing_miss`. The callback now merges `extra_body` into the body, as `wrap` already does for the SDK.
