@@ -160,6 +160,8 @@ def main():
     ap.add_argument('--outdir', required=True)
     ap.add_argument('--reps', type=int, default=4)
     args = ap.parse_args()
+    if args.reps < 1:
+        ap.error('--reps must be a positive integer')
 
     os.makedirs(args.outdir, exist_ok=True)
     check_model(args.base_url)
@@ -182,12 +184,11 @@ def main():
         raise RuntimeError(f'warmup check failed: {first} vs {second}')
     print('warmup cold/hot check passed')
 
-    orders = [('A', 'B'), ('B', 'A'), ('A', 'B'), ('B', 'A')]
     with open(records_path, 'a') as out:
         for policy in ('changing', 'fixed'):
             for rep in range(1, args.reps + 1):
                 for rec in records:
-                    for layout in orders[rep - 1]:
+                    for layout in ('A', 'B') if rep % 2 == 1 else ('B', 'A'):
                         key = (rec['id'], policy, rep, layout)
                         if key in done:
                             continue
