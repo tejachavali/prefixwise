@@ -42,6 +42,9 @@ pub(crate) fn digest(data: &[u8], key: Option<&[u8]>) -> String {
     }
 }
 
+/// `fingerprint.RESUME_CUTS`: how many cuts of a resumed turn's newest assistant message are recorded.
+pub const RESUME_CUTS: usize = 8;
+
 /// One block's fingerprint, as `BlockFingerprint` holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockFingerprint {
@@ -64,6 +67,12 @@ pub struct BlockFingerprint {
     /// Where the request's cache entry ends, when it ends inside this message (`proxy.breakpoint_head`): the
     /// identity of the message cut after its last marked block; "" for every other block.
     pub head: String,
+    /// Anthropic Resumable Messages (`proxy.resumption_marks`, #428): the paused turn's assistant message of a
+    /// request sent with a resumption token; false on every other block.
+    pub paused: bool,
+    /// The newest assistant message of a request that enables resumption: the identities of that message cut after
+    /// each of its last `RESUME_CUTS` content blocks but the last, comma-separated; "" for every other block.
+    pub cuts: String,
     /// A system block: where its first volatile value, first date or time and first id sit (`first_volatile`), as
     /// "any,date,id" in thousandths of its length; "" for every other block and a system block with none.
     pub first_at: String,
@@ -226,6 +235,8 @@ impl Fingerprinter {
             unspaced,
             segments,
             head: String::new(),
+            paused: false,
+            cuts: String::new(),
             first_at,
         }
     }

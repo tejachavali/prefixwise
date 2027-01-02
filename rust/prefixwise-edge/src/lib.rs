@@ -60,5 +60,24 @@ pub(crate) fn fingerprint_pairs(
                 .identity();
         }
     }
+    let (paused, cuts) = blocks::resumption_marks(body, provider);
+    if let Some(at) = paused {
+        if at < fps.len() && fps[at].role == "messages" {
+            fps[at].paused = true;
+        }
+    }
+    if let Some(&(at, _)) = cuts.first() {
+        if at < fps.len() && fps[at].role == "messages" {
+            fps[at].cuts = cuts
+                .iter()
+                .map(|(i, value)| {
+                    fingerprinter
+                        .fingerprint_block("messages", *i, value)
+                        .identity()
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+        }
+    }
     fps
 }

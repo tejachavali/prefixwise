@@ -52,6 +52,9 @@ pub struct Facts {
     pub instructions: bool,
     pub waited_on: Option<String>,
     pub wait_tool: Option<String>,
+    /// Anthropic Resumable Messages (#428): the request sends a resumption token with `resumption` before
+    /// `messages` in its body, in the order the client wrote it (`Facts.resumption_first`).
+    pub resumption_first: bool,
 }
 
 pub const WAIT_TOOL_TYPE: &str = "wait_20261101";
@@ -251,6 +254,18 @@ pub fn body_facts(
         ..Facts::default()
     };
     f.waited_on = waited_on(body);
+    if provider == Provider::Anthropic {
+        if let (Some(Value::Object(resumption)), Some(keys)) = (
+            py::get(body, "resumption"),
+            body.as_object().map(|o| o.keys().collect::<Vec<_>>()),
+        ) {
+            let token = resumption.get("token").is_some_and(py::truthy);
+            let at = |name: &str| keys.iter().position(|k| k.as_str() == name);
+            if let (true, Some(r), Some(m)) = (token, at("resumption"), at("messages")) {
+                f.resumption_first = r < m;
+            }
+        }
+    }
     let tools_value = py::get(body, "tools")
         .filter(|t| py::truthy(t))
         .cloned()

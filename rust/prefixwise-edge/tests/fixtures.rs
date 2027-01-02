@@ -63,10 +63,7 @@ fn fingerprint_dicts(fps: &[prefixwise_edge::BlockFingerprint]) -> Value {
                     "role": b.role, "index": b.index, "raw": b.raw, "canonical": b.canonical, "masked": b.masked,
                     "byte_length": b.byte_length, "hmac": b.hmac, "volatile": b.volatile, "token_estimate": null,
                     "rebuilt": b.rebuilt, "rendered": b.rendered, "unspaced": b.unspaced, "segments": b.segments,
-                    "head": b.head, "first_at": b.first_at,
-                    // Resumable Messages (#428): the crate does not mark a paused turn's message or its cuts yet,
-                    // and no fixture has one, so every block has the defaults.
-                    "paused": false, "cuts": "",
+                    "head": b.head, "paused": b.paused, "cuts": b.cuts, "first_at": b.first_at,
                 }))
             })
             .collect(),

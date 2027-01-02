@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use crate::json::{Map, Value};
 use fancy_regex::Regex;
 
-use crate::fingerprint::{cache_markers, without_cache_markers};
+use crate::fingerprint::{cache_markers, without_cache_markers, RESUME_CUTS};
 use crate::py;
 
 /// The provider a request was sent to, by the shape of its API.
@@ -138,6 +138,53 @@ pub fn breakpoint_head(body: &Value, provider: Provider) -> Option<(usize, Strin
         value = without_thinking(value);
     }
     Some((last, role.clone(), value))
+}
+
+/// `proxy.resumption_marks` (Anthropic Resumable Messages, #428): (the index in `extract_blocks` of the paused
+/// message, or None; the newest assistant message's cuts, as (index, value) pairs). A request that sends a
+/// resumption token sends the paused turn's blocks in one assistant message at the end of `messages`: that message
+/// is paused. A request that enables resumption (a `resumption` object, with or without a token) gets the cuts of
+/// its newest assistant message after each of its last `RESUME_CUTS` content blocks but the last, each normalised
+/// as `extract_blocks` normalises the whole message. The token is never read beyond its presence.
+pub fn resumption_marks(body: &Value, provider: Provider) -> (Option<usize>, Vec<(usize, Value)>) {
+    let resumption = match py::get(body, "resumption") {
+        Some(r @ Value::Object(_)) if provider == Provider::Anthropic => r,
+        _ => return (None, Vec::new()),
+    };
+    let raw = extract_blocks_raw(body, provider);
+    let Some(newest) = (0..raw.len()).rev().find(|&k| {
+        raw[k].0 == "messages" && raw[k].1.is_object() && role_of(&raw[k].1) == Some("assistant")
+    }) else {
+        return (None, Vec::new());
+    };
+    let token = py::get(resumption, "token").is_some_and(py::truthy);
+    let paused = (newest + 1 == raw.len() && token).then_some(newest);
+    let Some(map) = raw[newest].1.as_object() else {
+        return (paused, Vec::new());
+    };
+    let content = match map.get("content") {
+        Some(Value::Array(c)) if c.len() >= 2 => c,
+        _ => return (paused, Vec::new()),
+    };
+    let model = py::get(body, "model")
+        .filter(|m| py::truthy(m))
+        .map(py::str_of)
+        .unwrap_or_default();
+    let drops = !keeps_thinking(&model);
+    let n = content.len();
+    let cuts = (n.saturating_sub(RESUME_CUTS).max(1)..n)
+        .map(|k| {
+            let mut cut = map.clone();
+            cut.insert("content".into(), Value::Array(content[..k].to_vec()));
+            let mut value =
+                anthropic_text_blocks("messages", without_cache_markers(&Value::Object(cut)));
+            if drops {
+                value = without_thinking(value);
+            }
+            (newest, value)
+        })
+        .collect();
+    (paused, cuts)
 }
 
 fn without_thinking(value: Value) -> Value {

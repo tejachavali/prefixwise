@@ -26,6 +26,9 @@ pub fn ttft_ms_of(ms: f64) -> Option<u64> {
 const INSTRUCTIONS_TAG: &str = "instructions:top-level";
 const WAITED_TAG: &str = "waited:";
 const WAIT_TOOL_TAG: &str = "wait-tool:";
+const PAUSED_TAG: &str = "paused:";
+const CUTS_TAG: &str = "cuts:";
+const RESUMPTION_FIRST_TAG: &str = "resumption-first:";
 const CARRIER_ROLE: &str = "carrier";
 const ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const WAITED_LABELS: [&str; 6] = [
@@ -226,7 +229,7 @@ impl TurnRecord {
                 m.insert(name.into(), Value::Bool(true));
             }
         }
-        // instructions, waited_on and wait_tool travel in `volatile` (below), never as facts keys.
+        // instructions, waited_on, resumption_first and wait_tool travel in `volatile` (below), never as facts keys.
         m
     }
 
@@ -255,6 +258,12 @@ impl TurnRecord {
         }
         if !b.head.is_empty() {
             volatile.push(s(&format!("{HEAD_TAG}{}", b.head)));
+        }
+        if b.paused {
+            volatile.push(s(PAUSED_TAG));
+        }
+        if !b.cuts.is_empty() {
+            volatile.push(s(&format!("{CUTS_TAG}{}", b.cuts)));
         }
         if !b.first_at.is_empty() {
             volatile.push(s(&format!("{FIRST_AT_TAG}{}", b.first_at)));
@@ -298,6 +307,11 @@ impl TurnRecord {
         {
             if let Some(b) = blocks.last_mut() {
                 push(b, format!("{WAITED_TAG}{waited}"));
+            }
+        }
+        if self.facts.resumption_first {
+            if let Some(b) = blocks.first_mut() {
+                push(b, RESUMPTION_FIRST_TAG.into());
             }
         }
         if let Some(tool) = self
