@@ -41,7 +41,7 @@ inputs:
     default: ""
 outputs:
   report:
-    description: Path of the JSON report (prefixwise check --json).
+    description: Path of the JSON report (prefixwise check --json), with the run's score under `score` and `request_scores`.
     value: ${{ steps.check.outputs.report }}
 runs:
   using: composite

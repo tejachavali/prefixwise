@@ -658,6 +658,10 @@ The tier is in the evidence text; it is not a separate field.
   shorten the prompt has nothing to pay it back ("no shrink"); a row with no session id has no later
   turns known to be its own ("unknown"). Known limits: another conversation of the session on the same
   model (a subagent) counts as a later turn; the turns are counted, not the tokens each would have read.
+- **The score** (`prefixwise check`, `check.Score`, #382): per request `avoidable / prompt_curr`, per run
+  `sum(avoidable) / sum(prompt)`. The avoidable tokens above, with `evicted`, `routing_miss` and
+  `ttl_expired` set to 0 by name (`check.NOT_COUNTED`), so no rule or edge can count the serving side's
+  misses against the prompts; `unknown` is reported apart (`unexplained_share`), not counted.
 - **Avoidable dollars**: those tokens at the difference between the rate actually paid for them and
   the cache-read rate, from a dated price table (the input rate when the request's usage does not say
   what was paid). With no usage on the previous turn, nothing is avoidable: how much was reusable is

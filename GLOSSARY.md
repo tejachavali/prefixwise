@@ -67,3 +67,11 @@ _Avoid_: app, workload, product
 What the caller marks a request as being part of: an experiment, a prompt version, a rollout. One per request, and
 independent of its **Owner**, which says whose the request is. A request with none still counts; it shows as "(no tag)".
 _Avoid_: label, experiment id, metadata
+
+## How cache-friendly prompts were
+
+**Score**:
+Avoidable tokens over prompt tokens, per request and per run, from `prefixwise check`; lower is better. Only waste
+counts: an eviction, a routing miss or an expiry never does, nor a legitimate change. A number for a CI threshold or a
+reward term; `check` does not gate on it.
+_Avoid_: grade, rating, cache score (a hit rate is something else)
