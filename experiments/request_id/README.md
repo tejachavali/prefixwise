@@ -15,6 +15,7 @@ later prompts.
 
 - [CPU results on 99 trajectories](runs/2027-01-01-cpu.md)
 - [Single-trajectory T4 pipeline check](runs/2027-01-01-t4.md)
+- [BF16 results on 99 trajectories with an A10](runs/2027-01-02-a10.md)
 
 ## Prepare and verify the inputs
 
@@ -72,6 +73,25 @@ eight first turns have zero cached tokens, and both policies have 16 pairs
 each. The two warmup requests are separate. Keep `records.jsonl`, `calls.csv`
 and `pairs.csv` local. Only share aggregate results.
 
-The planned full run uses BF16, a 32,768-token context, `sample99.jsonl`
-and four repetitions per policy. Use a new output directory per GPU and
-configuration. Resuming in an existing directory reuses completed groups.
+## Reproduce the 99-trajectory BF16 run
+
+After the input checks, use a dedicated BF16 GPU. Start the server as
+above with `--dtype bfloat16 --max-model-len 32768` in place of
+`--dtype float16 --max-model-len 8192`. Keep the other flags unchanged.
+Run the client with the same pinned tokenizer.
+
+```sh
+python replay.py --base-url http://127.0.0.1:8000 \
+    --sample "$work/sample99.jsonl" --tokenizer "$MODEL_DIR" \
+    --outdir "$work/full" --reps 4
+```
+
+Use a fresh directory for each experiment. Reuse it only to resume the same
+run with identical inputs and settings. Check for 12,672 unique completed
+requests, 1,584 cold first turns with zero cached tokens and 6,336 pairs.
+Verify client TTFT, engine TTFT, queue time and cached tokens on every call.
+
+`summary.json` pools the pairs for each turn and for turns 2–8. For the
+[trajectory breakdown](runs/2027-01-02-a10.md#results-by-trajectory),
+use `pairs.csv` locally. Group turns 2–8 by ID and policy, verify 28 pairs
+per group and apply the paired formulas in the report before taking medians.

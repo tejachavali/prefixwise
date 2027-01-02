@@ -1,0 +1,96 @@
+{
+  "changing": {
+    "round_1": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": 0,
+      "median_ttft_diff_a_minus_b_ms": 0.056666999967092124
+    },
+    "round_2": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": 448,
+      "median_ttft_diff_a_minus_b_ms": 52.37483749988314
+    },
+    "round_3": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": 1120,
+      "median_ttft_diff_a_minus_b_ms": 137.8639555001655
+    },
+    "round_4": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": 2192,
+      "median_ttft_diff_a_minus_b_ms": 283.83100150000473
+    },
+    "round_5": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": 3568,
+      "median_ttft_diff_a_minus_b_ms": 489.82304399999066
+    },
+    "round_6": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": 5040,
+      "median_ttft_diff_a_minus_b_ms": 728.7733275000505
+    },
+    "round_7": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": 6208,
+      "median_ttft_diff_a_minus_b_ms": 938.5030390002385
+    },
+    "round_8": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": 7040,
+      "median_ttft_diff_a_minus_b_ms": 1098.345253499815
+    },
+    "rounds_2_8": {
+      "pairs": 2772,
+      "median_cached_diff_b_minus_a": 3392,
+      "median_ttft_diff_a_minus_b_ms": 459.81807500001537
+    }
+  },
+  "fixed": {
+    "round_1": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": 0,
+      "median_ttft_diff_a_minus_b_ms": 0.03400099990358285
+    },
+    "round_2": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": -16,
+      "median_ttft_diff_a_minus_b_ms": -0.8347364998826379
+    },
+    "round_3": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": -16,
+      "median_ttft_diff_a_minus_b_ms": -0.8731079998369751
+    },
+    "round_4": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": -16,
+      "median_ttft_diff_a_minus_b_ms": -0.7962040000393245
+    },
+    "round_5": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": -16,
+      "median_ttft_diff_a_minus_b_ms": -1.377796999918246
+    },
+    "round_6": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": -16,
+      "median_ttft_diff_a_minus_b_ms": -1.038012000094568
+    },
+    "round_7": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": -16,
+      "median_ttft_diff_a_minus_b_ms": -1.0745009999482136
+    },
+    "round_8": {
+      "pairs": 396,
+      "median_cached_diff_b_minus_a": -16,
+      "median_ttft_diff_a_minus_b_ms": -1.1142184998789162
+    },
+    "rounds_2_8": {
+      "pairs": 2772,
+      "median_cached_diff_b_minus_a": -16,
+      "median_ttft_diff_a_minus_b_ms": -1.0025784998788367
+    }
+  }
+}

@@ -332,3 +332,4 @@ Then a soft launch to a few people who run agents (Omni's founder is a candidate
 - **2027-01-01 (gateway import, TTFT without a duration)** Preserve the numeric time to first token when a log gives no usable end time, duration or first-byte timestamp. Check that a streamed call keeps its logged milliseconds, a non-streamed call has no TTFT, and replay still records an untimed call at its start.
 
 - **2027-01-01 (request ID placement):** [CPU pilot](../experiments/request_id/runs/2027-01-01-cpu.md) on recorded coding sessions. Next, compare cached input tokens and time to first token in paired vLLM runs.
+- **2027-01-02 (request ID placement)** [BF16 replay on 99 trajectories](../experiments/request_id/runs/2027-01-02-a10.md). With changing IDs, moving the ID after the history reduced client TTFT by a median of 71.77% across trajectories. With fixed IDs, all 99 stayed within ±5% and the median cache loss was 16 tokens.
