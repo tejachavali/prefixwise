@@ -2,7 +2,9 @@ import argparse
 import csv
 import json
 import os
+import re
 import statistics
+import tempfile
 import time
 import urllib.request
 
@@ -130,15 +132,88 @@ def group_complete(grows):
     return by_round[1].get('cached_tokens') == 0
 
 
+def _incomplete_object(error):
+    doc = error.doc
+    if not doc.lstrip().startswith('{'):
+        return False
+    if error.msg.startswith('Unterminated string'):
+        return True
+    if error.pos >= len(doc):
+        return True
+    tail = doc[error.pos:]
+    if error.msg == 'Invalid \\uXXXX escape':
+        return re.fullmatch(r'u[0-9a-fA-F]{0,4}', tail) is not None
+    if error.msg == 'Expecting value':
+        if tail == '-':
+            return True
+        return any(tail != lit and lit.startswith(tail) for lit in ('true', 'false', 'null'))
+    if error.msg == "Expecting ',' delimiter" and re.fullmatch(r'\.|[eE][+-]?', tail):
+        try:
+            json.loads(doc + '0')
+        except json.JSONDecodeError as probe:
+            return probe.pos >= len(doc) + 1
+        return True
+    return False
+
+
+def _read_checkpoint(path):
+    rows = []
+    repair_tail = False
+    with open(path, 'rb') as fh:
+        raw_lines = fh.readlines()
+    last = len(raw_lines) - 1
+    for i, raw in enumerate(raw_lines):
+        if not raw.strip():
+            continue
+        is_tail = i == last and not raw.endswith(b'\n')
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError as error:
+            if is_tail and error.reason == 'unexpected end of data' and error.start > 0:
+                prefix = raw[:error.start].decode('utf-8') + '\ufffd'
+                try:
+                    json.loads(prefix)
+                except json.JSONDecodeError as json_error:
+                    if _incomplete_object(json_error):
+                        repair_tail = True
+                        continue
+            raise
+        try:
+            rows.append(json.loads(text))
+        except json.JSONDecodeError as error:
+            if is_tail and _incomplete_object(error):
+                repair_tail = True
+                continue
+            raise
+        if is_tail:
+            repair_tail = True
+    return rows, repair_tail
+
+
+def _replace_checkpoint(path, records):
+    directory = os.path.dirname(os.path.abspath(path))
+    tmp = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory, delete=False)
+    tmp_path = tmp.name
+    try:
+        with tmp:
+            for rec in records:
+                tmp.write(json.dumps(rec, ensure_ascii=False) + '\n')
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def load_done(path):
     done = set()
     if not os.path.exists(path):
         return done
-    rows = []
-    with open(path) as fh:
-        for line in fh:
-            if line.strip():
-                rows.append(json.loads(line))
+    rows, repair_tail = _read_checkpoint(path)
     pairs = {}
     for idx, rec in enumerate(rows):
         pair = pairs.setdefault((rec['id'], rec['policy'], rec['rep']), {})
@@ -152,11 +227,11 @@ def load_done(path):
             done.add((rid, policy, rep, 'B'))
             kept_idx.update(by_layout['A'])
             kept_idx.update(by_layout['B'])
-    if len(kept_idx) != len(rows):
-        with open(path, 'w') as fh:
-            for idx, rec in enumerate(rows):
-                if idx in kept_idx:
-                    fh.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    if repair_tail or len(kept_idx) != len(rows):
+        _replace_checkpoint(
+            path,
+            (rec for i, rec in enumerate(rows) if i in kept_idx)
+        )
     return done
 
 
