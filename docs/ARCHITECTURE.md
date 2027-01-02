@@ -1,6 +1,6 @@
 # Prefixwise architecture
 
-How Prefixwise is built today (`main` after 0.13.0, December 2026): the parts, how a request flows through
+How Prefixwise is built today (`main` after 0.20.1, January 2027): the parts, how a request flows through
 them, where data lives, and the rules every part keeps. For why it was designed this way, the
 original research is in [DESIGN.md](DESIGN.md) (kept as written); the detailed designs are
 [DATA.md](DATA.md) (data and metrics), [API.md](API.md), [ENGINES.md](ENGINES.md) (vLLM and
@@ -222,10 +222,13 @@ sequenceDiagram
 | `engines.py` | the engine join: `EngineEvents` (one vLLM cache), `SGLangEvents` (SGLang), `EngineFleet` (several caches: vLLM ranks or replicas, SGLang ranks) |
 | `fixes.py` | the opt-in fixes (`canonical_tools`, `auto_breakpoints`, `cache_key`), their evidence, and the fix advice per cause |
 | `lifetime.py` | observed cache lifetimes, learned per provider and model where none is stated |
+| `compaction.py` | what a history edit cost: the tokens rewritten before the edit because of where the breakpoints were, and whether a compaction paid back |
 | `pricing.py` + `prices.json` | dated price table (provider pages, with source and date); unknown rate means no dollar figure, never an invented one |
-| `ledger.py` | SQLite (schema 12): `entries` (one row per request) and `tasks` (outcomes); migrates in place |
+| `ledger.py` | SQLite (schema 18): `entries` (one row per request) and `tasks` (outcomes); migrates in place |
 | `metrics.py` | every metric defined once; the CLI, API and export all call `query` |
 | `findings.py` | the plain-English report: what the cache did, what the waste cost, the fix for each cause |
+| `html_report.py` | `prefixwise report --html`: the report as one self-contained page (totals, where the money went, causes, fixes, the costliest sessions turn by turn); it fetches nothing and runs no script, and embeds the report's JSON |
+| `explain.py` | `prefixwise explain`: the fingerprinting and classifier on saved request bodies, offline |
 | `api.py` | `/api/v1`: summary, breakdowns, time series, request rows, session turns, findings, fixes, prices, the metric catalog, explain, tasks, ingest |
 | `prom.py`, `otel.py` | Prometheus exposition with bounded labels; OpenTelemetry GenAI spans with `prefixwise.cache.*` |
 | `sdk.py` | `Recorder`, `wrap`, `session` (also the package's exports, with `asgi.py`'s middleware, in `__init__.py`) |
@@ -235,9 +238,24 @@ sequenceDiagram
 | `litellm_callback.py` | `PrefixwiseCallback`: classifies the body LiteLLM actually sent |
 | `importers.py`, `gateway_import.py` | Claude Code and Codex log import; a gateway's request log replayed through the pipeline (`Replay`: calls in the order of their own times, on their own clock) |
 | `intake.py` | the copy intake on `prefixwise collect`: a gateway's copies of its calls, queued (bounded), held a short window, judged through `Replay` |
+| `intake_pool.py` | the copy intake across worker processes (`collect --intake-workers N`): each session's copies to one worker, by its session id; a worker that dies is started again, and the copies it held are counted |
+| `auth.py`, `keyfile.py` | who may call `serve` and `collect`: an authenticator turns a credential into a principal (name, scopes `proxy`, `ingest`, `read`, `admin`, and an org), checked once per request before the body is read; the key file stores each key as the SHA-256 of its token and is read again when it changes; plugins and an audit hook |
+| `nofollow.py` | HTTP requests that never follow a redirect, for every request Prefixwise sends with credentials (the upstream, the engine checks, the ClickHouse sink) |
 | `check.py`, `pytest_plugin.py` | `prefixwise check`: the CI gate (findings, allow-list, baseline, projection); the plugin that names each test as a scenario |
 | `demo.py` | `prefixwise demo`: a scripted agent against the built-in mock |
-| `cli.py` (`__main__.py` runs it) | `demo`, `serve`, `collect`, `run`, `check`, `report`, `import`, `explain`, `export`, `task`, `fixes`, `prices`, `prune`, `request` |
+| `trace_file.py` | `prefixwise inspect`: one trace file read back, offline and read-only (a ledger as JSON Lines, or OTLP JSON), with the size and record limits every offline reader shares |
+| `registry.py` | named exports: `discover`, `describe`, `doctor`, `observe` and `diagnose` (by `--app`, or one file), and the same answers under `/api/v1/apps`; reads `<registry>/<app>/trace.jsonl`, never runs an app |
+| `execution.py`, `agent_findings.py`, `step_observations.py`, `repeated.py`, `generation.py`, `accelerator.py`, `durations.py` | what `observe` and `diagnose` measure in one trace, apart from cache verdicts: records, sibling overlap and latency; agent findings (failures, latency-limit crossings, exporter-attested repeated inputs); optional generation measurements; a separate nvidia-smi summary, never joined to an operation |
+| `trace_filter.py` | `prefixwise filter-trace`: a structural copy of an export, built as new records (ids replaced, free text and names dropped); not anonymous |
+| `export_readers.py` | OpenInference and Langfuse JSON exports, read as measurements only: a missing count stays unknown, never zero |
+| `application_map.py`, `request_timeline.py` | one trace's spans with their direct parents, operations and gaps; one request's engine timeline, joined by explicit id only |
+| `block_trace.py` | prompt-prefix overlap in a trace of block ids, with no ledger written (a matching prefix is not evidence of a hit) |
+| `change_history.py` | which configuration changes came before an observed regression, from a local history (sequence, not cause) |
+| `allocation.py` | a supplied USD total against ledger costs by customer, feature and team, for one org |
+| `next_step.py` | the report's "What to change first" and "Compare after fix" |
+| `setup.py` | `prefixwise setup`: stack candidates from supplied dependency files and metadata, offline |
+| `client.py` | `prefixwise.client.Client`: the `/api/v1` reads, task submissions and trace-export calls from Python (HTTPS except on loopback, no redirects) |
+| `cli.py` (`__main__.py` runs it) | `demo`, `serve`, `collect`, `run`, `check`, `report`, `import`, `explain`, `export`, `task`, `fixes`, `prices`, `prune`, `request`, `keys`, `outcomes`, `setup`, `inspect`, `filter-trace`, `discover`, `describe`, `doctor`, `observe`, `diagnose`, `optimize` |
 
 ## How a cause is decided
 
@@ -414,6 +432,11 @@ translates the body it receives into the one the provider caches. It does not po
 own paths, Anthropic message threads beyond one request, the engine join or the fixes; the crate's README lists
 these and the few inputs where the two can differ.
 
+Unlike the Python edge, it sheds its own work under load: past half of its queue, a rising share of turns is recorded
+with their cheap facts only (usage, timing, model, labels; no fingerprints), and the collector writes each as a row
+with its tokens and cost and no verdict (cause `unknown`, detail `shed_under_load`). `rust/prefixwise-copy` is the
+other way for a Rust gateway: it fingerprints nothing, and posts a copy of each call to the copy intake.
+
 ## Extending it
 
 - **Any change to the flow or the rule order:** redraw the flowcharts
@@ -434,11 +457,12 @@ these and the few inputs where the two can differ.
 
 ## How it is checked
 
-- **Tests** (`tests/`, about 4,200): every cause and sub-reason, every no-claim case found in
+- **Tests** (`tests/`, about 7,000): every cause and sub-reason, every no-claim case found in
   review, the real OpenAI, Anthropic and LiteLLM clients against the mock server, KV events
   over real ZMQ sockets with each engine's own wire structs, OpenTelemetry against an in-memory
   exporter and an end-to-end OTLP collector. CI runs them on Python 3.10 to 3.13, plus a Docker
-  build.
+  build, and checks both Rust crates (format, clippy, tests, the minimum Rust version; for the edge, every
+  conformance fixture and an end-to-end run against one collector).
 - **Live experiments** (`experiments/`, each with a dated run record): agreement with
   Anthropic's and OpenAI's own miss reasons, evictions on vLLM and SGLang (confirmed 5/5 from
   KV events), LMCache and HiCache restores (5/5 hits), routing misses across two vLLM replicas
