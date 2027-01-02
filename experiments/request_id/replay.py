@@ -122,6 +122,8 @@ def group_complete(grows):
     for rec in grows:
         if rec['status'] != 'COMPLETE':
             return False
+        if rec.get('live') is not True:
+            return False
         by_round[rec['round']] = rec
     if sorted(by_round) != list(range(1, protocol.CALLS + 1)):
         return False
@@ -137,18 +139,24 @@ def load_done(path):
         for line in fh:
             if line.strip():
                 rows.append(json.loads(line))
-    groups = {}
-    for rec in rows:
-        groups.setdefault(group_key(rec), []).append(rec)
-    kept = []
-    for key, grows in groups.items():
-        if group_complete(grows):
-            done.add(key)
-            kept.extend(grows)
-    if len(kept) != len(rows):
+    pairs = {}
+    for idx, rec in enumerate(rows):
+        pair = pairs.setdefault((rec['id'], rec['policy'], rec['rep']), {})
+        pair.setdefault(rec['layout'], []).append(idx)
+    kept_idx = set()
+    for (rid, policy, rep), by_layout in pairs.items():
+        a_rows = [rows[i] for i in by_layout.get('A', [])]
+        b_rows = [rows[i] for i in by_layout.get('B', [])]
+        if group_complete(a_rows) and group_complete(b_rows):
+            done.add((rid, policy, rep, 'A'))
+            done.add((rid, policy, rep, 'B'))
+            kept_idx.update(by_layout['A'])
+            kept_idx.update(by_layout['B'])
+    if len(kept_idx) != len(rows):
         with open(path, 'w') as fh:
-            for rec in kept:
-                fh.write(json.dumps(rec, ensure_ascii=False) + '\n')
+            for idx, rec in enumerate(rows):
+                if idx in kept_idx:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + '\n')
     return done
 
 
