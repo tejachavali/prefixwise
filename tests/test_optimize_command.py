@@ -13,6 +13,9 @@ def register(site, name="sample_optimizer", target="sample_optimizer:run"):
     dist.mkdir()
     (dist / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n")
     (dist / "entry_points.txt").write_text(f"[prefixwise.commands.v1]\noptimize = {target}\n")
+    # A directory's listing is cached until its mtime changes, which can take a few milliseconds: without this, a
+    # second provider registered right after a discovery can go unseen.
+    metadata.MetadataPathFinder().invalidate_caches()
 
 
 @pytest.fixture
