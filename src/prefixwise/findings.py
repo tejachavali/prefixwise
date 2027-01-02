@@ -66,6 +66,8 @@ DETAIL_PLAIN = {
                          "not the request",
     "wait_tool_added": "the async tools wait tool was added to tools partway through the conversation",
     "wait_outlasted_cache": "the cache expired before Claude's wait call (async tools) was answered",
+    "resumption_before_messages": "a resuming request to Claude on Google Cloud put `resumption` before "
+                                  "`messages`, which there can miss the prompt cache",
 }
 
 

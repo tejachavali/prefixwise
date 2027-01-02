@@ -359,9 +359,15 @@ def _kept(a: BlockFingerprint, b: BlockFingerprint) -> bool:
     block before the message's last: `a.head`, proxy.breakpoint_head), `b` is `a` cut there (the blocks after
     the marker dropped) or `b` is cut at the same place (marked again, other blocks after it). Anthropic caches
     up to and including the marked block; what came after it was never part of the entry. The role may differ
-    then: a message of a tool result and a text block is a tool-result turn once the text is dropped."""
+    then: a message of a tool result and a text block is a tool-result turn once the text is dropped.
+    And when `a` is the assistant message of a paused turn sent back with a resumption token (`a.paused`), `b`
+    keeps it when `b` is `a` with more blocks after it (`b.cuts`): the turn's later responses are added to the
+    same message by the API's rule (Resumable Messages, #428), and what `a` was cached as is a prefix of `b`."""
     if a.role == b.role and _same(a, b):
         return True
+    if a.paused and a.role == b.role == "messages" and b.cuts and not (a.rebuilt or b.rebuilt) \
+            and block_identity(a) in b.cuts.split(","):
+        return True  # a paused turn's message, grown by the turn's later responses (Resumable Messages, #428)
     if not a.head or a.rebuilt or b.rebuilt:
         return False
     return a.head == block_identity(b) or a.head == b.head

@@ -541,9 +541,25 @@ class BlockFingerprint:
     # message without them (or with others after the same cut) still reads the entry. "" for every other block.
     # Not part of the block's identity. On the wire it rides in `volatile` (records.HEAD_TAG).
     head: str = field(default="", compare=False, repr=False)
+    # Anthropic Resumable Messages (#428). `paused`: this message is the assistant message of a paused turn, sent
+    # back with a resumption token (proxy.resumption_marks), so the next request adds blocks to it: the turn's
+    # later responses go into the same message, by the API's rule. `cuts`: on the newest assistant message of a
+    # request that enables resumption, the identities (block_identity) of that message cut after each of its last
+    # RESUME_CUTS content blocks but the last, comma-separated: a paused message equal to one of them was grown,
+    # not edited (classifier._kept). Neither is part of the block's identity. On the wire both ride in `volatile`
+    # (records.PAUSED_TAG, records.CUTS_TAG). Digests of hashes, never text; the token is never kept.
+    paused: bool = field(default=False, compare=False, repr=False)
+    cuts: str = field(default="", compare=False, repr=False)
     # A system block: where its first volatile value sits (first_volatile), as "any,date,id". Numbers only,
     # nothing of the text; "" elsewhere and from an edge older than this field (0.17.0 and before).
     first_at: str = ""
+
+
+# How many cuts of its newest assistant message a request that enables resumption records (BlockFingerprint.cuts):
+# the cuts after its last RESUME_CUTS content blocks but the last. A resuming request's response adds a few blocks
+# to the message (a block arrives whole, with its output from every request), so the paused message is one of the
+# last cuts; a response that added more blocks than this reads as an edit, as before.
+RESUME_CUTS = 8
 
 
 def block_identity(fp: "BlockFingerprint") -> str:

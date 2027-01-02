@@ -168,6 +168,8 @@
     "unspaced": "cc0d2eec9b542839ddd8a7169bf75c11162e60955b0a5e00ba7ed11975369e02",
     "segments": "",
     "head": "",
+    "paused": false,
+    "cuts": "",
     "first_at": ""
    },
    {
@@ -185,6 +187,8 @@
     "unspaced": "51bfd65fa2a26460a90fcf0c144868cc58094503a1636d45f5531b5d48b8a75e",
     "segments": "",
     "head": "",
+    "paused": false,
+    "cuts": "",
     "first_at": ""
    },
    {
@@ -202,6 +206,8 @@
     "unspaced": "5693f80d4001cec4b764a3955cb84b0d7f9719125983f5d08e6e638ed47516f3",
     "segments": "",
     "head": "",
+    "paused": false,
+    "cuts": "",
     "first_at": ""
    }
   ],
@@ -244,7 +250,8 @@
    "continuation": false,
    "instructions": false,
    "waited_on": "message",
-   "wait_tool": null
+   "wait_tool": null,
+   "resumption_first": false
   },
   "record": {
    "provider": "anthropic",

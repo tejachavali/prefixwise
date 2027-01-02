@@ -78,6 +78,8 @@
     "unspaced": "b0656e2b426ed82404580e19d352839c0b0f9f10623f127ce8b6385ea4544b81",
     "segments": "",
     "head": "",
+    "paused": false,
+    "cuts": "",
     "first_at": ""
    }
   ],
@@ -120,7 +122,8 @@
    "continuation": false,
    "instructions": false,
    "waited_on": "message",
-   "wait_tool": null
+   "wait_tool": null,
+   "resumption_first": false
   },
   "record": {
    "provider": "openai",

@@ -18,7 +18,8 @@ does not know, so a new field is left out when it holds its default (an older co
 reads the record), and a block's unspaced hash, which every block carries, travels inside a field an
 older collector already reads (UNSPACED_TAG), as do a large block's segment digests (SEGMENTS_TAG),
 the marker on a Responses request's top-level instructions (INSTRUCTIONS_TAG), what the conversation
-waited on (WAITED_TAG), the marker of Anthropic's async wait tool (WAIT_TOOL_TAG), where a system block's first
+waited on (WAITED_TAG), the marker of Anthropic's async wait tool (WAIT_TOOL_TAG), a resumed turn's paused message
+and cuts (PAUSED_TAG, CUTS_TAG) and where its token was sent (RESUMPTION_FIRST_TAG), where a system block's first
 volatile value sits (FIRST_AT_TAG), and the request's owner and the edge that saw it (ROW_TAGS: labels the gateway
 or the caller chose, and a name and version, never prompt text).
 """
@@ -33,7 +34,7 @@ import re
 from dataclasses import asdict, dataclass, field, fields
 
 from .details import TOOL_NAME, WAIT_TOOL_VALUES, Facts, valid_waited_on
-from .fingerprint import BlockFingerprint, segments_well_formed
+from .fingerprint import RESUME_CUTS, BlockFingerprint, segments_well_formed
 
 RECORD_VERSION = 1
 
@@ -56,6 +57,14 @@ SEGMENTS_TAG = "segments:"
 # collector up to 0.16.0 accepts the record and ignores the entry (it compares the whole message, as before);
 # a later one takes it back out. A digest of hashes, never text.
 HEAD_TAG = "head:"
+# Anthropic Resumable Messages (#428, after 0.19.0) travel the same way, in the `volatile` list of a message's block:
+# PAUSED_TAG alone on the paused turn's assistant message of a request sent with a resumption token
+# (BlockFingerprint.paused), and CUTS_TAG + up to RESUME_CUTS comma-separated 64-character digests on the newest
+# assistant message of a request that enables resumption (BlockFingerprint.cuts). A collector up to 0.19.0 accepts
+# the record and ignores both (it compares the whole message, as before); a later one takes them back out. Digests
+# of hashes and a marker, never text, and never the token.
+PAUSED_TAG = "paused:"
+CUTS_TAG = "cuts:"
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 # A Responses request's top-level instructions (Facts.instructions, after 0.13.2) are marked the same way:
 # INSTRUCTIONS_TAG, exactly, in the `volatile` list of the record's first system block, which is their own
@@ -72,6 +81,11 @@ WAITED_TAG = "waited:"
 # details.WAIT_TOOL_VALUES: the request declares the wait tool, or also answers a wait call) in the `volatile` list of
 # the record's first block, never as a facts key, which a collector up to 0.15.0 refuses. A marker, never text.
 WAIT_TOOL_TAG = "wait-tool:"
+# A request to Claude that sends a resumption token with `resumption` before `messages` in its body (Facts.
+# resumption_first, after 0.19.0) travels the same way: RESUMPTION_FIRST_TAG alone in the `volatile` list of the
+# record's first block, never as a facts key. On Claude on Google Cloud (Google managed) such a request "can miss
+# the prompt cache" (Resumable Messages requests and limits): the resumption_before_messages detail. A marker only.
+RESUMPTION_FIRST_TAG = "resumption-first:"
 # The request's owner (team, org, project) and the edge that saw it (after 0.15.0) travel the same way: one tag each,
 # ROW_TAGS[name] + the value, in the `volatile` list of the record's first block, never as record fields: the edge is
 # set on every record, and a collector up to 0.15.0 refuses a field it does not know, so it would refuse them all. Such
@@ -106,7 +120,8 @@ def ttft_ms_of(ms) -> int | None:
     return min(int(ms), TTFT_MAX_MS)
 _ZERO = "0" * 64
 # The facts that travel only in `volatile`, by their tag: a record that sends one as a facts key is refused.
-VOLATILE_FACTS = {"instructions": INSTRUCTIONS_TAG, "waited_on": WAITED_TAG, "wait_tool": WAIT_TOOL_TAG}
+VOLATILE_FACTS = {"instructions": INSTRUCTIONS_TAG, "waited_on": WAITED_TAG, "wait_tool": WAIT_TOOL_TAG,
+                  "resumption_first": RESUMPTION_FIRST_TAG}
 
 
 # An owner label (team, org, project) is kept only when it is a plain label, by the rule for a tool's name in
@@ -369,6 +384,11 @@ class TurnRecord:
             head = b.pop("head", "")  # (after 0.16.0) likewise: see HEAD_TAG
             if head:
                 b["volatile"] = [*b["volatile"], HEAD_TAG + head]
+            if b.pop("paused", False):  # (after 0.19.0) likewise: see PAUSED_TAG
+                b["volatile"] = [*b["volatile"], PAUSED_TAG]
+            cuts = b.pop("cuts", "")  # (after 0.19.0) likewise: see CUTS_TAG
+            if cuts:
+                b["volatile"] = [*b["volatile"], CUTS_TAG + cuts]
             first_at = b.pop("first_at", "")
             if first_at:
                 b["volatile"] = [*b["volatile"], FIRST_AT_TAG + first_at]
@@ -379,6 +399,8 @@ class TurnRecord:
         waited = d["facts"].pop("waited_on", None)  # (after 0.14.0) in `volatile`: see WAITED_TAG
         if waited and valid_waited_on(waited) and d["blocks"]:
             d["blocks"][-1]["volatile"] = [*d["blocks"][-1]["volatile"], WAITED_TAG + waited]
+        if d["facts"].pop("resumption_first", False) and d["blocks"]:  # (after 0.19.0): see RESUMPTION_FIRST_TAG
+            d["blocks"][0]["volatile"] = [*d["blocks"][0]["volatile"], RESUMPTION_FIRST_TAG]
         wait_tool = d["facts"].pop("wait_tool", None)  # (after 0.15.0) in `volatile`: see WAIT_TOOL_TAG
         if wait_tool in WAIT_TOOL_VALUES and d["blocks"]:
             d["blocks"][0]["volatile"] = [*d["blocks"][0]["volatile"], WAIT_TOOL_TAG + wait_tool]
@@ -416,7 +438,8 @@ class TurnRecord:
         for name in ("provider", "api", "model", "session_id", "agent_id", "request_id"):
             if not isinstance(d.get(name), str) or not d[name]:
                 raise RecordError(f"record field {name!r} must be a non-empty string")
-        for name in ("segments", "head"):  # sent in `volatile` only (SEGMENTS_TAG, HEAD_TAG)
+        for name in ("segments", "head", "paused", "cuts"):  # sent in `volatile` only (SEGMENTS_TAG, HEAD_TAG,
+            #                                                 PAUSED_TAG, CUTS_TAG)
             if any(isinstance(b, dict) and name in b for b in d.get("blocks") or []):
                 raise RecordError(f"unknown block field: {name}")
         if isinstance(d.get("facts"), dict):
@@ -451,6 +474,21 @@ class TurnRecord:
                     raise RecordError("a block's head is not one 64-character digest")
                 b.head = tagged[0][len(HEAD_TAG):]
                 b.volatile = [k for k in b.volatile if not k.startswith(HEAD_TAG)]
+            marked = [k for k in b.volatile if k.startswith(PAUSED_TAG)]
+            if marked:  # a paused turn's message, as an edge after 0.19.0 marks it (PAUSED_TAG)
+                if marked != [PAUSED_TAG] or b.role != "messages":
+                    raise RecordError("a block's paused marker is repeated, carries a value or is not on a message")
+                b.paused = True
+                b.volatile = [k for k in b.volatile if not k.startswith(PAUSED_TAG)]
+            tagged = [k for k in b.volatile if k.startswith(CUTS_TAG)]
+            if tagged:  # the newest assistant message's cuts, as an edge after 0.19.0 sends them (CUTS_TAG)
+                digests = tagged[0][len(CUTS_TAG):].split(",")
+                if len(tagged) > 1 or b.role != "messages" or not 0 < len(digests) <= RESUME_CUTS \
+                        or not all(_HEX64.fullmatch(x) for x in digests):
+                    raise RecordError(f"a block's cuts are not one list of 1 to {RESUME_CUTS} 64-character digests "
+                                      "on a message")
+                b.cuts = ",".join(digests)
+                b.volatile = [k for k in b.volatile if not k.startswith(CUTS_TAG)]
             placed = [k for k in b.volatile if k.startswith(FIRST_AT_TAG)]
             if placed:
                 if len(placed) > 1 or b.first_at:
@@ -477,6 +515,8 @@ class TurnRecord:
                                        "the waited-on label (last block)")
         facts.wait_tool = _take_marker(blocks, WAIT_TOOL_TAG, 0, lambda v: v in WAIT_TOOL_VALUES,
                                        "the wait tool's marker (first block)")
+        facts.resumption_first = _take_marker(blocks, RESUMPTION_FIRST_TAG, 0, lambda rest: rest == "",
+                                              "the resumption-first marker (first block)") is not None
         owner = {name: _take_marker(blocks, tag, 0, _VALID_TAG[name], f"the {name} label (first block)")
                  for name, tag in ROW_TAGS.items()}
         bound = _take_marker(blocks, ORG_BOUND_TAG, 0, lambda rest: rest == "", "the org-bound marker (first block)")

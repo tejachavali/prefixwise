@@ -104,6 +104,8 @@
     "unspaced": "3992aaad825f9f85dc2aa78f34ed8b41993e9127363d281e664c395431db97a5",
     "segments": "",
     "head": "",
+    "paused": false,
+    "cuts": "",
     "first_at": ""
    }
   ],
@@ -146,7 +148,8 @@
    "continuation": false,
    "instructions": false,
    "waited_on": "message",
-   "wait_tool": null
+   "wait_tool": null,
+   "resumption_first": false
   },
   "record": {
    "provider": "anthropic",

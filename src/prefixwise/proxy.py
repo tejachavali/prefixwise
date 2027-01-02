@@ -72,7 +72,7 @@ from .classifier import (MIN_PROVIDER_TTL_SECONDS, _blocks_by_role, _role_unchan
                          conversation_kept, openai_model)
 from .details import Facts, body_facts, cache_key_digest, keeps_thinking, usage_facts
 from .diagnostics import anthropic_diagnostics
-from .fingerprint import Fingerprinter, block_identity, cache_markers, without_cache_markers
+from .fingerprint import RESUME_CUTS, Fingerprinter, block_identity, cache_markers, without_cache_markers
 from .fixes import apply_fixes, auto_breakpoints, cache_key_for, parse_fixes
 from .gemini import extract_blocks as gemini_blocks, field as gemini_field, read_response as gemini_response
 from .gemini import request_params as gemini_params
@@ -150,16 +150,52 @@ def breakpoint_head(body: dict, provider: str) -> tuple[int, str, object] | None
     return last, role, value
 
 
+def resumption_marks(body: dict, provider: str) -> tuple[int | None, list[tuple[int, object]]]:
+    """Anthropic Resumable Messages (#428): (the index in extract_blocks of the paused message, or None; the
+    newest assistant message's cuts, as (index, value) pairs). A request that sends a resumption token sends the
+    paused turn's complete blocks in one assistant message at the end of `messages`, and the turn's later
+    responses are added to that same message ("To resume again, add the new blocks to the same `assistant`
+    message", Resumable Messages, read 2026-12-28): that message is paused. A request that enables resumption
+    (`resumption` present, with or without a token) gets the cuts of its newest assistant message, each value
+    normalised as extract_blocks normalises the whole message, so that a cut equal to the previous request's
+    paused message is that message, grown. The token itself is never read beyond its presence."""
+    resumption = body.get("resumption") if provider == "anthropic" else None
+    if not isinstance(resumption, dict):
+        return None, []
+    raw = _extract_blocks_raw(body, provider)
+    newest = next((k for k in range(len(raw) - 1, -1, -1)
+                   if raw[k][0] == "messages" and isinstance(raw[k][1], dict) and raw[k][1].get("role") == "assistant"),
+                  None)
+    if newest is None:
+        return None, []
+    paused = newest if newest == len(raw) - 1 and resumption.get("token") else None
+    message = raw[newest][1]
+    content = message.get("content")
+    if not isinstance(content, list) or len(content) < 2:
+        return paused, []
+    drops = not keeps_thinking(str(body.get("model") or ""))
+    cuts = [(newest, _anthropic_form("messages", _strip_cache_markers({**message, "content": content[:k]}), drops))
+            for k in range(max(1, len(content) - RESUME_CUTS), len(content))]
+    return paused, cuts
+
+
 def fingerprint_request(fingerprinter: Fingerprinter, body: dict, provider: str,
                         pairs: list[tuple[str, object]] | None = None) -> list:
     """The request's block fingerprints (extract_blocks, or `pairs` when the caller has them), with `head` set
-    on the message its cache entry ends inside of (breakpoint_head): what every edge records."""
+    on the message its cache entry ends inside of (breakpoint_head), and a resumed turn's `paused` and `cuts`
+    (resumption_marks): what every edge records."""
     pairs = extract_blocks(body, provider) if pairs is None else pairs
     fps = fingerprinter.fingerprint_blocks(pairs)
     cut = breakpoint_head(body, provider)
     if cut is not None and cut[0] < len(fps):
         at, role, value = cut
         fps[at].head = block_identity(fingerprinter.fingerprint_block(role, at, value))
+    paused, cuts = resumption_marks(body, provider)
+    if paused is not None and paused < len(fps) and fps[paused].role == "messages":
+        fps[paused].paused = True
+    if cuts and cuts[0][0] < len(fps) and fps[cuts[0][0]].role == "messages":
+        fps[cuts[0][0]].cuts = ",".join(block_identity(fingerprinter.fingerprint_block("messages", at, value))
+                                        for at, value in cuts)
     return fps
 
 

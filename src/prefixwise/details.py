@@ -100,6 +100,14 @@ extended-thinking docs (Nov 2026), Claude Code / Codex / opencode / LiteLLM issu
                      request that Claude answered with the wait call again with `max_tokens: 0` before the
                      cache expires. Neither is set by the log importers (Claude Code, Codex): their logs do
                      not record the request's `tools`.
+  resumption_before_messages
+                     A routing_miss (or unknown) that read nothing, on Claude on Google Cloud (Google
+                     managed: the record names a Vertex AI location), of a request that sends a
+                     resumption token with `resumption` before `messages` in its body (the order the
+                     client wrote it). Anthropic's Resumable Messages docs (requests and limits, Cloud
+                     platforms, read 2026-12-28): "Put `resumption` after `messages` in every request
+                     body. Otherwise, a resuming request can miss the prompt cache and cost more." The
+                     cause stays: the docs say it can miss, not that it did.
 """
 
 from __future__ import annotations
@@ -188,6 +196,11 @@ class Facts:
     # tool's: "A custom tool named `wait` doesn't count as the wait tool, and `tools` can't have both",
     # make-tool-calls-async, read 2026-12-11).
     wait_tool: str | None = None
+    # Anthropic Resumable Messages: the request sends a resumption token with `resumption` before `messages` in its
+    # body, in the order the client wrote it (#428). On Claude on Google Cloud (Google managed), "Put `resumption`
+    # after `messages` in every request body. Otherwise, a resuming request can miss the prompt cache and cost more"
+    # (Resumable Messages requests and limits, Cloud platforms, read 2026-12-28): resumption_before_messages.
+    resumption_first: bool = False
 
 
 # The wait tool's type, as Anthropic's async tools docs give it ("Always `wait_20261101`", read 2026-12-11).
@@ -398,6 +411,10 @@ def body_facts(provider: str, body: dict, model: str = "", credential: str = "",
             f.msgs.append(_h(m, hmac_key))
             f.nothink.append(_h(m, hmac_key))
         return f
+    resumption = body.get("resumption") if provider == "anthropic" else None
+    if isinstance(resumption, dict) and resumption.get("token") and "messages" in body:
+        keys = list(body)  # (a parsed body keeps the order its JSON was written in)
+        f.resumption_first = keys.index("resumption") < keys.index("messages")
     tools = body.get("tools") or []
     if any(isinstance(t, dict) and t.get("type") == WAIT_TOOL_TYPE for t in tools):
         f.wait_tool = WAIT_ANSWERED if _answers_wait(body.get("messages")) else WAIT_DECLARED
@@ -592,13 +609,15 @@ def volatile_only(prev: Facts | None, curr: Facts) -> str | None:
 
 def detail_for(cause: str, prev: Facts | None, curr: Facts, *, prompt_tokens: int, cached_tokens: int,
                evicted_blocks: int | None = None, engine: bool = False,
-               prompt_served: bool = False, system_blocks: list | None = None) -> tuple[tuple[str, bool | None] | None, str | None, str]:
+               prompt_served: bool = False, system_blocks: list | None = None,
+               vertex: bool = False) -> tuple[tuple[str, bool | None] | None, str | None, str]:
     """((new cause, its legitimacy) or None to keep the cause, detail or None, evidence to append).
     `evicted_blocks`: from the engine's KV events (one cache only): on a hit, blocks of the previous
     request this read covered that had been removed from the GPU. `engine`: a self-hosted engine
     (vLLM, SGLang) served this request. `prompt_served`: the read covered the previous prompt to
     within the engine's block (the classifier's hit check), so what it did not read is the output.
-    `system_blocks`: this request's system blocks, for where its first volatile value sits."""
+    `system_blocks`: this request's system blocks, for where its first volatile value sits. `vertex`: the request
+    went to Claude on Google Cloud (Google managed; the record names its location)."""
     if prompt_tokens <= 0:
         return None, None, ""
     cold = cached_tokens < 0.1 * prompt_tokens
@@ -668,6 +687,12 @@ def detail_for(cause: str, prev: Facts | None, curr: Facts, *, prompt_tokens: in
         return None, "markers_ignored", (
             "cache_control was on the last block and the prompt far above any minimum, yet nothing was written "
             "or read: the markers did not reach a caching endpoint (a gateway stripping them?)")
+
+    if anthropic and vertex and cold and cause in ("routing_miss", "unknown") and curr.resumption_first:
+        return None, "resumption_before_messages", (
+            "this request resumes a paused turn (it sends a resumption token) to Claude on Google Cloud with "
+            "`resumption` before `messages` in its body, and Anthropic's Resumable Messages docs say that on "
+            f"Google Cloud (Google managed) such a request can miss the prompt cache; this request {read}")
 
     if cause == "tool_catalog_change" and prev is not None and curr.wait_tool and not prev.wait_tool:
         return None, "wait_tool_added", (
